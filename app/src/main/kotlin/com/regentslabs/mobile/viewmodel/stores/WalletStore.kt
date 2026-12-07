@@ -1,0 +1,705 @@
+package com.regentslabs.mobile.viewmodel.stores
+
+import android.app.Activity
+import androidx.fragment.app.FragmentActivity
+import com.regentslabs.mobile.core.model.AgentRecord
+import com.regentslabs.mobile.core.model.BaseChain
+import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakRefillTarget
+import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.PaymentRequestRecord
+import com.regentslabs.mobile.core.model.PreparedUsdcTransfer
+import com.regentslabs.mobile.core.model.RampAmountSide
+import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RampMethod
+import com.regentslabs.mobile.core.model.RampTransaction
+import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.model.RegentUniversalPrivacyMode
+import com.regentslabs.mobile.core.model.SpendPolicyDecision
+import com.regentslabs.mobile.core.model.UnifiedActivityExporter
+import com.regentslabs.mobile.core.model.UnifiedActivityItem
+import com.regentslabs.mobile.core.model.VeniceAccountBalance
+import com.regentslabs.mobile.core.model.WalletSummaryItem
+import com.regentslabs.mobile.data.auth.PrivyAuthManager
+import com.regentslabs.mobile.data.local.RampSubmissionEntity
+import com.regentslabs.mobile.data.security.BiometricGate
+import com.regentslabs.mobile.viewmodel.ActiveModalSheet
+import com.regentslabs.mobile.viewmodel.RegentTransferMode
+import com.regentslabs.mobile.viewmodel.RegentsUiEffect
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * Owns Privy/local auth sessions, biometric app lock, Base USDC smart account & linked vaults,
+ * unified activity ledger, Coinbase hosted ramps, Venice x402 EIP-3009 top-ups, spend guardrails,
+ * and agent payment request execution (mirroring iOS `WalletStore.swift`).
+ */
+class WalletStore(
+    private val host: RegentsStoreHost,
+    private val onStopActiveJobsForSignOut: () -> Unit,
+    private val onRefreshCloak: (CloakPairedDevice) -> Unit,
+) {
+    private var lastBackgroundTimestampMs: Long = 0L
+
+    // --- App Lock ---
+
+    fun onAppBackgrounded() {
+        lastBackgroundTimestampMs = System.currentTimeMillis()
+    }
+
+    fun onAppForegrounded() {
+        val prefs = host.state.preferences
+        val lockRequired = prefs.biometricAppLockEnabled || prefs.privacyState.appSwitcherCurtain
+        if (!lockRequired || lastBackgroundTimestampMs == 0L) return
+        val elapsed = System.currentTimeMillis() - lastBackgroundTimestampMs
+        if (elapsed >= RegentUniversalPrivacyMode.BACKGROUND_LOCK_GRACE_MS) {
+            host.updateState { it.copy(isAppLocked = true) }
+        }
+    }
+
+    fun unlockAppWithBiometrics(activity: FragmentActivity?) {
+        host.scope.launch {
+            when (val res = BiometricGate.authenticate(activity, "Unlock Regents", "Confirm identity to continue")) {
+                BiometricGate.Result.Authenticated,
+                is BiometricGate.Result.Unavailable,
+                -> host.updateState { it.copy(isAppLocked = false) }
+                BiometricGate.Result.Cancelled -> Unit
+                is BiometricGate.Result.Failed -> host.postSnackbar(res.message)
+            }
+        }
+    }
+
+    // --- Authentication ---
+
+    fun signInWithPasskey(activity: Activity?) {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.loginWithPasskey(activity).onFailure { err ->
+                host.updateState { it.copy(authBusy = false, authError = err.message ?: "Passkey sign-in failed.") }
+            }
+        }
+    }
+
+    fun signInWithGoogle() {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.loginWithGoogle().onFailure { err ->
+                host.updateState { it.copy(authBusy = false, authError = err.message ?: "Google sign-in failed.") }
+            }
+        }
+    }
+
+    fun sendEmailOtp(email: String) {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.sendEmailOtp(email)
+                .onSuccess { host.updateState { it.copy(authBusy = false, otpSentTarget = email) } }
+                .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
+        }
+    }
+
+    fun verifyEmailOtp(email: String, code: String) {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.verifyEmailOtp(email, code)
+                .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
+        }
+    }
+
+    fun sendSmsOtp(phone: String) {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.sendSmsOtp(phone)
+                .onSuccess { host.updateState { it.copy(authBusy = false, otpSentTarget = phone) } }
+                .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
+        }
+    }
+
+    fun verifySmsOtp(phone: String, code: String) {
+        host.scope.launch {
+            host.updateState { it.copy(authBusy = true, authError = null) }
+            host.container.authManager.verifySmsOtp(phone, code)
+                .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
+        }
+    }
+
+    fun resetOtpFlow() {
+        host.updateState { it.copy(otpSentTarget = null, authError = null) }
+    }
+
+    fun startLocalWorkspaceSession() {
+        host.scope.launch { host.container.authManager.startLocalWorkspaceSession() }
+    }
+
+    fun signOut() {
+        host.scope.launch {
+            onStopActiveJobsForSignOut()
+            host.container.speechController.stop()
+            host.container.authManager.signOut()
+            host.updateState { it.copy(activeModal = null, isAppLocked = false, serverAccount = null) }
+        }
+    }
+
+    // --- Workspace Preview & Live Synchronization ---
+
+    fun seedLocalPreviewStateIfEmpty() {
+        host.updateState { state ->
+            if (state.agents.isNotEmpty() || state.smartAccountUsdc.isPositive) return@updateState state
+            val smartAcct = state.smartAccountAddress ?: PrivyAuthManager.LOCAL_PREVIEW_SMART_ACCOUNT
+            state.copy(
+                smartAccountAddress = smartAcct,
+                smartAccountUsdc = BaseUSDC(125_500_000L),
+                connectedVaults = listOf(
+                    WalletSummaryItem(
+                        address = "0x24b45721C7E26F539A2A0047a7401B5f6d89A120",
+                        label = "Operating Vault",
+                        kind = "external",
+                        usdcMicroUnits = 480_000_000L,
+                        isConnectedVault = true,
+                        source = "external",
+                    ),
+                ),
+                agents = listOf(
+                    AgentRecord(
+                        id = "agent_muse_local",
+                        name = "Muse Scout",
+                        kind = "muse",
+                        walletAddress = "0x9A8f214bC89E11223344556677889900AaBbCcDd",
+                        trust = "paired",
+                        addedAt = Instant.now().toString(),
+                        usdcBalance = "18.75",
+                    ),
+                ),
+                agentPolicies = mapOf(
+                    "agent_muse_local" to RegentSpendPolicy(
+                        subjectId = "agent_muse_local",
+                        subjectName = "Muse Scout",
+                        dailyAutoApproveLimitMicroUsdc = 25_000_000L,
+                        biometricThresholdMicroUsdc = 10_000_000L,
+                        spentTodayMicroUsdc = 6_250_000L,
+                    )
+                ),
+                paymentRequests = listOf(
+                    PaymentRequestRecord(
+                        id = "req_preview_1",
+                        agentId = "agent_muse_local",
+                        agentName = "Muse Scout",
+                        agentWallet = "0x9A8f214bC89E11223344556677889900AaBbCcDd",
+                        to = "0x4B20993Bc481177ec7E8f571ceCaE8A9e22C02db",
+                        recipientLabel = "Venice Compute Gateway",
+                        amount = "12.50",
+                        amountRaw = "12500000",
+                        note = "Top up private TEE batch inference quota",
+                        createdAt = Instant.now().toString(),
+                        status = "waiting",
+                    ),
+                ),
+                activityFeed = listOf(
+                    UnifiedActivityItem(
+                        id = "act_1",
+                        kind = "onramp",
+                        title = "Coinbase Base Deposit",
+                        subtitle = "Google Pay · Instant",
+                        status = "complete",
+                        direction = "in",
+                        amountUSDC = "150.00",
+                        amountMicroUSDC = 150_000_000L,
+                        timestamp = Instant.now().toString(),
+                    ),
+                    UnifiedActivityItem(
+                        id = "act_2",
+                        kind = "refill",
+                        title = "Venice x402 Credits",
+                        subtitle = "EIP-3009 Base USDC authorization",
+                        status = "complete",
+                        direction = "out",
+                        amountUSDC = "10.00",
+                        amountMicroUSDC = 10_000_000L,
+                        timestamp = Instant.now().minusSeconds(3600).toString(),
+                    ),
+                ),
+                veniceBalance = VeniceAccountBalance(usd = 9.42, diem = null, canSpend = true),
+            )
+        }
+    }
+
+    fun refreshAllLiveData() {
+        if (host.state.isPreviewSession) {
+            host.updateState { it.copy(telemetry = host.container.deviceTelemetry.snapshot()) }
+            host.syncHomeScreenWidget()
+            host.postSnackbar("Workspace balances refreshed")
+            return
+        }
+        host.scope.launch {
+            host.updateState { it.copy(isRefreshing = true, telemetry = host.container.deviceTelemetry.snapshot()) }
+            val currentAddr = EvmAddress.parse(host.state.smartAccountAddress)
+            runCatching { host.container.apiClient.fetchAccountSummary(currentAddr) }.onSuccess { account ->
+                host.updateState {
+                    it.copy(
+                        serverAccount = account,
+                        smartAccountAddress = account.primarySmartAccount ?: it.smartAccountAddress,
+                    )
+                }
+            }
+            val walletsToQuery = buildList {
+                EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
+                host.state.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
+            }.distinctBy { it.canonical }
+
+            if (walletsToQuery.isNotEmpty()) {
+                runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
+                    val primaryAddr = host.state.smartAccountAddress
+                    val primary = portfolio.wallets.firstOrNull { it.walletAddress.equals(primaryAddr, ignoreCase = true) }
+                        ?: portfolio.wallets.firstOrNull()
+                    val vaults = portfolio.wallets
+                        .filterNot { it.walletAddress.equals(primary?.walletAddress, ignoreCase = true) }
+                        .map { h ->
+                            WalletSummaryItem(
+                                address = h.walletAddress,
+                                label = "Linked Vault",
+                                kind = "external",
+                                usdcMicroUnits = h.usdc.microUnits,
+                                ethBalance = h.ethBalance,
+                                isConnectedVault = true,
+                            )
+                        }
+                    host.updateState {
+                        it.copy(
+                            smartAccountAddress = primary?.walletAddress ?: it.smartAccountAddress,
+                            smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
+                            connectedVaults = vaults,
+                        )
+                    }
+                }
+            }
+            runCatching { host.container.apiClient.fetchUnifiedActivity() }.onSuccess { page ->
+                host.updateState { it.copy(activityFeed = page.items) }
+            }
+            runCatching { host.container.apiClient.listAgents() }.onSuccess { res ->
+                host.updateState { it.copy(agents = res.agents) }
+            }
+            runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
+                host.updateState { it.copy(paymentRequests = reqs) }
+            }
+            runCatching { host.container.apiClient.listSpendPolicies() }.onSuccess { policies ->
+                host.updateState {
+                    it.copy(
+                        agentPolicies = policies.associateBy { p -> p.subjectId },
+                        globalSpendPolicy = policies.firstOrNull { p -> p.subjectId == "global" } ?: it.globalSpendPolicy,
+                    )
+                }
+            }
+            runCatching { host.container.apiClient.rampOptions(RampDirection.BUY) }.onSuccess { opts ->
+                host.updateState { it.copy(buyRampOptions = opts) }
+            }
+            runCatching { host.container.apiClient.rampOptions(RampDirection.SELL) }.onSuccess { opts ->
+                host.updateState { it.copy(sellRampOptions = opts) }
+            }
+            runCatching { host.container.apiClient.listRampActivity() }.onSuccess { ramps ->
+                host.updateState { state ->
+                    val merged = if (state.activityFeed.isEmpty()) {
+                        UnifiedActivityItem.mergeLocal(ramps, state.paymentRequests)
+                    } else state.activityFeed
+                    state.copy(rampSessions = ramps, activityFeed = merged)
+                }
+            }
+            refreshCloudStatus()
+            host.state.preferences.pairedCloakDevice?.let { onRefreshCloak(it) }
+            host.updateState { it.copy(isRefreshing = false) }
+            host.syncHomeScreenWidget()
+            val pending = host.state.pendingApprovalsCount
+            if (pending > 0) {
+                host.container.notificationCoordinator.notifyPendingApprovals(pending, "Review pending USDC & Cloak actions.")
+            }
+        }
+    }
+
+    fun refreshCloudStatus() {
+        host.scope.launch {
+            val veniceAuth = host.resolveVeniceAuth()
+            if (veniceAuth != null) {
+                runCatching { host.container.veniceClient.fetchBalance(veniceAuth) }.onSuccess { bal ->
+                    host.updateState { it.copy(veniceBalance = bal) }
+                }
+            }
+            runCatching { host.container.veniceClient.listModels() }.onSuccess { remoteModels ->
+                if (remoteModels.isNotEmpty()) {
+                    host.updateState { state ->
+                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14)
+                        state.copy(availableModels = merged)
+                    }
+                }
+            }
+            runCatching { host.container.boundlessClient.listModels(host.state.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
+                if (boundlessModels.isNotEmpty()) {
+                    host.updateState { state ->
+                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10)
+                        state.copy(availableModels = merged)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Transfers, Cloak Refill, Ramps & Venice x402 ---
+
+    fun openCloakRefill(target: CloakRefillTarget) {
+        host.emitEffect(RegentsUiEffect.SwitchTab(1))
+        host.openModal(ActiveModalSheet.Transfer(RegentTransferMode.CloakRefill(target)))
+    }
+
+    fun sendBaseUsdc(
+        activity: FragmentActivity?,
+        recipient: EvmAddress,
+        amount: BaseUSDC,
+        memo: String,
+    ) {
+        host.scope.launch {
+            val bio = BiometricGate.authenticate(
+                activity,
+                "Confirm Base USDC Transfer",
+                "Send ${amount.formattedWithTicker()} to ${recipient.shortened}",
+            )
+            if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
+                host.postSnackbar("Transfer cancelled")
+                return@launch
+            }
+
+            val smartAcct = host.state.smartAccountAddress
+                ?: return@launch host.postSnackbar("No active smart account address.")
+            val calldata = amount.encodeErc20TransferCalldata(recipient)
+            val prepared = PreparedUsdcTransfer(
+                action = "pay",
+                chainId = BaseChain.CHAIN_ID,
+                to = BaseChain.USDC_CONTRACT,
+                value = "0",
+                data = calldata,
+                expectedSigner = smartAcct,
+            )
+            val validation = prepared.validate(smartAcct, recipient, amount)
+            if (validation is PreparedUsdcTransfer.ValidationResult.Invalid) {
+                host.postSnackbar("Blocked invalid transfer: ${validation.reason}")
+                return@launch
+            }
+
+            host.updateState { it.copy(isSubmittingAction = true) }
+            val txResult = if (host.state.isPreviewSession) {
+                Result.success("0x${UUID.randomUUID().toString().replace("-", "").padEnd(64, 'a')}")
+            } else {
+                host.container.authManager.sendEthereumTransaction(to = BaseChain.USDC_CONTRACT, data = calldata)
+            }
+
+            txResult.onSuccess { txHash ->
+                val newRecord = UnifiedActivityItem(
+                    id = "tx_${System.currentTimeMillis()}",
+                    kind = if (memo.startsWith("Refill", ignoreCase = true)) "refill" else "payment_request",
+                    title = "Sent to ${recipient.shortened}",
+                    subtitle = memo.ifBlank { "Base Mainnet USDC" },
+                    status = "complete",
+                    direction = "out",
+                    amountUSDC = amount.formattedDollars(includeSymbol = false),
+                    amountMicroUSDC = amount.microUnits,
+                    counterparty = recipient.shortened,
+                    txHash = txHash,
+                    timestamp = Instant.now().toString(),
+                )
+                host.updateState { state ->
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
+                        activityFeed = listOf(newRecord) + state.activityFeed,
+                        settlementBurstKey = System.currentTimeMillis(),
+                    )
+                }
+                host.syncHomeScreenWidget()
+                host.postSnackbar("Sent ${amount.formattedWithTicker()} on Base")
+            }.onFailure { err ->
+                host.updateState { it.copy(isSubmittingAction = false) }
+                host.postSnackbar("Send failed: ${err.message}")
+            }
+        }
+    }
+
+    fun startHostedRamp(direction: RampDirection, amount: BaseUSDC, paymentMethod: String) {
+        host.scope.launch {
+            val walletAddr = EvmAddress.parse(host.state.smartAccountAddress)
+                ?: return@launch host.postSnackbar("Valid Base wallet address unavailable.")
+            host.updateState { it.copy(isSubmittingAction = true) }
+
+            val checkoutUrl: String?
+            val tx: RampTransaction
+            if (host.state.isPreviewSession) {
+                checkoutUrl = "https://pay.coinbase.com/buy/select-asset?addresses=%7B%22${walletAddr.value}%22%3A%5B%22base%22%5D%7D&assets=%5B%22USDC%22%5D"
+                tx = RampTransaction(
+                    id = UUID.randomUUID().toString().lowercase(Locale.US),
+                    direction = direction,
+                    method = RampMethod.COINBASE,
+                    status = "awaitingCheckout",
+                    amount = amount.formattedDollars(includeSymbol = false),
+                    amountSide = if (direction == RampDirection.BUY) RampAmountSide.FIAT else RampAmountSide.CRYPTO,
+                    paymentMethod = paymentMethod,
+                    walletAddress = walletAddr.value,
+                    createdAt = Instant.now().toString(),
+                    updatedAt = Instant.now().toString(),
+                    checkoutUrl = checkoutUrl,
+                )
+            } else {
+                val res = runCatching {
+                    val token = host.container.apiClient.createCdpToken()
+                    val quoted = host.container.apiClient.quoteRamp(
+                        direction = direction,
+                        method = RampMethod.COINBASE,
+                        amount = amount,
+                        amountSide = if (direction == RampDirection.BUY) RampAmountSide.FIAT else RampAmountSide.CRYPTO,
+                        paymentMethod = paymentMethod,
+                        walletAccessToken = token,
+                    )
+                    val started = if (quoted.verifiedCheckoutUrl != null) quoted else host.container.apiClient.startRampCheckout(quoted.id)
+                    val resolvedUrl = started.verifiedCheckoutUrl ?: if (direction == RampDirection.BUY) {
+                        host.container.apiClient.createHostedOnrampSession(
+                            partnerUserRef = host.state.currentAccount.privyUserId.ifBlank { walletAddr.canonical },
+                            destinationAddress = walletAddr,
+                        )
+                    } else null
+                    started to resolvedUrl
+                }.getOrElse { err ->
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Could not open Coinbase checkout: ${err.message}")
+                    return@launch
+                }
+                tx = res.first
+                checkoutUrl = res.second
+            }
+
+            host.container.database.rampSubmissionDao().upsert(
+                RampSubmissionEntity(
+                    rampId = tx.id,
+                    direction = tx.direction.wire,
+                    amountMicroUnits = amount.microUnits,
+                    status = tx.status,
+                    txHash = tx.transactionHash,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                )
+            )
+            host.updateState { state ->
+                state.copy(isSubmittingAction = false, activeModal = null, rampSessions = listOf(tx) + state.rampSessions)
+            }
+            checkoutUrl?.let { host.emitEffect(RegentsUiEffect.OpenCustomTab(it)) }
+        }
+    }
+
+    fun openCoinbaseApp() {
+        host.emitEffect(RegentsUiEffect.OpenCoinbaseApp)
+    }
+
+    fun topUpVeniceX402(activity: FragmentActivity?, amount: BaseUSDC) {
+        host.scope.launch {
+            val bio = BiometricGate.authenticate(
+                activity,
+                "Fund Venice Private TEE",
+                "Sign EIP-3009 authorization for ${amount.formattedWithTicker()}",
+            )
+            if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) return@launch
+
+            host.updateState { it.copy(isSubmittingAction = true) }
+            if (host.state.isPreviewSession) {
+                val updated = VeniceAccountBalance(
+                    usd = (host.state.veniceBalance?.usd ?: 0.0) + amount.toBigDecimal().toDouble(),
+                    diem = host.state.veniceBalance?.diem,
+                    canSpend = true,
+                )
+                host.updateState { state ->
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
+                        veniceBalance = updated,
+                        settlementBurstKey = System.currentTimeMillis(),
+                    )
+                }
+                host.syncHomeScreenWidget()
+                host.postSnackbar("Added ${amount.formattedDollars()} to Venice x402 credits (workspace preview)")
+                return@launch
+            }
+
+            val signer = host.container.authManager.buildVeniceWalletSigner()
+            if (signer == null) {
+                host.updateState { it.copy(isSubmittingAction = false) }
+                host.postSnackbar("Embedded Privy Base wallet required to sign EIP-3009 x402 authorization.")
+                return@launch
+            }
+
+            runCatching {
+                val terms = host.container.veniceClient.fetchTopUpTerms()
+                host.container.veniceClient.topUpWithBaseUsdc(amount, terms, signer)
+            }.onSuccess { receipt ->
+                host.updateState { state ->
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
+                        veniceBalance = VeniceAccountBalance(usd = receipt.newBalanceUsd, canSpend = true),
+                        settlementBurstKey = System.currentTimeMillis(),
+                    )
+                }
+                host.syncHomeScreenWidget()
+                host.postSnackbar("Credited $${String.format(Locale.US, "%.2f", receipt.creditedUsd)} to Venice x402")
+            }.onFailure { err ->
+                host.updateState { it.copy(isSubmittingAction = false) }
+                host.postSnackbar("Venice x402 top-up failed: ${err.message}")
+            }
+        }
+    }
+
+    // --- Spend Policies & Agent Payment Request Settlement ---
+
+    fun saveSpendPolicy(policy: RegentSpendPolicy) {
+        host.scope.launch {
+            host.updateState { it.copy(isSubmittingAction = true) }
+            val saved = if (host.state.isPreviewSession) {
+                policy.copy(updatedAt = Instant.now().toString())
+            } else {
+                runCatching { host.container.apiClient.upsertSpendPolicy(policy) }.getOrElse {
+                    host.updateState { s -> s.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Could not save policy: ${it.message}")
+                    return@launch
+                }
+            }
+            host.updateState { state ->
+                if (saved.subjectId == "global") {
+                    state.copy(isSubmittingAction = false, activeModal = null, globalSpendPolicy = saved)
+                } else {
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        agentPolicies = state.agentPolicies + (saved.subjectId to saved),
+                    )
+                }
+            }
+            host.postSnackbar("Spend guardrails updated")
+        }
+    }
+
+    fun approvePaymentRequest(activity: FragmentActivity?, request: PaymentRequestRecord) {
+        host.scope.launch {
+            val policy = host.state.agentPolicies[request.agentId] ?: host.state.globalSpendPolicy
+            val decision = RegentSpendPolicy.evaluateOptional(policy, request.parsedAmount)
+            if (decision is SpendPolicyDecision.Deny) {
+                host.postSnackbar("Blocked by fail-closed spend guardrail (policy paused or invalid amount).")
+                return@launch
+            }
+            if (decision is SpendPolicyDecision.RequireBiometric) {
+                val bio = BiometricGate.authenticate(
+                    activity,
+                    "Approve Agent Payment",
+                    "${request.agentName} · ${request.parsedAmount.formattedWithTicker()}",
+                )
+                if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
+                    host.postSnackbar("Approval cancelled")
+                    return@launch
+                }
+            }
+            val smartAcct = EvmAddress.parse(host.state.smartAccountAddress)
+                ?: return@launch host.postSnackbar("No valid smart account address.")
+            val expectedRecipient = request.recipientAddress
+                ?: return@launch host.postSnackbar("Invalid recipient address on request.")
+
+            host.updateState { it.copy(isSubmittingAction = true) }
+
+            val prepared = if (host.state.isPreviewSession) {
+                PreparedUsdcTransfer(
+                    action = "pay",
+                    chainId = BaseChain.CHAIN_ID,
+                    to = BaseChain.USDC_CONTRACT,
+                    value = "0",
+                    data = request.parsedAmount.encodeErc20TransferCalldata(expectedRecipient),
+                    expectedSigner = smartAcct.value,
+                )
+            } else {
+                runCatching { host.container.apiClient.preparePaymentRequest(request.id, smartAcct) }.getOrElse {
+                    host.updateState { s -> s.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Failed to prepare transfer: ${it.message}")
+                    return@launch
+                }
+            }
+
+            when (val check = prepared.validate(smartAcct.value, expectedRecipient, request.parsedAmount)) {
+                is PreparedUsdcTransfer.ValidationResult.Invalid -> {
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Calldata verification failed: ${check.reason}")
+                    return@launch
+                }
+                is PreparedUsdcTransfer.ValidationResult.Valid -> Unit
+            }
+
+            val txHash = if (host.state.isPreviewSession) {
+                "0x${UUID.randomUUID().toString().replace("-", "").padEnd(64, 'b')}"
+            } else {
+                val hash = host.container.authManager.sendEthereumTransaction(prepared.to, prepared.data).getOrElse { err ->
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Signing failed: ${err.message}")
+                    return@launch
+                }
+                val walletAccessToken = runCatching { host.container.apiClient.createCdpToken() }.getOrDefault("")
+                runCatching { host.container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken) }
+                hash
+            }
+
+            host.updateState { state ->
+                state.copy(
+                    isSubmittingAction = false,
+                    smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(request.parsedAmount),
+                    paymentRequests = state.paymentRequests.map {
+                        if (it.id == request.id) it.copy(status = "paid", txHash = txHash) else it
+                    },
+                    settlementBurstKey = System.currentTimeMillis(),
+                    activeModal = null,
+                )
+            }
+            host.syncHomeScreenWidget()
+            host.postSnackbar("Approved & settled ${request.parsedAmount.formattedDollars()}")
+        }
+    }
+
+    fun declinePaymentRequest(request: PaymentRequestRecord) {
+        host.scope.launch {
+            if (!host.state.isPreviewSession) {
+                runCatching { host.container.apiClient.declinePaymentRequest(request.id) }
+            }
+            host.updateState { state ->
+                state.copy(
+                    activeModal = null,
+                    paymentRequests = state.paymentRequests.map {
+                        if (it.id == request.id) it.copy(status = "declined") else it
+                    },
+                )
+            }
+            host.syncHomeScreenWidget()
+            host.postSnackbar("Declined request from ${request.agentName}")
+        }
+    }
+
+    // --- Activity Export ---
+
+    fun exportActivityCsv() {
+        host.scope.launch {
+            val csv = if (host.state.isPreviewSession) {
+                UnifiedActivityExporter.exportCsv(host.state.activityFeed)
+            } else {
+                runCatching { host.container.apiClient.fetchUnifiedActivityCsv() }
+                    .getOrElse { UnifiedActivityExporter.exportCsv(host.state.activityFeed) }
+            }
+            host.emitEffect(RegentsUiEffect.ShareText("Regents Activity CSV", csv))
+        }
+    }
+
+    fun exportActivityJson() {
+        val jsonOut = UnifiedActivityExporter.exportJson(host.state.activityFeed)
+        host.emitEffect(RegentsUiEffect.ShareText("Regents Activity JSON", jsonOut))
+    }
+}

@@ -52,15 +52,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.EvmAddress
-import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.ui.components.RegentBackdrop
+import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCard
-import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
-import com.regentslabs.mobile.ui.components.RegentSlideToSignControl
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentChapter
@@ -96,7 +94,7 @@ fun SignInScreen(
     var otpCode by remember { mutableStateOf("") }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        RegentBackdrop(chapter = chapter)
+        RegentBackdrop(chapter = chapter, style = RegentBackdropStyle.FIELD)
 
         Column(
             modifier = Modifier
@@ -301,73 +299,6 @@ fun SignInScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QrSignInApprovalSheet(
-    challenge: RegentQrSignInChallenge,
-    isSubmitting: Boolean,
-    onDecision: (approved: Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val chapter = LocalRegentChapter.current
-    val canRespond = challenge.canRespond()
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
-        scrimColor = RegentColors.SheetDim,
-        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            RegentSectionEyebrow(
-                text = if (challenge.isCloakTarget) "Cloak Desktop Link" else "Web Sign-In Approval",
-                accent = chapter.key,
-            )
-            Text(text = challenge.displayTitle, style = RegentType.Title)
-            Text(
-                text = if (canRespond) {
-                    "Confirm this device requested access. Biometric verification is required before approval."
-                } else {
-                    "This sign-in challenge is ${challenge.status} or expired."
-                },
-                style = RegentType.Body,
-                color = if (canRespond) RegentColors.TextMuted else RegentColors.Warning,
-            )
-
-            RegentCard(containerColor = RegentColors.Bg) {
-                RegentMetricRow(label = "Origin", value = challenge.origin, mono = true)
-                RegentMetricRow(label = "Challenge", value = challenge.challengeId.take(16), mono = true)
-                challenge.deviceName?.let { RegentMetricRow(label = "Device", value = it) }
-                challenge.locationHint?.let { RegentMetricRow(label = "Location", value = it) }
-                RegentMetricRow(label = "Status", value = challenge.status.uppercase())
-            }
-
-            if (canRespond) {
-                RegentSlideToSignControl(
-                    label = if (challenge.isCloakTarget) "Slide to link Cloak Desktop" else "Slide to approve sign-in",
-                    isLoading = isSubmitting,
-                    onCommit = { onDecision(true) },
-                )
-                RegentSecondaryButton(
-                    text = "Deny Sign-In",
-                    enabled = !isSubmitting,
-                    onClick = { onDecision(false) },
-                    borderColor = RegentColors.Error.copy(alpha = 0.4f),
-                    textColor = RegentColors.Error,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
         }
     }
 }

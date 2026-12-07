@@ -18,19 +18,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.CallMade
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -39,7 +36,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -54,29 +50,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.EvmAddress
-import com.regentslabs.mobile.core.model.RampDirection
-import com.regentslabs.mobile.core.model.RampOptions
-import com.regentslabs.mobile.core.model.RampTransaction
-import com.regentslabs.mobile.core.model.RegentFundingWaterfallPolicy
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentEmptyState
-import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
-import com.regentslabs.mobile.ui.components.RegentSlideToSignControl
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
@@ -203,10 +192,10 @@ fun WalletTabScreen(
                             Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = chapter.key, modifier = Modifier.size(18.dp))
                         }
                         Column {
-                            Text(text = "Connected Vaults & Cloak", style = RegentType.SemiBold, maxLines = 1)
+                            Text(text = "Connected Vaults", style = RegentType.SemiBold, maxLines = 1)
                             Text(
                                 text = "${connectedVaults.size} vault(s)" +
-                                    if (cloakWallets?.signatureVerified == true) " · Cloak 5-rail HMAC verified" else "",
+                                    if (cloakWallets?.signatureVerified == true) " · Cloak HMAC" else "",
                                 style = RegentType.Caption,
                                 maxLines = 1,
                             )
@@ -329,146 +318,6 @@ fun ActivityRowCard(
                 text = if (hideBalances) "••••" else item.formattedSignedAmount,
                 style = RegentType.Mono,
                 color = amountColor,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SendUsdcSheet(
-    initialRecipient: String = "",
-    initialAmount: String = "",
-    initialMemo: String = "",
-    smartAccountUsdc: BaseUSDC,
-    connectedVaults: List<WalletSummaryItem>,
-    isSubmitting: Boolean,
-    onOpenScanner: () -> Unit,
-    onOpenOnrampForShortfall: (BaseUSDC) -> Unit,
-    onSend: (recipient: EvmAddress, amount: BaseUSDC, memo: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val chapter = LocalRegentChapter.current
-    var recipientInput by remember(initialRecipient) { mutableStateOf(initialRecipient) }
-    var amountInput by remember(initialAmount) { mutableStateOf(initialAmount) }
-    var memoInput by remember(initialMemo) { mutableStateOf(initialMemo) }
-
-    val parsedRecipient = EvmAddress.parse(recipientInput)
-    val parsedAmount = BaseUSDC.parse(amountInput)
-    val fundingPlan = remember(parsedAmount, smartAccountUsdc, connectedVaults) {
-        if (parsedAmount == null || !parsedAmount.isPositive) null
-        else RegentFundingWaterfallPolicy.evaluate(
-            required = parsedAmount,
-            smartAccountBalance = smartAccountUsdc,
-            connectedVaults = connectedVaults.mapNotNull { w ->
-                EvmAddress.parse(w.address)?.let { addr ->
-                    RegentFundingWaterfallPolicy.VaultCandidate(w.address, w.label, addr, w.usdc, w.source)
-                }
-            },
-        )
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
-        scrimColor = RegentColors.SheetDim,
-        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            RegentSectionEyebrow(text = "Send Base USDC", accent = chapter.key)
-            Text(text = "Available: ${smartAccountUsdc.formattedWithTicker()}", style = RegentType.Caption)
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = recipientInput,
-                    onValueChange = { recipientInput = it },
-                    label = { Text("Recipient 0x address") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(RegentDimens.InputRadius),
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(onClick = onOpenScanner) {
-                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Scan recipient QR", tint = chapter.key)
-                }
-            }
-
-            OutlinedTextField(
-                value = amountInput,
-                onValueChange = { amountInput = it },
-                label = { Text("Amount (USDC)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("5.00", "10.00", "25.00").forEach { preset ->
-                    RegentStatusPill(label = "$$preset", color = chapter.key, onClick = { amountInput = preset })
-                }
-                if (smartAccountUsdc.isPositive) {
-                    RegentStatusPill(
-                        label = "Max",
-                        color = RegentColors.Success,
-                        onClick = { amountInput = smartAccountUsdc.formattedDollars(includeSymbol = false) },
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = memoInput,
-                onValueChange = { memoInput = it },
-                label = { Text("Memo (optional)") },
-                singleLine = true,
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            when (val plan = fundingPlan) {
-                is RegentFundingWaterfallPolicy.FundingPlan.TransferFromVault -> {
-                    RegentCard(containerColor = RegentColors.Warning.copy(alpha = 0.12f), borderColor = RegentColors.Warning.copy(alpha = 0.35f)) {
-                        Text(
-                            text = "Shortfall of ${plan.shortfall.formattedDollars()} on smart account. Top up from '${plan.recommendedVault.label}' (${plan.recommendedVault.baseUsdcBalance.formattedDollars()}) or add funds.",
-                            style = RegentType.Caption,
-                            color = RegentColors.Warning,
-                        )
-                    }
-                }
-                is RegentFundingWaterfallPolicy.FundingPlan.FundViaOnramp -> {
-                    RegentCard(containerColor = RegentColors.Warning.copy(alpha = 0.12f), borderColor = RegentColors.Warning.copy(alpha = 0.35f)) {
-                        Text(text = "You need ${plan.shortfall.formattedDollars()} more Base USDC.", style = RegentType.Caption, color = RegentColors.Warning)
-                        Spacer(Modifier.height(8.dp))
-                        RegentPrimaryButton(
-                            text = "Add ${plan.suggestedTopUpAmount.formattedDollars()} via Coinbase",
-                            onClick = { onDismiss(); onOpenOnrampForShortfall(plan.suggestedTopUpAmount) },
-                            accentColor = chapter.key,
-                            contentColor = RegentColors.OnAccent,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                else -> Unit
-            }
-
-            val canSubmit = parsedRecipient != null &&
-                parsedAmount != null &&
-                parsedAmount.isPositive &&
-                fundingPlan is RegentFundingWaterfallPolicy.FundingPlan.Ready
-
-            RegentSlideToSignControl(
-                label = if (parsedAmount != null) "Slide to send ${parsedAmount.formattedDollars()}" else "Enter address & amount",
-                enabled = canSubmit,
-                isLoading = isSubmitting,
-                onCommit = {
-                    if (parsedRecipient != null && parsedAmount != null) onSend(parsedRecipient, parsedAmount, memoInput.trim())
-                },
             )
         }
     }
@@ -654,169 +503,6 @@ private fun CloakRailCard(title: String, status: String, subtitle: String?, amou
                 )
             }
             Text(amount, style = RegentType.SemiBold, color = RegentColors.Success)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun RampSheet(
-    direction: RampDirection,
-    initialAmountDollars: String = "25.00",
-    options: RampOptions?,
-    recentSessions: List<RampTransaction>,
-    isSubmitting: Boolean,
-    onStartHostedCheckout: (amount: BaseUSDC, paymentMethod: String) -> Unit,
-    onOpenCoinbaseApp: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val chapter = LocalRegentChapter.current
-    val isBuy = direction == RampDirection.BUY
-    var amountText by remember(initialAmountDollars) { mutableStateOf(initialAmountDollars) }
-    val methods = remember(options, isBuy) {
-        val serverMethods = options?.paymentMethods.orEmpty()
-        if (serverMethods.isNotEmpty()) serverMethods
-        else if (isBuy) listOf("GOOGLE_PAY", "CARD", "COINBASE_BALANCE", "ACH_BANK_ACCOUNT")
-        else listOf("CARD", "ACH_BANK_ACCOUNT")
-    }
-    var selectedMethod by remember(methods) { mutableStateOf(methods.first()) }
-    val parsedAmount = BaseUSDC.parse(amountText)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
-        scrimColor = RegentColors.SheetDim,
-        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            RegentSectionEyebrow(text = if (isBuy) "Add Base USDC" else "Cash Out Base USDC", accent = chapter.key)
-            Text(
-                text = if (isBuy) "Hosted Coinbase checkout via Chrome Custom Tabs" else "Sell Base USDC directly to debit card or bank",
-                style = RegentType.Body,
-                color = RegentColors.TextMuted,
-            )
-
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                label = { Text("Amount (USD / USDC)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("10.00", "25.00", "50.00", "100.00").forEach { preset ->
-                    RegentStatusPill(label = "$$preset", color = chapter.key, onClick = { amountText = preset })
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                methods.forEach { method ->
-                    val chosen = method == selectedMethod
-                    RegentCard(
-                        containerColor = if (chosen) chapter.keyTintFill else RegentColors.Bg,
-                        borderColor = if (chosen) chapter.key.copy(alpha = 0.55f) else RegentColors.Border,
-                        contentPadding = PaddingValues(12.dp),
-                        onClick = { selectedMethod = method },
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(method.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, style = RegentType.SemiBold)
-                            if (chosen) RegentStatusPill("Selected", color = chapter.key)
-                        }
-                    }
-                }
-            }
-
-            RegentPrimaryButton(
-                text = if (isBuy) "Continue to Hosted Checkout" else "Start Cash Out",
-                icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                loading = isSubmitting,
-                enabled = parsedAmount != null && parsedAmount.isPositive,
-                onClick = { if (parsedAmount != null) onStartHostedCheckout(parsedAmount, selectedMethod) },
-                accentColor = chapter.key,
-                contentColor = RegentColors.OnAccent,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            RegentSecondaryButton(
-                text = "Open Coinbase Android App",
-                icon = Icons.Rounded.QrCode2,
-                onClick = onOpenCoinbaseApp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            recentSessions.firstOrNull()?.let { latest ->
-                Text(
-                    text = "Latest ${latest.direction.wire}: ${latest.parsedAmount.formattedDollars()} · ${latest.status}",
-                    style = RegentType.Caption,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun VeniceX402TopUpSheet(
-    currentBalance: VeniceAccountBalance?,
-    smartAccountUsdc: BaseUSDC,
-    isSubmitting: Boolean,
-    onTopUp: (BaseUSDC) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var amountText by remember { mutableStateOf("5.00") }
-    val parsed = BaseUSDC.parse(amountText)
-    val canPay = parsed != null && parsed.isPositive && smartAccountUsdc >= parsed
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
-        scrimColor = RegentColors.SheetDim,
-        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            RegentSectionEyebrow(text = "Venice Private x402 Top-Up", accent = RegentColors.Success)
-            Text(text = "Sign EIP-3009 Base USDC authorization for zero-retention AI", style = RegentType.Title)
-            RegentCard(containerColor = RegentColors.Bg) {
-                RegentMetricRow("Venice Balance", currentBalance?.usdUsdc?.formattedDollars() ?: "$0.00", mono = true)
-                RegentMetricRow("Smart Account USDC", smartAccountUsdc.formattedDollars(), mono = true)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("2.00", "5.00", "10.00", "25.00").forEach { preset ->
-                    RegentStatusPill(label = "$$preset", color = RegentColors.Success, onClick = { amountText = preset })
-                }
-            }
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it },
-                label = { Text("Top-up amount (USDC)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            RegentSlideToSignControl(
-                label = if (canPay) "Slide to authorize ${parsed.formattedDollars()} x402" else "Insufficient smart account USDC",
-                enabled = canPay,
-                isLoading = isSubmitting,
-                onCommit = { if (parsed != null) onTopUp(parsed) },
-            )
         }
     }
 }

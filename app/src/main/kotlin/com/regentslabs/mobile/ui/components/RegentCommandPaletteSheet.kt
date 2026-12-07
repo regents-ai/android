@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.regentslabs.mobile.core.model.RegentCommandPaletteMatcher
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -57,13 +58,16 @@ fun RegentCommandPaletteSheet(
     val chapter = LocalRegentChapter.current
     var query by remember { mutableStateOf("") }
     val filtered = remember(query, actions) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) actions
-        else actions.filter {
-            it.title.lowercase().contains(q) ||
-                it.subtitle.lowercase().contains(q) ||
-                it.category.lowercase().contains(q)
+        val candidates = actions.map { action ->
+            RegentCommandPaletteMatcher.Candidate(
+                id = action.id,
+                title = action.title,
+                keywords = listOf(action.subtitle, action.category),
+            )
         }
+        val rankedIds = RegentCommandPaletteMatcher.rank(candidates, query)
+        val byId = actions.associateBy { it.id }
+        rankedIds.mapNotNull { byId[it] }
     }
 
     ModalBottomSheet(

@@ -26,6 +26,7 @@ import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
+import com.regentslabs.mobile.core.security.RegentsModelPathGuard
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import kotlinx.coroutines.Dispatchers
@@ -330,13 +331,20 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     fun modelFile(modelId: String, descriptor: ModelDescriptor? = null): File {
-        val safe = modelId.replace('/', '_')
-        val candidates = listOf("litertlm", "task", "bin").map { File(modelsDir, "$safe.$it") }
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
+            ?: throw IOException("Rejected unsafe local model identifier.")
+        val candidates = listOf("litertlm", "task", "bin").map { ext ->
+            RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext")
+        }
         candidates.firstOrNull { it.exists() && it.length() > 0L }?.let { return it }
-        return File(modelsDir, "$safe.${extensionFor(descriptor)}")
+        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.${extensionFor(descriptor)}")
     }
 
-    private fun partFile(modelId: String): File = File(modelsDir, "${modelId.replace('/', '_')}.part")
+    private fun partFile(modelId: String): File {
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
+            ?: throw IOException("Rejected unsafe local model identifier.")
+        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part")
+    }
 
     fun inspectState(descriptor: ModelDescriptor): ModelDownloadState {
         val file = modelFile(descriptor.id, descriptor)
@@ -484,7 +492,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }.flowOn(Dispatchers.IO)
 
     fun deleteInstalledModel(modelId: String) {
-        val safe = modelId.replace('/', '_')
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId) ?: return
         synchronized(engineLock) {
             if (loadedModelPath?.contains(safe) == true) {
                 runCatching { loadedEngine?.close() }
@@ -493,9 +501,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
         }
         listOf("litertlm", "task", "bin").forEach { ext ->
-            File(modelsDir, "$safe.$ext").takeIf { it.exists() }?.delete()
+            runCatching { RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext") }
+                .getOrNull()?.takeIf { it.exists() }?.delete()
         }
-        partFile(modelId).takeIf { it.exists() }?.delete()
+        runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
     }
 
     fun close() {

@@ -96,7 +96,7 @@ class RegentsAppInstrumentedTest {
         captureShot("03_sampling", dialog = true)
         pressSystemBack()
 
-        // 3. Switch to Wallet tab and verify balance + Quick Actions + Receive QR sheet
+        // 3. Switch to Wallet tab and verify balance + Quick Actions + Receive QR + unified Transfer & Funding sheets
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Wallet").fetchSemanticsNodes().isNotEmpty()
         }
@@ -106,7 +106,26 @@ class RegentsAppInstrumentedTest {
         }
         composeRule.onNodeWithText("BASE 8453").assertIsDisplayed()
         composeRule.onNodeWithText("$125.50").assertIsDisplayed()
+        composeRule.onNodeWithText("Connected Vaults").assertIsDisplayed()
         captureShot("04_wallet")
+
+        // Verify unified RegentTransferSheet (DirectSend + quick-pick agent chip + RegentQuickAmountBar)
+        composeRule.onNodeWithText("Send").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Send Base USDC", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Muse Scout").performClick()
+        composeRule.onNodeWithText("$10").performClick()
+        captureShot("04b_transfer_sheet", dialog = true)
+        pressSystemBack()
+
+        // Verify unified RegentFundingSheet (Ramp Buy + RegentQuickAmountBar)
+        composeRule.onNodeWithText("Add").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Add Base USDC", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        captureShot("04c_funding_sheet", dialog = true)
+        pressSystemBack()
 
         composeRule.onNodeWithText("Receive").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
@@ -127,13 +146,20 @@ class RegentsAppInstrumentedTest {
         composeRule.onAllNodesWithText("Muse Scout", substring = true).onFirst().assertIsDisplayed()
         captureShot("06_agents")
 
-        // 5. Switch to Requests tab and verify pending request renders
+        // 5. Switch to Requests tab, verify pending request renders, and open unified RegentTransferSheet (PaymentRequest mode)
         composeRule.onAllNodesWithText("Requests").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Muse Scout", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("Muse Scout", substring = true).onFirst().assertIsDisplayed()
         captureShot("07_requests")
+        composeRule.onAllNodesWithText("Muse Scout", substring = true).onFirst().performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText("Base USDC Payment Request", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Hold to decline request").assertIsDisplayed()
+        captureShot("07b_request_transfer_sheet", dialog = true)
+        pressSystemBack()
 
         // 6. Open Settings and verify 4-subsystem Universal Privacy Mode
         composeRule.onNodeWithContentDescription("Settings").performClick()

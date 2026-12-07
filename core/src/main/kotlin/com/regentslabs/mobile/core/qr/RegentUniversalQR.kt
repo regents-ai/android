@@ -21,49 +21,136 @@ import java.util.Locale
 object LanHostValidator {
 
     private val IPV4_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+    private val HOST_CHARS_REGEX = Regex("""^[a-z0-9.-]+$""")
+
+    fun hasNonEmptySubdomain(host: String, suffix: String): Boolean {
+        val lower = host.trim().lowercase(Locale.US)
+        if (!lower.endsWith(suffix) || lower.length <= suffix.length) return false
+        val prefix = lower.dropLast(suffix.length)
+        if (prefix.isEmpty() || prefix.startsWith(".") || prefix.endsWith(".") || prefix.contains("..")) return false
+        return HOST_CHARS_REGEX.matches(lower)
+    }
 
     fun isTailscaleHttpsUrl(url: String): Boolean {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val uri = parseCleanOriginUri(url) ?: return false
         if (!uri.scheme.equals("https", ignoreCase = true)) return false
         val host = uri.host?.lowercase(Locale.US) ?: return false
-        return host.endsWith(".ts.net") && host.length > ".ts.net".length
+        return hasNonEmptySubdomain(host, ".ts.net")
     }
 
     fun isPrivateLanHost(rawHost: String?): Boolean {
         val host = rawHost?.trim()?.lowercase(Locale.US)?.removeSurrounding("[", "]") ?: return false
         if (host.isEmpty()) return false
-        if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
-        if (host.endsWith(".local") && !host.contains('/')) return true
+        if (host == "localhost") return true
+        if (hasNonEmptySubdomain(host, ".local")) return true
 
-        val ipv4 = IPV4_REGEX.matchEntire(host)
-        if (ipv4 != null) {
-            val a = ipv4.groupValues[1].toIntOrNull() ?: return false
-            val b = ipv4.groupValues[2].toIntOrNull() ?: return false
-            val c = ipv4.groupValues[3].toIntOrNull() ?: return false
-            val d = ipv4.groupValues[4].toIntOrNull() ?: return false
-            if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
-            return when {
-                a == 10 -> true                           // RFC 1918 10.0.0.0/8
-                a == 172 && b in 16..31 -> true           // RFC 1918 172.16.0.0/12
-                a == 192 && b == 168 -> true              // RFC 1918 192.168.0.0/16
-                a == 169 && b == 254 -> true              // Link-local 169.254.0.0/16
-                a == 100 && b in 64..127 -> true          // CGNAT / Tailscale 100.64.0.0/10
-                else -> false
-            }
+        // Strict IPv6 literal check (no DNS lookup, never prefix-matches DNS names like fc.evil.com or fdic.gov)
+        if (host.contains(':')) {
+            val bytes = parseIpv6Bytes(host) ?: return false
+            val isLoopback = (0 until 15).all { bytes[it].toInt() == 0 } && (bytes[15].toInt() and 0xFF) == 1
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val isLinkLocal = b0 == 0xFE && (b1 and 0xC0) == 0x80
+            val isUla = (b0 and 0xFE) == 0xFC
+            return isLoopback || isLinkLocal || isUla
         }
-        // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
-        return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")
+
+        // Strict IPv4 literal check
+        val ipv4 = IPV4_REGEX.matchEntire(host) ?: return false
+        val a = ipv4.groupValues[1].toIntOrNull() ?: return false
+        val b = ipv4.groupValues[2].toIntOrNull() ?: return false
+        val c = ipv4.groupValues[3].toIntOrNull() ?: return false
+        val d = ipv4.groupValues[4].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return when {
+            a == 10 -> true                           // RFC 1918 10.0.0.0/8
+            a == 127 -> true                          // Loopback 127.0.0.0/8
+            a == 169 && b == 254 -> true              // Link-local 169.254.0.0/16
+            a == 172 && b in 16..31 -> true           // RFC 1918 172.16.0.0/12
+            a == 192 && b == 168 -> true              // RFC 1918 192.168.0.0/16
+            a == 100 && b in 64..127 -> true          // CGNAT / Tailscale 100.64.0.0/10
+            else -> false
+        }
     }
 
     fun isAllowedCloakEndpoint(url: String): Boolean {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val uri = parseCleanOriginUri(url) ?: return false
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
         val host = uri.host ?: return false
         return when (scheme) {
-            "https" -> isTailscaleHttpsUrl(url) || isPrivateLanHost(host)
+            "https" -> hasNonEmptySubdomain(host, ".ts.net") || isPrivateLanHost(host)
             "http" -> isPrivateLanHost(host)
             else -> false
         }
+    }
+
+    private fun parseCleanOriginUri(raw: String): URI? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
+        val path = uri.rawPath.orEmpty()
+        if (path.isNotEmpty() && path != "/") return null
+        if (uri.host.isNullOrBlank()) return null
+        return uri
+    }
+
+    /**
+     * Pure RFC 4291 numeric IPv6 parser (zero DNS calls). Supports `::` compression
+     * and embedded IPv4 tails (e.g. `::ffff:192.168.1.1`). Rejects any non-IPv6 hostname.
+     */
+    internal fun parseIpv6Bytes(raw: String): ByteArray? {
+        val cleaned = raw.substringBefore('%') // reject or strip zone ID? Reject zone IDs in URLs:
+        if (cleaned != raw || cleaned.isEmpty()) return null
+        val doubleColonIdx = cleaned.indexOf("::")
+        if (doubleColonIdx != -1 && cleaned.indexOf("::", doubleColonIdx + 2) != -1) return null
+
+        val headGroups = mutableListOf<Int>()
+        val tailGroups = mutableListOf<Int>()
+
+        fun parseSegmentList(part: String, dest: MutableList<Int>): Boolean {
+            if (part.isEmpty()) return true
+            val segments = part.split(':')
+            for (i in segments.indices) {
+                val seg = segments[i]
+                if (seg.isEmpty()) return false
+                if (seg.contains('.')) {
+                    if (i != segments.lastIndex) return false
+                    val m = IPV4_REGEX.matchEntire(seg) ?: return false
+                    val octets = (1..4).map { m.groupValues[it].toIntOrNull() ?: return false }
+                    if (octets.any { it !in 0..255 }) return false
+                    dest += (octets[0] shl 8) or octets[1]
+                    dest += (octets[2] shl 8) or octets[3]
+                } else {
+                    if (seg.length > 4 || !seg.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return false
+                    dest += seg.toInt(16)
+                }
+            }
+            return true
+        }
+
+        if (doubleColonIdx == -1) {
+            if (!parseSegmentList(cleaned, headGroups)) return null
+            if (headGroups.size != 8) return null
+        } else {
+            val left = cleaned.substring(0, doubleColonIdx)
+            val right = cleaned.substring(doubleColonIdx + 2)
+            if (!parseSegmentList(left, headGroups)) return null
+            if (!parseSegmentList(right, tailGroups)) return null
+            if (headGroups.size + tailGroups.size >= 8) return null
+        }
+
+        val full = IntArray(8)
+        for (i in headGroups.indices) full[i] = headGroups[i]
+        val tailStart = 8 - tailGroups.size
+        for (i in tailGroups.indices) full[tailStart + i] = tailGroups[i]
+
+        val out = ByteArray(16)
+        for (i in 0 until 8) {
+            out[i * 2] = ((full[i] ushr 8) and 0xFF).toByte()
+            out[i * 2 + 1] = (full[i] and 0xFF).toByte()
+        }
+        return out
     }
 }
 
@@ -78,7 +165,33 @@ object RegentUniversalQR {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val BARE_AGENT_CODE_REGEX = Regex("^[A-Z0-9]{4}-[A-Z0-9]{4}$")
-    private val VALID_AUTH_HOSTS = setOf("regents.sh", "www.regents.sh", "app.regents.sh", "cloak.regents.sh", "siwa.regents.sh")
+    private val CHALLENGE_ID_REGEX = Regex("^[A-Za-z0-9._-]{6,256}$")
+
+    internal fun isTrustedRegentsHost(host: String): Boolean {
+        val low = host.trim().lowercase(Locale.US)
+        return low == "regents.sh" ||
+            LanHostValidator.hasNonEmptySubdomain(low, ".regents.sh") ||
+            low == "regents-mobile-server.fly.dev"
+    }
+
+    internal fun validateRegentsOriginHost(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val host: String = if (trimmed.contains("://")) {
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            if (uri.rawUserInfo != null) return null
+            if (uri.port != -1 && uri.port != 443) return null
+            if (uri.rawQuery != null || uri.rawFragment != null) return null
+            val path = uri.rawPath.orEmpty()
+            if (path.isNotEmpty() && path != "/") return null
+            uri.host?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+        } else {
+            if (trimmed.any { it in "@/?#:" || it.isWhitespace() }) return null
+            trimmed.lowercase(Locale.US)
+        }
+        return if (isTrustedRegentsHost(host) || LanHostValidator.hasNonEmptySubdomain(host, ".ts.net")) host else null
+    }
 
     @Serializable
     sealed interface Payload {
@@ -198,14 +311,18 @@ object RegentUniversalQR {
 
         // Regents QR Auth JSON
         val challengeId = obj.str("challengeId") ?: obj.str("challenge_id") ?: obj.str("challenge")
-        if (type == "qr-auth" || type == "regents-auth" || challengeId != null) {
-            if (challengeId.isNullOrBlank()) {
-                return Payload.Unsupported("Missing Regents sign-in challenge ID.", raw)
+        if (type == "qr-auth" || type == "regents-auth" || type == "regents_qr_auth" || type == "qr_auth" || challengeId != null) {
+            if (challengeId.isNullOrBlank() || !CHALLENGE_ID_REGEX.matches(challengeId)) {
+                return Payload.Unsupported("Missing or malformed Regents sign-in challenge ID.", raw)
             }
+            val originRaw = obj.str("origin") ?: obj.str("originHost") ?: obj.str("host") ?: "regents.sh"
+            val validatedHost = validateRegentsOriginHost(originRaw)
+                ?: return Payload.Unsupported("Refused sign-in QR from untrusted origin ($originRaw).", raw)
             return Payload.RegentsAuth(
                 challengeId = challengeId,
-                sourceHost = obj.str("host") ?: "regents.sh",
-                isCloakDeviceLink = obj.str("product")?.equals("cloak", ignoreCase = true) == true,
+                sourceHost = validatedHost,
+                isCloakDeviceLink = obj.str("product")?.equals("cloak", ignoreCase = true) == true ||
+                    obj.str("action")?.contains("link", ignoreCase = true) == true,
                 rawPayload = raw,
             )
         }
@@ -250,7 +367,8 @@ object RegentUniversalQR {
 
         // Agent pairing via `regentsmobile://pair-agent`, `https://regents.sh/mobile/pair-agent`, or `https://siwa.regents.sh/pair`
         if ((scheme == "regentsmobile" && (host == "pair-agent" || path.startsWith("/pair-agent"))) ||
-            (scheme == "https" && host in VALID_AUTH_HOSTS && (path.startsWith("/mobile/pair-agent") || (host == "siwa.regents.sh" && path.startsWith("/pair"))))
+            (scheme == "https" && uri.rawUserInfo == null && (uri.port == -1 || uri.port == 443) &&
+                isTrustedRegentsHost(host) && (path.startsWith("/mobile/pair-agent") || (host == "siwa.regents.sh" && path.startsWith("/pair"))))
         ) {
             val code = normalizeAgentCode(params["code"] ?: uri.path?.substringAfterLast('/'))
                 ?: return Payload.Unsupported("Invalid agent pairing code.", raw)
@@ -268,7 +386,7 @@ object RegentUniversalQR {
                 ?: return Payload.Unsupported("Invalid Base recipient address.", raw)
             val amount = params["amount"]?.let { BaseUSDC.parse(it) }
                 ?: params["microUnits"]?.let { BaseUSDC.fromAtomicString(it) }
-            if ((params["amount"] != null || params["microUnits"] != null) && amount == null) {
+            if ((params["amount"] != null || params["microUnits"] != null) && (amount == null || amount.isZero)) {
                 return Payload.Unsupported("Invalid USDC amount in payment link.", raw)
             }
             val chainId = params["chainId"]?.toLongOrNull() ?: BaseChain.CHAIN_ID
@@ -286,38 +404,49 @@ object RegentUniversalQR {
 
         // Regents web sign-in & Cloak desktop device link:
         // Supports `challengeId`, `challenge_id`, `challenge`, AND Cloak Desktop's `/link?id=...`
-        if (scheme == "regentsmobile" && (host == "qr-auth" || host == "auth" || host == "link")) {
+        if (scheme == "regentsmobile" && (host == "qr-auth" || host == "auth" || host == "link" || host == "device-link")) {
             val challenge = params["challengeId"] ?: params["challenge_id"] ?: params["challenge"] ?: params["id"]
                 ?: uri.path?.trim('/')?.takeIf { it.isNotEmpty() }
-            if (challenge.isNullOrBlank()) {
-                return Payload.Unsupported("Missing sign-in challenge ID.", raw)
+            if (challenge.isNullOrBlank() || !CHALLENGE_ID_REGEX.matches(challenge)) {
+                return Payload.Unsupported("Missing or malformed sign-in challenge ID.", raw)
             }
+            val originRaw = params["origin"] ?: params["host"] ?: "regents.sh"
+            val validatedHost = validateRegentsOriginHost(originRaw)
+                ?: return Payload.Unsupported("Refused sign-in QR from untrusted origin ($originRaw).", raw)
             return Payload.RegentsAuth(
                 challengeId = challenge,
-                sourceHost = params["host"] ?: "regents.sh",
-                isCloakDeviceLink = host == "link" || params["product"].equals("cloak", ignoreCase = true),
+                sourceHost = validatedHost,
+                isCloakDeviceLink = host == "link" || host == "device-link" || params["product"].equals("cloak", ignoreCase = true),
                 rawPayload = raw,
             )
         }
 
-        if (scheme == "https" && host in VALID_AUTH_HOSTS) {
-            val isLinkPath = path == "/link" || path.startsWith("/link/") || path.startsWith("/device-link") || path.startsWith("/mobile/device-link")
-            val isAuthPath = path.contains("qr-auth") || path.contains("mobile/auth") || path.startsWith("/auth/qr") || isLinkPath
-            val challenge = params["challengeId"]
-                ?: params["challenge_id"]
-                ?: params["challenge"]
-                ?: (if (isLinkPath) params["id"] else null)
-                ?: path.substringAfter("/qr-auth/", "").substringBefore('/').takeIf { it.isNotBlank() }
-                ?: path.substringAfter("/device-link/", "").substringBefore('/').takeIf { it.isNotBlank() }
-                ?: path.substringAfter("/link/", "").substringBefore('/').takeIf { it.isNotBlank() }
+        if (scheme == "https") {
+            if (uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)) {
+                return Payload.Unsupported("Refused sign-in QR with untrusted URL authority.", raw)
+            }
+            if (isTrustedRegentsHost(host)) {
+                val isLinkPath = path == "/link" || path.startsWith("/link/") || path.startsWith("/device-link") || path.startsWith("/mobile/device-link")
+                val isAuthPath = path.contains("qr-auth") || path.contains("mobile/auth") || path.startsWith("/auth/qr") || isLinkPath
+                val challenge = params["challengeId"]
+                    ?: params["challenge_id"]
+                    ?: params["challenge"]
+                    ?: (if (isLinkPath) params["id"] else null)
+                    ?: path.substringAfter("/qr-auth/", "").substringBefore('/').takeIf { it.isNotBlank() }
+                    ?: path.substringAfter("/device-link/", "").substringBefore('/').takeIf { it.isNotBlank() }
+                    ?: path.substringAfter("/link/", "").substringBefore('/').takeIf { it.isNotBlank() }
 
-            if (isAuthPath && !challenge.isNullOrBlank()) {
-                return Payload.RegentsAuth(
-                    challengeId = challenge,
-                    sourceHost = host,
-                    isCloakDeviceLink = isLinkPath || host.startsWith("cloak."),
-                    rawPayload = raw,
-                )
+                if (isAuthPath && !challenge.isNullOrBlank() && CHALLENGE_ID_REGEX.matches(challenge)) {
+                    val originRaw = params["origin"] ?: host
+                    val validatedHost = validateRegentsOriginHost(originRaw)
+                        ?: return Payload.Unsupported("Refused sign-in QR from untrusted origin ($originRaw).", raw)
+                    return Payload.RegentsAuth(
+                        challengeId = challenge,
+                        sourceHost = validatedHost,
+                        isCloakDeviceLink = isLinkPath || host.startsWith("cloak."),
+                        rawPayload = raw,
+                    )
+                }
             }
         }
 

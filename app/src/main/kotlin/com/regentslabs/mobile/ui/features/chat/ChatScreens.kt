@@ -79,6 +79,7 @@ import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.SecretTripwire
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
+import com.regentslabs.mobile.ui.components.LiveTokenPulseView
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
@@ -103,6 +104,7 @@ fun ChatTabScreen(
     strictModeForcesShield: Boolean,
     reviewBeforeCloudSend: Boolean,
     isStreaming: Boolean,
+    streamingTokensPerSecond: Double? = null,
     speakingMessageId: String?,
     pairedCloak: CloakPairedDevice?,
     pendingTripwireHits: List<SecretTripwire.TripwireHit>?,
@@ -274,6 +276,7 @@ fun ChatTabScreen(
                     ChatMessageItem(
                         message = msg,
                         isSpeaking = speakingMessageId == msg.id,
+                        streamingTokensPerSecond = if (msg.isStreaming) streamingTokensPerSecond else null,
                         onToggleSpeak = { onToggleReadAloud(msg.id, msg.content) },
                         onOpenInspector = onOpenInspector,
                         onOpenSentReceipt = onOpenSentReceipt,
@@ -450,6 +453,7 @@ private fun ChatEmptySuggestions(
 private fun ChatMessageItem(
     message: ChatMessage,
     isSpeaking: Boolean,
+    streamingTokensPerSecond: Double?,
     onToggleSpeak: () -> Unit,
     onOpenInspector: () -> Unit,
     onOpenSentReceipt: (SentCloudReceipt) -> Unit,
@@ -557,12 +561,21 @@ private fun ChatMessageItem(
 
                 Spacer(Modifier.height(10.dp))
                 if (message.content.isBlank() && message.isStreaming) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = chapter.key, modifier = Modifier.size(16.dp))
-                        Text("Thinking privately…", style = RegentType.Caption)
-                    }
+                    LiveTokenPulseView(
+                        tokensPerSecond = streamingTokensPerSecond,
+                        label = "Thinking privately",
+                        accent = chapter.key,
+                    )
                 } else {
                     AnswerTextView(markdown = message.content)
+                    if (message.isStreaming) {
+                        Spacer(Modifier.height(8.dp))
+                        LiveTokenPulseView(
+                            tokensPerSecond = streamingTokensPerSecond,
+                            label = "Streaming",
+                            accent = chapter.key,
+                        )
+                    }
                 }
 
                 message.errorMessage?.let { err ->

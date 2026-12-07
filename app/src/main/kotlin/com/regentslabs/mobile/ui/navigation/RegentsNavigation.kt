@@ -61,6 +61,7 @@ import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
 import com.regentslabs.mobile.ui.components.RegentBackdrop
+import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCommandPaletteSheet
 import com.regentslabs.mobile.ui.components.RegentPrivacyCurtain
 import com.regentslabs.mobile.ui.components.RegentStatusPill
@@ -69,7 +70,6 @@ import com.regentslabs.mobile.ui.features.agents.AgentsTabScreen
 import com.regentslabs.mobile.ui.features.agents.PairAgentSheet
 import com.regentslabs.mobile.ui.features.agents.ScreenshotSearchScreen
 import com.regentslabs.mobile.ui.features.agents.WritingModelTrainingScreen
-import com.regentslabs.mobile.ui.features.auth.QrSignInApprovalSheet
 import com.regentslabs.mobile.ui.features.auth.SignInScreen
 import com.regentslabs.mobile.ui.features.chat.ChatTabScreen
 import com.regentslabs.mobile.ui.features.chat.CloakControlDeckSheet
@@ -78,24 +78,25 @@ import com.regentslabs.mobile.ui.features.chat.ModelPickerSheet
 import com.regentslabs.mobile.ui.features.chat.PreSendCloudReviewSheet
 import com.regentslabs.mobile.ui.features.chat.SamplingControlsSheet
 import com.regentslabs.mobile.ui.features.chat.SentCloudReceiptSheet
-import com.regentslabs.mobile.ui.features.cloak.CloakRemoteApprovalSheet
 import com.regentslabs.mobile.ui.features.cloak.CloakVaultGuardianScreen
-import com.regentslabs.mobile.ui.features.requests.PaymentRequestDetailSheet
 import com.regentslabs.mobile.ui.features.requests.RequestsTabScreen
 import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
 import com.regentslabs.mobile.ui.features.settings.SettingsScreen
+import com.regentslabs.mobile.ui.features.shared.RegentApprovalSheet
 import com.regentslabs.mobile.ui.features.wallet.ConnectedVaultsSheet
-import com.regentslabs.mobile.ui.features.wallet.RampSheet
 import com.regentslabs.mobile.ui.features.wallet.ReceiveUsdcSheet
-import com.regentslabs.mobile.ui.features.wallet.SendUsdcSheet
+import com.regentslabs.mobile.ui.features.wallet.RegentFundingSheet
+import com.regentslabs.mobile.ui.features.wallet.RegentTransferSheet
 import com.regentslabs.mobile.ui.features.wallet.UnifiedActivityScreen
-import com.regentslabs.mobile.ui.features.wallet.VeniceX402TopUpSheet
 import com.regentslabs.mobile.ui.features.wallet.WalletTabScreen
 import com.regentslabs.mobile.ui.theme.RegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentTheme
 import com.regentslabs.mobile.ui.theme.RegentType
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
+import com.regentslabs.mobile.viewmodel.RegentApprovalTarget
+import com.regentslabs.mobile.viewmodel.RegentFundingMode
+import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsAppViewModel
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.serialization.Serializable
@@ -203,7 +204,12 @@ fun RegentsRootApp(
                 }
 
                 is RegentsAuthStatus.Authenticated -> {
-                    RegentBackdrop(chapter = activeChapter)
+                    val backdropStyle = when {
+                        currentKey != RegentsNavKey.MainTabs -> RegentBackdropStyle.PLAIN
+                        selectedTabIndex == 0 && state.activeThread?.messages?.isNotEmpty() == true -> RegentBackdropStyle.PLAIN
+                        else -> RegentBackdropStyle.GLOWS
+                    }
+                    RegentBackdrop(chapter = activeChapter, style = backdropStyle)
 
                     Scaffold(
                         containerColor = Color.Transparent,
@@ -251,6 +257,7 @@ fun RegentsRootApp(
                                                 strictModeForcesShield = state.preferences.privacyState.isMasterEnabled,
                                                 reviewBeforeCloudSend = state.preferences.reviewBeforeCloudSend,
                                                 isStreaming = state.isStreamingChat,
+                                                streamingTokensPerSecond = state.streamingTokensPerSecond,
                                                 speakingMessageId = state.speakingMessageId,
                                                 pairedCloak = state.preferences.pairedCloakDevice,
                                                 pendingTripwireHits = state.pendingTripwireHits,
@@ -287,13 +294,13 @@ fun RegentsRootApp(
                                                 isRefreshing = state.isRefreshing,
                                                 settlementBurstKey = state.settlementBurstKey,
                                                 onRefresh = viewModel::refreshAllLiveData,
-                                                onOpenSend = { viewModel.openModal(ActiveModalSheet.SendUsdc()) },
+                                                onOpenSend = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend())) },
                                                 onOpenReceive = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
-                                                onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.BUY)) },
-                                                onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.SELL)) },
+                                                onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.BUY))) },
+                                                onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.SELL))) },
                                                 onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                                                 onOpenConnectedVaults = { viewModel.openModal(ActiveModalSheet.ConnectedVaults) },
-                                                onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.VeniceX402TopUp) },
+                                                onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.VeniceTopUp)) },
                                                 onOpenFullActivity = { backStack.add(RegentsNavKey.UnifiedActivity) },
                                                 onOpenBaseScanUrl = viewModel::openExternalUrl,
                                                 onDismissExpressFunding = viewModel::dismissExpressFundingBanner,
@@ -327,10 +334,10 @@ fun RegentsRootApp(
                                                 hideBalances = state.preferences.privacyState.hideBalances,
                                                 onRefresh = viewModel::refreshAllLiveData,
                                                 onSelectPaymentRequest = { req ->
-                                                    viewModel.openModal(ActiveModalSheet.PaymentRequestDetail(req))
+                                                    viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.PaymentRequest(req)))
                                                 },
                                                 onSelectCloakApproval = { app ->
-                                                    viewModel.openModal(ActiveModalSheet.CloakRemoteApproval(app))
+                                                    viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
                                                 },
                                             )
                                         }
@@ -443,7 +450,7 @@ fun RegentsRootApp(
                             viewModel.openModal(ActiveModalSheet.UniversalScanner)
                         })
                         add(CommandPaletteAction("send", "Send Base USDC", "Slide-to-Sign ERC-20 transfer on Base 8453", "Wallet", Icons.Rounded.Payments) {
-                            viewModel.openModal(ActiveModalSheet.SendUsdc())
+                            viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
                         })
                         add(CommandPaletteAction("sampling", "Sampling & Security Rail", "Temperature, presets, system prompt & guarantees", "Chat", Icons.Rounded.Tune) {
                             viewModel.openModal(ActiveModalSheet.SamplingControls)
@@ -535,18 +542,53 @@ fun RegentsRootApp(
                     )
                 }
 
-                is ActiveModalSheet.SendUsdc -> SendUsdcSheet(
-                    initialRecipient = modal.initialRecipient,
-                    initialAmount = modal.initialAmount,
-                    initialMemo = modal.initialMemo,
-                    smartAccountUsdc = state.smartAccountUsdc,
-                    connectedVaults = state.connectedVaults,
+                is ActiveModalSheet.Transfer -> {
+                    val policy = (modal.mode as? RegentTransferMode.PaymentRequest)?.let {
+                        state.agentPolicies[it.request.agentId] ?: state.globalSpendPolicy
+                    }
+                    RegentTransferSheet(
+                        mode = modal.mode,
+                        smartAccountUsdc = state.smartAccountUsdc,
+                        connectedVaults = state.connectedVaults,
+                        agents = state.agents,
+                        veniceBalance = state.veniceBalance,
+                        applicableSpendPolicy = policy,
+                        isSubmitting = state.isSubmittingAction,
+                        settlementBurstKey = state.settlementBurstKey,
+                        onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                        onOpenFundingForShortfall = { required, reason ->
+                            viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Shortfall(required, reason)))
+                        },
+                        onSendUsdc = { to, amt, memo -> viewModel.sendBaseUsdc(activity, to, amt, memo) },
+                        onTopUpVenice = { amt -> viewModel.topUpVeniceX402(activity, amt) },
+                        onApprovePaymentRequest = { req -> viewModel.approvePaymentRequest(activity, req) },
+                        onDeclinePaymentRequest = viewModel::declinePaymentRequest,
+                        onDismiss = viewModel::dismissModal,
+                    )
+                }
+
+                is ActiveModalSheet.Funding -> RegentFundingSheet(
+                    mode = modal.mode,
+                    buyOptions = state.buyRampOptions,
+                    sellOptions = state.sellRampOptions,
+                    recentSessions = state.rampSessions,
                     isSubmitting = state.isSubmittingAction,
-                    onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                    onOpenOnrampForShortfall = { amt ->
-                        viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.BUY, amt.formattedDollars(includeSymbol = false)))
+                    onStartHostedCheckout = { dir, amt, method -> viewModel.startHostedRamp(dir, amt, method) },
+                    onOpenCoinbaseApp = viewModel::openCoinbaseApp,
+                    onOpenReceiveQr = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                is ActiveModalSheet.Approval -> RegentApprovalSheet(
+                    target = modal.target,
+                    isSubmitting = state.isSubmittingAction,
+                    settlementBurstKey = state.settlementBurstKey,
+                    onQrDecision = { challenge, approved ->
+                        viewModel.submitQrAuthDecision(activity, challenge.challengeId, approved)
                     },
-                    onSend = { to, amt, memo -> viewModel.sendBaseUsdc(activity, to, amt, memo) },
+                    onCloakDecision = { app, approved ->
+                        viewModel.submitCloakApprovalDecision(activity, app, approved)
+                    },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -569,25 +611,6 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
-                is ActiveModalSheet.Ramp -> RampSheet(
-                    direction = modal.direction,
-                    initialAmountDollars = modal.initialAmountDollars,
-                    options = if (modal.direction == RampDirection.BUY) state.buyRampOptions else state.sellRampOptions,
-                    recentSessions = state.rampSessions,
-                    isSubmitting = state.isSubmittingAction,
-                    onStartHostedCheckout = { amt, method -> viewModel.startHostedRamp(modal.direction, amt, method) },
-                    onOpenCoinbaseApp = viewModel::openCoinbaseApp,
-                    onDismiss = viewModel::dismissModal,
-                )
-
-                ActiveModalSheet.VeniceX402TopUp -> VeniceX402TopUpSheet(
-                    currentBalance = state.veniceBalance,
-                    smartAccountUsdc = state.smartAccountUsdc,
-                    isSubmitting = state.isSubmittingAction,
-                    onTopUp = { amt -> viewModel.topUpVeniceX402(activity, amt) },
-                    onDismiss = viewModel::dismissModal,
-                )
-
                 is ActiveModalSheet.PairAgent -> PairAgentSheet(
                     initialCode = modal.initialCode,
                     generatedCode = state.generatedPairingCode,
@@ -607,30 +630,6 @@ fun RegentsRootApp(
                         onDismiss = viewModel::dismissModal,
                     )
                 }
-
-                is ActiveModalSheet.PaymentRequestDetail -> PaymentRequestDetailSheet(
-                    request = modal.request,
-                    applicablePolicy = state.agentPolicies[modal.request.agentId] ?: state.globalSpendPolicy,
-                    isSubmitting = state.isSubmittingAction,
-                    settlementBurstKey = state.settlementBurstKey,
-                    onApproveAndSign = { req -> viewModel.approvePaymentRequest(activity, req) },
-                    onDecline = viewModel::declinePaymentRequest,
-                    onDismiss = viewModel::dismissModal,
-                )
-
-                is ActiveModalSheet.CloakRemoteApproval -> CloakRemoteApprovalSheet(
-                    approval = modal.approval,
-                    isSubmitting = state.isSubmittingAction,
-                    onDecision = { app, approved -> viewModel.submitCloakApprovalDecision(activity, app, approved) },
-                    onDismiss = viewModel::dismissModal,
-                )
-
-                is ActiveModalSheet.QrAuthApproval -> QrSignInApprovalSheet(
-                    challenge = modal.challenge,
-                    isSubmitting = state.isSubmittingAction,
-                    onDecision = { approved -> viewModel.submitQrAuthDecision(activity, modal.challenge.challengeId, approved) },
-                    onDismiss = viewModel::dismissModal,
-                )
 
                 null -> Unit
             }

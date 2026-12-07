@@ -258,9 +258,12 @@ data class PreparedUsdcTransfer(
         val decodedRecipient = EvmAddress.parse("0x${recipientWord.substring(24)}")
             ?: return ValidationResult.Invalid("Decoded recipient is not a valid EVM address.")
 
-        // Second 32-byte word: uint256 micro-units.
+        // Second 32-byte word: uint256 micro-units (must be strictly > 0).
         val amountWord = hexPayload.substring(72, 136)
         val amountBigInt = BigInteger(amountWord, 16)
+        if (amountBigInt <= BigInteger.ZERO) {
+            return ValidationResult.Invalid("Transfer amount must be greater than zero.")
+        }
         if (amountBigInt > BigInteger.valueOf(Long.MAX_VALUE)) {
             return ValidationResult.Invalid("Transfer amount overflows 64-bit micro-units.")
         }

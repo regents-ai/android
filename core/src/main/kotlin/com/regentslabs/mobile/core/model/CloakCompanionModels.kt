@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.model
 
+import com.regentslabs.mobile.core.qr.LanHostValidator
 import com.regentslabs.mobile.core.security.CloakRedactionGuard
 import com.regentslabs.mobile.core.security.SecretTripwire
 import kotlinx.serialization.Serializable
@@ -34,7 +35,7 @@ data class CloakBonjourTxtRecord(
             val fp = attributes["fp"]?.trim()?.lowercase(Locale.US).orEmpty()
             if (device.isEmpty() || !isValidFingerprint(fp)) return null
             val version = attributes["v"]?.trim()?.toIntOrNull() ?: 2
-            val ts = attributes["ts"]?.trim()?.takeIf { it.startsWith("https://") && it.contains(".ts.net") }
+            val ts = attributes["ts"]?.trim()?.takeIf { LanHostValidator.isTailscaleHttpsUrl(it) }
             val caps = attributes["caps"].orEmpty()
                 .split(',')
                 .map { it.trim() }

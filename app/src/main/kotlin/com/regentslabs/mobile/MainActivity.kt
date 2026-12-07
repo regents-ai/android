@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.regentslabs.mobile.ui.navigation.RegentsRootApp
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
+import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsAppViewModel
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.coroutines.launch
@@ -119,7 +120,7 @@ class MainActivity : FragmentActivity() {
                     SHORTCUT_SCAN_QR -> viewModel.openModal(ActiveModalSheet.UniversalScanner)
                     SHORTCUT_SEND_USDC -> {
                         viewModel.setSelectedTab(1)
-                        viewModel.openModal(ActiveModalSheet.SendUsdc())
+                        viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
                     }
                     SHORTCUT_REQUESTS -> viewModel.setSelectedTab(3)
                     else -> viewModel.handleAppDeepLink(raw)

@@ -12,18 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,19 +26,12 @@ import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
-import com.regentslabs.mobile.core.model.RegentSpendPolicy
-import com.regentslabs.mobile.core.model.SpendPolicyDecision
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentEmptyState
-import com.regentslabs.mobile.ui.components.RegentMetricRow
-import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
-import com.regentslabs.mobile.ui.components.RegentSettlementBurst
-import com.regentslabs.mobile.ui.components.RegentSlideToSignControl
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
-import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
 
 @Composable
@@ -192,103 +180,6 @@ private fun PaymentRequestCard(
         if (request.effectiveNote.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(text = request.effectiveNote, style = RegentType.Body, color = RegentColors.TextMuted)
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun PaymentRequestDetailSheet(
-    request: PaymentRequestRecord,
-    applicablePolicy: RegentSpendPolicy?,
-    isSubmitting: Boolean,
-    settlementBurstKey: Any?,
-    onApproveAndSign: (PaymentRequestRecord) -> Unit,
-    onDecline: (PaymentRequestRecord) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val chapter = LocalRegentChapter.current
-    val decision = RegentSpendPolicy.evaluateOptional(applicablePolicy, request.parsedAmount)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
-        scrimColor = RegentColors.SheetDim,
-        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                RegentSectionEyebrow(text = "Base USDC Payment Request", accent = chapter.key)
-                Text(text = request.parsedAmount.formattedWithTicker(), style = RegentType.NumeralHero, color = chapter.key)
-
-                RegentCard(containerColor = RegentColors.Bg) {
-                    RegentMetricRow("Requesting Agent", request.agentName)
-                    RegentMetricRow(
-                        "Recipient",
-                        request.recipientLabel ?: request.recipientAddress?.shortened ?: request.effectiveRecipient,
-                        mono = true,
-                    )
-                    RegentMetricRow("Network", "Base Mainnet (8453)")
-                    RegentMetricRow("Status", request.status.uppercase())
-                    RegentMetricRow(
-                        "Guardrail Evaluation",
-                        when (decision) {
-                            is SpendPolicyDecision.AutoApprove -> "Within daily cap (${decision.remainingDailyUsdc.formattedDollars()} left)"
-                            is SpendPolicyDecision.RequireBiometric -> "Biometric confirmation required"
-                            is SpendPolicyDecision.Deny -> "Policy paused or invalid"
-                        },
-                        valueColor = when (decision) {
-                            is SpendPolicyDecision.AutoApprove -> RegentColors.Success
-                            is SpendPolicyDecision.RequireBiometric -> chapter.key
-                            is SpendPolicyDecision.Deny -> RegentColors.Error
-                        },
-                    )
-                    if (request.effectiveNote.isNotBlank()) {
-                        RegentMetricRow("Note", request.effectiveNote)
-                    }
-                    request.txHash?.let { hash ->
-                        RegentMetricRow("Tx Hash", "${hash.take(10)}…${hash.takeLast(6)}", mono = true)
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = RegentColors.Success)
-                    Text(
-                        text = "Calldata is verified on-device against Base USDC (0x8335…2913) before signing.",
-                        style = RegentType.Caption,
-                        color = RegentColors.Success,
-                    )
-                }
-
-                if (request.isWaiting) {
-                    RegentSlideToSignControl(
-                        label = if (decision is SpendPolicyDecision.Deny) {
-                            "Agent spend policy paused"
-                        } else {
-                            "Slide to approve ${request.parsedAmount.formattedDollars()}"
-                        },
-                        enabled = decision !is SpendPolicyDecision.Deny,
-                        isLoading = isSubmitting,
-                        onCommit = { onApproveAndSign(request) },
-                    )
-                    RegentSecondaryButton(
-                        text = "Decline Request",
-                        enabled = !isSubmitting,
-                        onClick = { onDecline(request) },
-                        borderColor = RegentColors.Error.copy(alpha = 0.4f),
-                        textColor = RegentColors.Error,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            RegentSettlementBurst(triggerKey = settlementBurstKey)
         }
     }
 }
