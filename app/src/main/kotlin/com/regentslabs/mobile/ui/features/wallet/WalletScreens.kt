@@ -191,7 +191,11 @@ fun WalletTabScreen(
         item {
             RegentCard(onClick = onOpenConnectedVaults, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    ) {
                         Box(
                             modifier = Modifier.size(36.dp).clip(CircleShape).background(chapter.keyTintFill),
                             contentAlignment = Alignment.Center,
@@ -199,11 +203,12 @@ fun WalletTabScreen(
                             Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = chapter.key, modifier = Modifier.size(18.dp))
                         }
                         Column {
-                            Text(text = "Connected Vaults & Cloak Rails", style = RegentType.SemiBold)
+                            Text(text = "Connected Vaults & Cloak", style = RegentType.SemiBold, maxLines = 1)
                             Text(
                                 text = "${connectedVaults.size} vault(s)" +
                                     if (cloakWallets?.signatureVerified == true) " · Cloak 5-rail HMAC verified" else "",
                                 style = RegentType.Caption,
+                                maxLines = 1,
                             )
                         }
                     }
@@ -211,6 +216,8 @@ fun WalletTabScreen(
                         text = if (hideBalances) "••••" else totalConnected.formattedDollars(),
                         style = RegentType.NumeralLarge,
                         color = chapter.key,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -219,7 +226,11 @@ fun WalletTabScreen(
         item {
             RegentCard(onClick = onOpenVeniceTopUp, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    ) {
                         Box(
                             modifier = Modifier.size(36.dp).clip(CircleShape).background(RegentColors.Success.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center,
@@ -227,8 +238,8 @@ fun WalletTabScreen(
                             Icon(Icons.Rounded.Bolt, contentDescription = null, tint = RegentColors.Success, modifier = Modifier.size(18.dp))
                         }
                         Column {
-                            Text(text = "Venice x402 Credits", style = RegentType.SemiBold)
-                            Text(text = "EIP-3009 Base USDC top-up for zero-retention AI", style = RegentType.Caption)
+                            Text(text = "Venice x402 Credits", style = RegentType.SemiBold, maxLines = 1)
+                            Text(text = "EIP-3009 Base USDC top-up for private AI", style = RegentType.Caption, maxLines = 2)
                         }
                     }
                     RegentStatusPill(

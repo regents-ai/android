@@ -34,10 +34,10 @@ private const val RIPPLE_FIELD_AGSL = """
 uniform float2 uResolution;
 uniform float uTime;
 uniform float uFlare;
-uniform half4 uBaseBg;
-uniform half4 uGlow;
-uniform half4 uGlowRest;
-uniform half4 uKey;
+layout(color) uniform half4 uBaseBg;
+layout(color) uniform half4 uGlow;
+layout(color) uniform half4 uGlowRest;
+layout(color) uniform half4 uKey;
 
 half4 main(float2 fragCoord) {
     float2 uv = fragCoord / max(uResolution, float2(1.0, 1.0));
@@ -124,17 +124,21 @@ fun RegentBackdrop(
             .fillMaxSize()
             .background(RegentColors.Bg),
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val shader = remember { RuntimeShader(RIPPLE_FIELD_AGSL) }
+        val agslShader = remember {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { RuntimeShader(RIPPLE_FIELD_AGSL) }.getOrNull()
+            } else null
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                shader.setFloatUniform("uResolution", size.width, size.height)
-                shader.setFloatUniform("uTime", timeSeconds)
-                shader.setFloatUniform("uFlare", flareAlpha.value)
-                shader.setColorUniform("uBaseBg", RegentColors.Bg.toArgbCompat())
-                shader.setColorUniform("uGlow", glowColor.toArgbCompat())
-                shader.setColorUniform("uGlowRest", glowRestColor.toArgbCompat())
-                shader.setColorUniform("uKey", keyColor.toArgbCompat())
-                drawRect(brush = ShaderBrush(shader))
+                agslShader.setFloatUniform("uResolution", size.width, size.height)
+                agslShader.setFloatUniform("uTime", timeSeconds)
+                agslShader.setFloatUniform("uFlare", flareAlpha.value)
+                agslShader.setColorUniform("uBaseBg", RegentColors.Bg.toArgbCompat())
+                agslShader.setColorUniform("uGlow", glowColor.toArgbCompat())
+                agslShader.setColorUniform("uGlowRest", glowRestColor.toArgbCompat())
+                agslShader.setColorUniform("uKey", keyColor.toArgbCompat())
+                drawRect(brush = ShaderBrush(agslShader))
             }
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) {

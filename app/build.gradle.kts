@@ -15,6 +15,19 @@ val localProps = Properties().apply {
     }
 }
 
+val signingProps = Properties().apply {
+    val explicitPath = localProps.getProperty("regents.signingPropertiesFile")
+        ?: System.getenv("REGENTS_SIGNING_PROPERTIES_FILE")
+        ?: "${System.getProperty("user.home")}/.regents-android-signing/keystore.properties"
+    val file = file(explicitPath)
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(propName: String, envName: String): String? =
+    (System.getenv(envName) ?: signingProps.getProperty(propName))?.trim()?.takeIf { it.isNotEmpty() }
+
 fun publicConfig(propName: String, envName: String, default: String): String {
     val raw = localProps.getProperty(propName)
         ?: System.getenv(envName)
@@ -67,6 +80,27 @@ android {
         )
     }
 
+    val releaseStorePath = signingValue("storeFile", "REGENTS_UPLOAD_STORE_FILE")
+    val releaseStorePassword = signingValue("storePassword", "REGENTS_UPLOAD_STORE_PASSWORD")
+    val releaseKeyAlias = signingValue("keyAlias", "REGENTS_UPLOAD_KEY_ALIAS")
+    val releaseKeyPassword = signingValue("keyPassword", "REGENTS_UPLOAD_KEY_PASSWORD")
+    val hasReleaseSigning = releaseStorePath != null &&
+        file(releaseStorePath).isFile &&
+        releaseStorePassword != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -75,6 +109,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -156,4 +193,10 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
