@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampOptions
 import com.regentslabs.mobile.core.model.RampTransaction
@@ -48,11 +49,13 @@ import com.regentslabs.mobile.viewmodel.RegentFundingMode
 @Composable
 fun RegentFundingSheet(
     mode: RegentFundingMode,
+    smartAccountAddress: String? = null,
     buyOptions: RampOptions?,
     sellOptions: RampOptions?,
     recentSessions: List<RampTransaction>,
     isSubmitting: Boolean,
     onStartHostedCheckout: (direction: RampDirection, amount: BaseUSDC, paymentMethod: String) -> Unit,
+    onSignOfframpTransfer: (RampTransaction) -> Unit = {},
     onOpenCoinbaseApp: () -> Unit,
     onOpenReceiveQr: () -> Unit,
     onDismiss: () -> Unit,
@@ -202,6 +205,38 @@ fun RegentFundingSheet(
                         },
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+
+            val walletAddr = remember(smartAccountAddress) { EvmAddress.parse(smartAccountAddress) }
+            val readySellRamp = remember(recentSessions, walletAddr) {
+                walletAddr?.let { addr ->
+                    recentSessions.firstOrNull { it.transferForSigning(addr) != null }
+                }
+            }
+            if (!isBuy && readySellRamp != null) {
+                val transfer = readySellRamp.transferForSigning(walletAddr!!)
+                if (transfer != null) {
+                    RegentCard(
+                        containerColor = chapter.keyTintFill,
+                        borderColor = chapter.key.copy(alpha = 0.55f),
+                        contentPadding = PaddingValues(12.dp),
+                    ) {
+                        RegentSectionEyebrow(text = "Offramp Transfer Ready", accent = chapter.key)
+                        Text(
+                            text = "Sign verified Base USDC transfer of $${transfer.amount} to ${EvmAddress.parse(transfer.address)?.shortened ?: transfer.address} to complete cash-out.",
+                            style = RegentType.Caption,
+                            color = RegentColors.Prose,
+                        )
+                        RegentPrimaryButton(
+                            text = "Sign & Send $${transfer.amount} USDC",
+                            loading = isSubmitting,
+                            onClick = { onSignOfframpTransfer(readySellRamp) },
+                            accentColor = chapter.key,
+                            contentColor = RegentColors.OnAccent,
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        )
+                    }
                 }
             }
 

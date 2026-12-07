@@ -74,23 +74,76 @@ class SecureVaultStore(private val context: Context) {
     }
 
     /**
-     * Stores the verified `.cloakvault` Guardian bundle in private app storage encrypted with
-     * either a hardware biometric-gated Keystore AES-256-GCM key (when device biometrics/credential
-     * are enrolled) or the Tink Android Keystore AEAD fallback.
+     * Seals the verified `.cloakvault` Guardian bundle on disk using a hardware biometric-authenticated
+     * AES-256-GCM [Cipher] unlocked via `BiometricPrompt.CryptoObject`.
+     */
+    suspend fun saveGuardianBundleWithCipher(bundleJson: String, authenticatedCipher: Cipher): Boolean =
+        withContext(Dispatchers.IO) {
+            authenticatedCipher.updateAAD(GUARDIAN_AAD.toByteArray(Charsets.UTF_8))
+            val ciphertext = authenticatedCipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
+            val iv = authenticatedCipher.iv ?: return@withContext false
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+            guardianFile().writeText("$BIO_V1_PREFIX$ivB64:$ctB64", Charsets.UTF_8)
+            true
+        }
+
+    /**
+     * Decrypts a biometric-sealed (`bio-v1`) `.cloakvault` Guardian bundle from disk using a
+     * Keystore AES-256-GCM [Cipher] initialized with [peekGuardianBundleIv] and unlocked via `CryptoObject`.
+     */
+    suspend fun loadGuardianBundleWithCipher(authenticatedCipher: Cipher): String? = withContext(Dispatchers.IO) {
+        val file = guardianFile()
+        if (!file.exists()) return@withContext null
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@withContext null
+        if (!raw.startsWith(BIO_V1_PREFIX)) return@withContext null
+        val parts = raw.removePrefix(BIO_V1_PREFIX).split(':', limit = 2)
+        if (parts.size != 2) return@withContext null
+        runCatching {
+            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
+            authenticatedCipher.updateAAD(GUARDIAN_AAD.toByteArray(Charsets.UTF_8))
+            authenticatedCipher.doFinal(ciphertext).toString(Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /**
+     * Returns the GCM IV if the `.cloakvault` file on disk is sealed with the biometric Keystore key (`bio-v1`).
+     */
+    suspend fun peekGuardianBundleIv(): ByteArray? = withContext(Dispatchers.IO) {
+        val file = guardianFile()
+        if (!file.exists()) return@withContext null
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@withContext null
+        if (!raw.startsWith(BIO_V1_PREFIX)) return@withContext null
+        val ivB64 = raw.removePrefix(BIO_V1_PREFIX).substringBefore(':', "")
+        if (ivB64.isEmpty()) return@withContext null
+        runCatching { Base64.decode(ivB64, Base64.NO_WRAP) }.getOrNull()
+    }
+
+    suspend fun isGuardianBiometricSealed(): Boolean = peekGuardianBundleIv() != null
+
+    /**
+     * Fallback Tink Android Keystore AEAD sealing for devices without Strong Biometric hardware enrolled
+     * (still gated by fail-closed device-credential authentication at the caller).
      */
     suspend fun saveGuardianBundleJson(bundleJson: String): Boolean = withContext(Dispatchers.IO) {
         val file = guardianFile()
         val sealed = encryptBlob(bundleJson, GUARDIAN_AAD)
-        file.writeText(sealed, Charsets.UTF_8)
-        ensureBiometricKeystoreKeyExists()
+        file.writeText("$TINK_V1_PREFIX$sealed", Charsets.UTF_8)
         true
     }
 
+    /**
+     * Loads a Tink-sealed (or legacy unprefixed) `.cloakvault` Guardian bundle from disk.
+     * Returns null if the file is sealed with a hardware biometric CryptoObject (`bio-v1`), which
+     * requires [loadGuardianBundleWithCipher] after biometric confirmation.
+     */
     suspend fun loadGuardianBundleJson(): String? = withContext(Dispatchers.IO) {
         val file = guardianFile()
         if (!file.exists()) return@withContext null
         val sealed = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@withContext null
-        decryptBlob(sealed, GUARDIAN_AAD)
+        if (sealed.startsWith(BIO_V1_PREFIX)) return@withContext null
+        val payload = sealed.removePrefix(TINK_V1_PREFIX)
+        decryptBlob(payload, GUARDIAN_AAD)
     }
 
     suspend fun deleteGuardianBundle() = withContext(Dispatchers.IO) {
@@ -103,8 +156,8 @@ class SecureVaultStore(private val context: Context) {
     fun hasGuardianBundle(): Boolean = guardianFile().exists()
 
     /**
-     * Ensures a biometric-authenticated Android Keystore AES-256-GCM key exists for
-     * CryptoObject-backed biometric unlock flows where hardware supports it.
+     * Creates a Keystore AES-256-GCM [Cipher] backed by a per-use Strong Biometric Keystore key
+     * for `BiometricPrompt.CryptoObject` sealing (`iv == null`) or unsealing (`iv != null`).
      */
     fun createGuardianBiometricCipher(iv: ByteArray? = null): Cipher? = runCatching {
         val key = ensureBiometricKeystoreKeyExists() ?: return null
@@ -130,15 +183,11 @@ class SecureVaultStore(private val context: Context) {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            specBuilder.setUserAuthenticationParameters(
-                30,
-                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            specBuilder.setUserAuthenticationValidityDurationSeconds(30)
+            // Timeout 0 = require per-use BiometricPrompt.CryptoObject unlock on every encrypt/decrypt.
+            specBuilder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
         }
 
         keyGenerator.init(specBuilder.build())
@@ -153,9 +202,11 @@ class SecureVaultStore(private val context: Context) {
         private const val TINK_KEYSET_NAME = "regents_tink_keyset_v1"
         private const val TINK_PREFS_NAME = "regents_tink_keyset_prefs"
         private const val VAULT_PREFS_NAME = "regents_secure_vault_v1"
-        private const val GUARDIAN_BIOMETRIC_ALIAS = "regents_cloak_guardian_bio_v1"
+        private const val GUARDIAN_BIOMETRIC_ALIAS = "regents_cloak_guardian_bio_v2"
         private const val GUARDIAN_FILE_NAME = "cloak_vault_guardian.sealed"
         private const val GUARDIAN_AAD = "regents-cloak-guardian-v1"
+        private const val BIO_V1_PREFIX = "bio-v1:"
+        private const val TINK_V1_PREFIX = "tink-v1:"
 
         const val KEY_VENICE_API_KEY = "venice_api_key"
         const val KEY_BOUNDLESS_API_KEY = "boundless_api_key"

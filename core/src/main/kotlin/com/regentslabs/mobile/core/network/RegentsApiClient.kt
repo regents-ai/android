@@ -75,11 +75,7 @@ class RegentsApiClient(
     private val accessTokenProvider: suspend () -> String?,
     private val idTokenProvider: suspend () -> String? = { null },
 ) {
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        encodeDefaults = true
-    }
+    private val json: Json = RegentsJson.default
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val normalizedBase = baseUrl.trimEnd('/')

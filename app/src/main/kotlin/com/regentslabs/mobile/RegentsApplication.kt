@@ -1,6 +1,7 @@
 package com.regentslabs.mobile
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.regentslabs.mobile.core.network.BoundlessMppClient
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.RegentsApiClient
@@ -20,7 +21,7 @@ import com.regentslabs.mobile.data.security.SecureVaultStore
 class RegentsAppContainer(val application: Application) {
     val secureVaultStore = SecureVaultStore(application)
     val database = RegentsDatabase.build(application)
-    val preferencesRepository = PreferencesRepository(application)
+    val preferencesRepository = PreferencesRepository(application, secureVaultStore)
     val networkMonitor = NetworkMonitor(application)
     val deviceTelemetry = DeviceTelemetry(application)
     val speechController = LocalSpeechController(application)
@@ -48,5 +49,22 @@ class RegentsApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = RegentsAppContainer(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        val shouldReleaseEngine = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        if (::container.isInitialized && shouldReleaseEngine) {
+            container.onDeviceInferenceEngine.close()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::container.isInitialized) {
+            container.onDeviceInferenceEngine.close()
+        }
     }
 }

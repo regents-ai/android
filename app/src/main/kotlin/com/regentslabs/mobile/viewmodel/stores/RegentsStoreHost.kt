@@ -1,6 +1,7 @@
 package com.regentslabs.mobile.viewmodel.stores
 
 import com.regentslabs.mobile.RegentsAppContainer
+import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceAuth
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
@@ -23,7 +24,7 @@ class RegentsStoreHost(
     val uiState: MutableStateFlow<RegentsUiState>,
     val effects: MutableSharedFlow<RegentsUiEffect>,
 ) {
-    val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    val json: Json = RegentsJson.default
 
     val state: RegentsUiState
         get() = uiState.value

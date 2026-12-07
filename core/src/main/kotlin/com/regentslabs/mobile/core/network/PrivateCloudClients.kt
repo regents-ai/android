@@ -182,7 +182,7 @@ class VenicePrivateClient(
     private val nowProvider: () -> Instant = { Instant.now() },
     private val randomBytesProvider: (Int) -> ByteArray = { n -> ByteArray(n).also { SecureRandom().nextBytes(it) } },
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json: Json = RegentsJson.default
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val normalizedBase = baseUrl.trimEnd('/')
 
@@ -568,7 +568,7 @@ class BoundlessMppClient(
         followRedirects = false,
     ),
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json: Json = RegentsJson.default
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     suspend fun listModels(gatewayUrl: String = defaultGatewayUrl, apiKey: String? = null): List<ModelDescriptor> =
@@ -715,8 +715,7 @@ private fun encodeOpenAiChatBody(
         WireToolDef(function = WireToolFunctionDef(name = t.name, description = t.description))
     }
 
-    val serializer = Json { encodeDefaults = true; explicitNulls = false }
-    return serializer.encodeToString(
+    return RegentsJson.omitNulls.encodeToString(
         ChatBody(
             model = modelId,
             messages = wireMessages,

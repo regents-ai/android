@@ -28,11 +28,14 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -61,7 +64,7 @@ class CloakCompanionClient(
         followRedirects = false,
     ),
 ) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+    private val json: Json = RegentsJson.default
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     data class PairResult(
@@ -284,10 +287,11 @@ class CloakCompanionClient(
         approvalId: String,
         decision: CloakRemoteApprovalDecisionRequest,
     ): CloakRemoteApprovalDecisionResponse {
+        val validApprovalId = validateUuidPathParam(approvalId, "approvalId")
         val (raw, _) = executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
-            path = "/v1/approvals/$approvalId/decision",
+            path = "/v1/approvals/$validApprovalId/decision",
             method = "POST",
             bearerToken = bearerToken,
             bodyJson = json.encodeToString(decision),
@@ -296,7 +300,7 @@ class CloakCompanionClient(
         return runCatching { json.decodeFromString<CloakRemoteApprovalDecisionResponse>(raw) }
             .getOrElse {
                 CloakRemoteApprovalDecisionResponse(
-                    id = approvalId,
+                    id = validApprovalId,
                     status = decision.decision,
                     biometricVerified = decision.biometricVerified,
                 )
@@ -316,6 +320,7 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             bodyJson = json.encodeToString(request),
             requireHmacSignature = false,
+            readTimeoutMsOverride = CHAT_TURN_READ_TIMEOUT_MS,
         )
         return json.decodeFromString(raw)
     }
@@ -347,10 +352,11 @@ class CloakCompanionClient(
     }
 
     suspend fun acknowledgeTransfer(device: CloakPairedDevice, bearerToken: String, transferId: String) {
+        val validTransferId = validateUuidPathParam(transferId, "transferId")
         executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
-            path = "/v1/transfers/$transferId",
+            path = "/v1/transfers/$validTransferId",
             method = "DELETE",
             bearerToken = bearerToken,
             requireHmacSignature = false,
@@ -391,10 +397,11 @@ class CloakCompanionClient(
     }
 
     suspend fun deleteScreenshotSearch(device: CloakPairedDevice, bearerToken: String, searchId: String) {
+        val validSearchId = validateUuidPathParam(searchId, "searchId")
         executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
-            path = "/v1/screenshots/search/$searchId",
+            path = "/v1/screenshots/search/$validSearchId",
             method = "DELETE",
             bearerToken = bearerToken,
             requireHmacSignature = false,
@@ -407,13 +414,15 @@ class CloakCompanionClient(
         searchId: String,
         resultId: String,
     ): ByteArray = withContext(Dispatchers.IO) {
+        val validSearchId = validateUuidPathParam(searchId, "searchId")
+        val validResultId = validateUuidPathParam(resultId, "resultId")
         val candidates = buildCandidates(device.endpointUrl, device.tailscaleUrl)
         var lastError: Exception? = null
         for ((base, useTailscale) in candidates) {
             try {
                 val httpClient = if (useTailscale) tailscaleClient else lanClient
                 val request = Request.Builder()
-                    .url("${base.trimEnd('/')}/v1/screenshots/search/$searchId/results/$resultId")
+                    .url("${base.trimEnd('/')}/v1/screenshots/search/$validSearchId/results/$validResultId")
                     .get()
                     .header("Authorization", "Bearer $bearerToken")
                     .build()
@@ -421,11 +430,11 @@ class CloakCompanionClient(
                     if (!response.isSuccessful) {
                         throw RegentsApiException(response.code, "Screenshot fetch failed")
                     }
-                    val bytes = response.body.bytes()
-                    if (bytes.size > MAX_SCREENSHOT_BYTES) {
-                        throw IOException("Screenshot image exceeds 1.48 MB safety limit (${bytes.size} bytes).")
-                    }
-                    return@withContext bytes
+                    return@withContext readBoundedBytes(
+                        body = response.body,
+                        maxBytes = MAX_SCREENSHOT_BYTES,
+                        label = "Screenshot image",
+                    )
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -443,9 +452,18 @@ class CloakCompanionClient(
         bodyJson: String? = null,
         requireHmacSignature: Boolean,
         allowAccepted202: Boolean = false,
+        readTimeoutMsOverride: Long? = null,
     ): Pair<String, String> {
         val (_, raw, transport) = executeWithFailoverDetailed(
-            lanEndpoint, tailscaleEndpoint, path, method, bearerToken, bodyJson, requireHmacSignature, allowAccepted202
+            lanEndpoint,
+            tailscaleEndpoint,
+            path,
+            method,
+            bearerToken,
+            bodyJson,
+            requireHmacSignature,
+            allowAccepted202,
+            readTimeoutMsOverride,
         )
         return raw to transport
     }
@@ -459,6 +477,7 @@ class CloakCompanionClient(
         bodyJson: String? = null,
         requireHmacSignature: Boolean,
         allowAccepted202: Boolean = false,
+        readTimeoutMsOverride: Long? = null,
     ): Triple<Int, String, String> = withContext(Dispatchers.IO) {
         val candidates = buildCandidates(lanEndpoint, tailscaleEndpoint)
         if (candidates.isEmpty()) {
@@ -467,7 +486,14 @@ class CloakCompanionClient(
         var lastError: Exception? = null
         for ((base, isTailscale) in candidates) {
             try {
-                val httpClient = if (isTailscale) tailscaleClient else lanClient
+                val baseClient = if (isTailscale) tailscaleClient else lanClient
+                val httpClient = if (readTimeoutMsOverride != null) {
+                    baseClient.newBuilder()
+                        .readTimeout(readTimeoutMsOverride, TimeUnit.MILLISECONDS)
+                        .build()
+                } else {
+                    baseClient
+                }
                 val requestBuilder = Request.Builder()
                     .url("${base.trimEnd('/')}$path")
                     .header("Accept", "application/json")
@@ -484,7 +510,11 @@ class CloakCompanionClient(
                 }
 
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                    val rawBytes = response.body.bytes()
+                    val rawBytes = readBoundedBytes(
+                        body = response.body,
+                        maxBytes = MAX_JSON_RESPONSE_BYTES,
+                        label = "Cloak companion response",
+                    )
                     val rawText = rawBytes.toString(Charsets.UTF_8)
                     val ok = response.isSuccessful || (allowAccepted202 && response.code == 202)
                     if (!ok) {
@@ -528,8 +558,45 @@ class CloakCompanionClient(
 
     companion object {
         const val MAX_SCREENSHOT_BYTES: Int = 1_551_892 // 1.48 MiB
+        const val MAX_JSON_RESPONSE_BYTES: Int = 2_097_152 // 2 MiB
+        const val CHAT_TURN_READ_TIMEOUT_MS: Long = 90_000L
         private const val SIG_KEY_DOMAIN = "cloak-companion-sig-v1:"
         private const val SIG_HEADER_PREFIX = "hmac-sha256="
+        private val UUID_REGEX =
+            Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        fun validateUuidPathParam(raw: String, paramName: String): String {
+            val trimmed = raw.trim()
+            if (!UUID_REGEX.matches(trimmed)) {
+                throw IllegalArgumentException("Invalid UUID for Cloak path parameter '$paramName'.")
+            }
+            return trimmed
+        }
+
+        internal fun readBoundedBytes(body: ResponseBody, maxBytes: Int, label: String): ByteArray {
+            val declaredLength = body.contentLength()
+            if (declaredLength > maxBytes.toLong()) {
+                throw IOException("$label exceeds $maxBytes byte safety limit ($declaredLength bytes declared).")
+            }
+            val initialCapacity = if (declaredLength in 1L..maxBytes.toLong()) declaredLength.toInt() else 4096
+            val out = ByteArrayOutputStream(initialCapacity)
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            body.byteStream().use { input ->
+                while (true) {
+                    val remaining = maxBytes - total
+                    val toRead = minOf(buffer.size, remaining + 1)
+                    val read = input.read(buffer, 0, toRead)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw IOException("$label exceeds $maxBytes byte safety limit.")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+            return out.toByteArray()
+        }
 
         fun generateDeviceBearerToken(): String {
             val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }

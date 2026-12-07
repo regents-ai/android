@@ -2,15 +2,24 @@ package com.regentslabs.mobile
 
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
 import com.regentslabs.mobile.core.model.SystemPromptPreset
+import com.regentslabs.mobile.core.security.RedactionMap
+import com.regentslabs.mobile.data.auth.PrivyAuthManager
+import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
+import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class RegentsParityPolicyTest {
 
@@ -94,5 +103,88 @@ class RegentsParityPolicyTest {
         assertFalse(InferenceParameters.CREATIVE.usesGreedyFastPath)
         assertEquals("default", SystemPromptPreset.byId("nonexistent").id)
         assertEquals("Security Auditor", SystemPromptPreset.byId("security").name)
+    }
+
+    @Test
+    fun `cloud tool loop output redacts PII and withholds secrets via PrivacyShieldPolicy`() {
+        val map = RedactionMap()
+        val rawToolOut = "Smart account 0x1111111111111111111111111111111111111111 owned by alice@regents.sh (Project Falcon)"
+        val redacted = ChatStore.redactCloudToolOutput(
+            rawOutput = rawToolOut,
+            redactionMap = map,
+            shieldEnabled = true,
+            customEntities = listOf("Project Falcon"),
+        )
+        assertFalse(redacted.contains("0x1111111111111111111111111111111111111111"))
+        assertFalse(redacted.contains("alice@regents.sh"))
+        assertFalse(redacted.contains("Project Falcon"))
+        assertTrue(redacted.contains("[ETH_1]"))
+        assertTrue(redacted.contains("[EMAIL_1]"))
+        assertTrue(redacted.contains("[ENTITY_1]"))
+
+        val leakedSecret = "Found key " + listOf("sk-ant-", "1234567890abcdef1234567890").joinToString("")
+        val withheld = ChatStore.redactCloudToolOutput(
+            rawOutput = leakedSecret,
+            redactionMap = map,
+            shieldEnabled = true,
+            customEntities = emptyList(),
+        )
+        assertTrue(withheld.contains("withheld"))
+        assertFalse(withheld.contains("sk-ant-"))
+    }
+
+    @Test
+    fun `LiteRT-LM hardware RAM and thermal gates fail closed on unsafe devices`() {
+        val gemma4b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_DEFAULT_ID }
+        val healthy = DeviceTelemetrySnapshot(
+            totalRamGb = 12.0,
+            availableRamGb = 4.5,
+            isLowMemory = false,
+            meetsLocalModelRamGate = true,
+            thermalLabel = "Nominal",
+            thermalSevere = false,
+            deviceLabel = "Pixel 9 Pro",
+        )
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(thermalSevere = true, thermalLabel = "Severe")))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(isLowMemory = true)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(totalRamGb = 6.0, meetsLocalModelRamGate = false)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(availableRamGb = 1.1)))
+    }
+
+    @Test
+    fun `LiteRT-LM SHA-256 validator enforces pinned checksums and blocks unverified by default`() {
+        val validHash = "a".repeat(64)
+        assertEquals(validHash, OnDeviceInferenceEngine.validateExpectedSha256(validHash.uppercase(), false, "m1"))
+
+        var threwMalformed = false
+        try {
+            OnDeviceInferenceEngine.validateExpectedSha256("not-a-valid-sha", true, "m1")
+        } catch (_: IOException) {
+            threwMalformed = true
+        }
+        assertTrue(threwMalformed)
+
+        var threwUnverified = false
+        try {
+            OnDeviceInferenceEngine.validateExpectedSha256(null, allowUnverifiedChecksum = false, "m1")
+        } catch (_: IOException) {
+            threwUnverified = true
+        }
+        assertTrue(threwUnverified)
+        assertNull(OnDeviceInferenceEngine.validateExpectedSha256(null, allowUnverifiedChecksum = true, "m1"))
+    }
+
+    @Test
+    fun `Privy eth_sendTransaction serializer escapes fields safely without raw string interpolation`() {
+        val encoded = PrivyAuthManager.encodeEthSendTransactionParams(
+            from = "0x1111111111111111111111111111111111111111",
+            to = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            valueHex = "0x0",
+            data = "0x\"injected\":true",
+            chainId = 8453L,
+        )
+        assertTrue(encoded.contains("\"chainId\":\"0x2105\""))
+        assertTrue(encoded.contains("\\\"injected\\\""))
     }
 }

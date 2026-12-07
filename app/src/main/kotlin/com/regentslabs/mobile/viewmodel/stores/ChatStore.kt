@@ -17,6 +17,7 @@ import com.regentslabs.mobile.core.model.RegentsToolKind
 import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.SystemPromptPreset
 import com.regentslabs.mobile.core.model.ToolCallTrace
+import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.OpenAiToolCall
 import com.regentslabs.mobile.core.network.OpenAiToolDefinition
@@ -27,8 +28,17 @@ import com.regentslabs.mobile.data.local.LocalMemoryEntity
 import com.regentslabs.mobile.data.local.RegentsPreferences
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
+import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
 private data class PendingCloudTurn(
@@ -52,6 +62,16 @@ class ChatStore(
     private var modelDownloadJob: Job? = null
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
 
+    private val _composerText = MutableStateFlow("")
+    val composerText: StateFlow<String> = _composerText.asStateFlow()
+
+    private val _streamingOverlay = MutableStateFlow<StreamingMessageOverlay?>(null)
+    val streamingOverlay: StateFlow<StreamingMessageOverlay?> = _streamingOverlay.asStateFlow()
+
+    @Volatile
+    var activeStreamingThreadId: String? = null
+        private set
+
     fun clearPendingCloudReview() {
         pendingReviewedCloudTurn = null
     }
@@ -59,13 +79,22 @@ class ChatStore(
     fun cancelActiveJobs() {
         streamingJob?.cancel()
         streamingJob = null
+        activeStreamingThreadId = null
+        _streamingOverlay.value = null
         modelDownloadJob?.cancel()
         modelDownloadJob = null
-        host.updateState { it.copy(isStreamingChat = false, streamingTokensPerSecond = null) }
+        host.container.onDeviceInferenceEngine.cancelActiveDownload()
+        host.updateState { it.copy(isStreamingChat = false) }
     }
 
     fun updateComposerText(text: String) {
-        host.updateState { it.copy(composerText = text) }
+        _composerText.value = text
+    }
+
+    fun appendSharedText(sharedText: String) {
+        _composerText.update { current ->
+            if (current.isBlank()) sharedText else "$current\n\n$sharedText"
+        }
     }
 
     fun selectThread(threadId: String) {
@@ -110,14 +139,34 @@ class ChatStore(
     }
 
     fun stopChatStreaming() {
+        val snapshot = _streamingOverlay.value
         streamingJob?.cancel()
         streamingJob = null
+        activeStreamingThreadId = null
+        _streamingOverlay.value = null
         host.updateState { state ->
             state.copy(
                 isStreamingChat = false,
-                streamingTokensPerSecond = null,
                 threads = state.threads.map { t ->
-                    t.copy(messages = t.messages.map { m -> if (m.isStreaming) m.copy(isStreaming = false, wasStopped = true) else m })
+                    t.copy(
+                        messages = t.messages.map { m ->
+                            if (m.isStreaming) {
+                                val partialText = if (snapshot != null && snapshot.messageId == m.id && snapshot.content.isNotBlank()) {
+                                    snapshot.content
+                                } else {
+                                    m.content
+                                }
+                                m.copy(
+                                    content = partialText,
+                                    reasoningContent = snapshot?.takeIf { it.messageId == m.id }?.reasoning ?: m.reasoningContent,
+                                    isStreaming = false,
+                                    wasStopped = true,
+                                )
+                            } else {
+                                m
+                            }
+                        }
+                    )
                 },
             )
         }
@@ -125,7 +174,7 @@ class ChatStore(
 
     fun sendChatPrompt(allowTripwireOverride: Boolean = false) {
         val state = host.state
-        val rawPrompt = state.composerText.trim()
+        val rawPrompt = _composerText.value.trim()
         val attachments = state.pendingAttachments
         if (rawPrompt.isEmpty() && attachments.isEmpty()) return
 
@@ -271,11 +320,12 @@ class ChatStore(
         val state = host.state
         val prefs = state.preferences
         val route = prefs.activeRoute
+        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
         val activeThread = state.activeThread ?: createDefaultThread(prefs)
 
+        _composerText.value = ""
         host.updateState {
             it.copy(
-                composerText = "",
                 pendingAttachments = emptyList(),
                 pendingTripwireHits = null,
                 redactionSnapshot = redactionMap.snapshot(),
@@ -333,8 +383,28 @@ class ChatStore(
         )
 
         streamingJob?.cancel()
+        activeStreamingThreadId = threadWithPending.id
+        _streamingOverlay.value = StreamingMessageOverlay(
+            threadId = threadWithPending.id,
+            messageId = assistantId,
+            content = "",
+            toolTraces = initialToolTraces,
+        )
+        host.updateState { current ->
+            val exists = current.threads.any { it.id == threadWithPending.id }
+            val nextThreads = if (exists) {
+                current.threads.map { if (it.id == threadWithPending.id) threadWithPending else it }
+            } else {
+                listOf(threadWithPending) + current.threads
+            }
+            current.copy(
+                isStreamingChat = true,
+                threads = nextThreads,
+                activeThreadId = threadWithPending.id,
+            )
+        }
+
         streamingJob = host.scope.launch {
-            host.updateState { it.copy(isStreamingChat = true, streamingTokensPerSecond = null) }
             persistThread(threadWithPending)
 
             val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
@@ -361,7 +431,9 @@ class ChatStore(
 
             val startMs = System.currentTimeMillis()
             var firstTokenMs: Long? = null
-            val accumulatedText = StringBuilder()
+            var lastUiFlushMs = 0L
+            val rawAccumulatedText = StringBuilder()
+            val streamingRestorer = redactionMap.createStreamingRestorer()
             val accumulatedReasoning = StringBuilder()
             var promptTokens: Int? = null
             var completionTokens: Int? = null
@@ -373,8 +445,73 @@ class ChatStore(
                 val t0 = firstTokenMs ?: return null
                 val elapsedSec = (System.currentTimeMillis() - t0) / 1000.0
                 if (elapsedSec < 0.15) return null
-                val estTokens = (accumulatedText.length + accumulatedReasoning.length) / 4.0
+                val estTokens = (rawAccumulatedText.length + accumulatedReasoning.length) / 4.0
                 return (estTokens / elapsedSec).takeIf { it.isFinite() && it > 0.1 }
+            }
+
+            fun flushOverlay(force: Boolean = false) {
+                val nowMs = System.currentTimeMillis()
+                if (!force && (nowMs - lastUiFlushMs) < STREAM_UI_FLUSH_INTERVAL_MS) return
+                lastUiFlushMs = nowMs
+                _streamingOverlay.value = StreamingMessageOverlay(
+                    threadId = threadWithPending.id,
+                    messageId = assistantId,
+                    content = if (route.isCloud) streamingRestorer.currentText() else rawAccumulatedText.toString(),
+                    reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                    toolTraces = collectedToolTraces.toList(),
+                    tokensPerSecond = currentTokensPerSecond(),
+                )
+            }
+
+            suspend fun runCloudToolLoop(
+                advertisedTools: List<OpenAiToolDefinition>,
+                streamTurn: (List<OpenAiChatMessage>) -> Flow<ChatCompletionChunk>,
+            ) {
+                val conversationMsgs = openAiMessages.toMutableList()
+                for (round in 0..2) {
+                    var pendingCalls: List<OpenAiToolCall> = emptyList()
+                    streamTurn(conversationMsgs).collect { chunk ->
+                        if (chunk.reasoningDelta.isNotEmpty()) {
+                            if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                            accumulatedReasoning.append(chunk.reasoningDelta)
+                        }
+                        if (chunk.deltaText.isNotEmpty()) {
+                            if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                            rawAccumulatedText.append(chunk.deltaText)
+                            streamingRestorer.append(chunk.deltaText)
+                        }
+                        if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
+                            flushOverlay(force = false)
+                        }
+                        if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
+                        if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
+                        if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                        if (chunk.costUsd != null) costUsd = chunk.costUsd
+                    }
+                    flushOverlay(force = true)
+                    if (pendingCalls.isEmpty() || round == 2) break
+
+                    conversationMsgs += OpenAiChatMessage(role = "assistant", content = "", toolCalls = pendingCalls)
+                    pendingCalls.forEach { call ->
+                        val trace = RegentsToolExecutor.executeByName(call.name, toolSnapshot)
+                        collectedToolTraces += trace
+                        // Redact every cloud tool-loop output through PrivacyShieldPolicy before egress!
+                        val safeToolContent = redactCloudToolOutput(
+                            rawOutput = trace.resultSummary,
+                            redactionMap = redactionMap,
+                            shieldEnabled = shieldEnabled,
+                            customEntities = prefs.customPrivateEntities,
+                        )
+                        conversationMsgs += OpenAiChatMessage(
+                            role = "tool",
+                            name = call.name,
+                            toolCallId = call.id,
+                            content = safeToolContent,
+                        )
+                    }
+                    host.updateState { it.copy(redactionSnapshot = redactionMap.snapshot()) }
+                    flushOverlay(force = true)
+                }
             }
 
             try {
@@ -399,7 +536,7 @@ class ChatStore(
                                 maxTokens = prefs.inferenceParameters.maxTokens,
                             ),
                         )
-                        accumulatedText.append(reply.answer)
+                        rawAccumulatedText.append(reply.answer)
                     }
 
                     InferenceRoute.VENICE_TEE -> {
@@ -407,124 +544,29 @@ class ChatStore(
                             ?: throw IllegalStateException("Add a Venice API key in Settings or sign in with Privy for x402 wallet auth.")
                         val selectedModel = state.availableModels.firstOrNull { it.id == prefs.activeModelId }
                         val advertisedTools = if (selectedModel?.supportsTools == false) emptyList() else cloudToolDefs
-                        val conversationMsgs = openAiMessages.toMutableList()
-
-                        for (round in 0..2) {
-                            var pendingCalls: List<OpenAiToolCall> = emptyList()
+                        runCloudToolLoop(advertisedTools) { msgs ->
                             host.container.veniceClient.streamChat(
                                 auth = auth,
                                 modelId = prefs.activeModelId,
-                                messages = conversationMsgs,
+                                messages = msgs,
                                 parameters = prefs.inferenceParameters,
                                 tools = advertisedTools,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
-                            ).collect { chunk ->
-                                if (chunk.reasoningDelta.isNotEmpty()) {
-                                    if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                    accumulatedReasoning.append(chunk.reasoningDelta)
-                                }
-                                if (chunk.deltaText.isNotEmpty()) {
-                                    if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                    accumulatedText.append(chunk.deltaText)
-                                }
-                                if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
-                                    updateStreamingMessage(
-                                        threadId = threadWithPending.id,
-                                        messageId = assistantId,
-                                        content = redactionMap.restore(accumulatedText.toString()),
-                                        reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
-                                        toolTraces = collectedToolTraces.toList(),
-                                        streaming = true,
-                                        tokensPerSec = currentTokensPerSecond(),
-                                    )
-                                }
-                                if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
-                                if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                                if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
-                                if (chunk.costUsd != null) costUsd = chunk.costUsd
-                            }
-                            if (pendingCalls.isEmpty() || round == 2) break
-                            conversationMsgs += OpenAiChatMessage(role = "assistant", content = "", toolCalls = pendingCalls)
-                            pendingCalls.forEach { call ->
-                                val trace = RegentsToolExecutor.executeByName(call.name, toolSnapshot)
-                                collectedToolTraces += trace
-                                conversationMsgs += OpenAiChatMessage(
-                                    role = "tool",
-                                    name = call.name,
-                                    toolCallId = call.id,
-                                    content = trace.resultSummary,
-                                )
-                            }
-                            updateStreamingMessage(
-                                threadId = threadWithPending.id,
-                                messageId = assistantId,
-                                content = redactionMap.restore(accumulatedText.toString()),
-                                reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
-                                toolTraces = collectedToolTraces.toList(),
-                                streaming = true,
-                                tokensPerSec = currentTokensPerSecond(),
                             )
                         }
                     }
 
                     InferenceRoute.BOUNDLESS_MPP -> {
                         val apiKey = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY)
-                        val conversationMsgs = openAiMessages.toMutableList()
-                        for (round in 0..2) {
-                            var pendingCalls: List<OpenAiToolCall> = emptyList()
+                        runCloudToolLoop(cloudToolDefs) { msgs ->
                             host.container.boundlessClient.streamChat(
                                 gatewayUrl = prefs.boundlessGatewayUrl,
                                 apiKey = apiKey,
                                 modelId = prefs.activeModelId,
-                                messages = conversationMsgs,
+                                messages = msgs,
                                 parameters = prefs.inferenceParameters,
                                 tools = cloudToolDefs,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
-                            ).collect { chunk ->
-                                if (chunk.reasoningDelta.isNotEmpty()) {
-                                    if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                    accumulatedReasoning.append(chunk.reasoningDelta)
-                                }
-                                if (chunk.deltaText.isNotEmpty()) {
-                                    if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                    accumulatedText.append(chunk.deltaText)
-                                }
-                                if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
-                                    updateStreamingMessage(
-                                        threadId = threadWithPending.id,
-                                        messageId = assistantId,
-                                        content = redactionMap.restore(accumulatedText.toString()),
-                                        reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
-                                        toolTraces = collectedToolTraces.toList(),
-                                        streaming = true,
-                                        tokensPerSec = currentTokensPerSecond(),
-                                    )
-                                }
-                                if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
-                                if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                                if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
-                                if (chunk.costUsd != null) costUsd = chunk.costUsd
-                            }
-                            if (pendingCalls.isEmpty() || round == 2) break
-                            conversationMsgs += OpenAiChatMessage(role = "assistant", content = "", toolCalls = pendingCalls)
-                            pendingCalls.forEach { call ->
-                                val trace = RegentsToolExecutor.executeByName(call.name, toolSnapshot)
-                                collectedToolTraces += trace
-                                conversationMsgs += OpenAiChatMessage(
-                                    role = "tool",
-                                    name = call.name,
-                                    toolCallId = call.id,
-                                    content = trace.resultSummary,
-                                )
-                            }
-                            updateStreamingMessage(
-                                threadId = threadWithPending.id,
-                                messageId = assistantId,
-                                content = redactionMap.restore(accumulatedText.toString()),
-                                reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
-                                toolTraces = collectedToolTraces.toList(),
-                                streaming = true,
-                                tokensPerSec = currentTokensPerSecond(),
                             )
                         }
                     }
@@ -541,29 +583,24 @@ class ChatStore(
                         ).collect { chunk ->
                             if (chunk.deltaText.isNotEmpty()) {
                                 if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                accumulatedText.append(chunk.deltaText)
-                                updateStreamingMessage(
-                                    threadId = threadWithPending.id,
-                                    messageId = assistantId,
-                                    content = accumulatedText.toString(),
-                                    reasoning = null,
-                                    toolTraces = collectedToolTraces.toList(),
-                                    streaming = true,
-                                    tokensPerSec = currentTokensPerSecond(),
-                                )
+                                rawAccumulatedText.append(chunk.deltaText)
+                                flushOverlay(force = false)
                             }
                             if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
                             if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
                         }
+                        flushOverlay(force = true)
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 errorMsg = e.message ?: "Inference failed."
             }
 
-            val rawReply = accumulatedText.toString()
+            val rawReply = rawAccumulatedText.toString()
             val restoredCount = redactionMap.snapshot().count { rawReply.contains(it.placeholder) }
-            val finalText = redactionMap.restore(rawReply)
+            val finalText = if (route.isCloud) streamingRestorer.finish() else rawReply
             val finalReceipt = sentReceipt?.copy(restoredPlaceholderCount = restoredCount)
             val latency = System.currentTimeMillis() - startMs
 
@@ -590,44 +627,20 @@ class ChatStore(
                     )
                 }
 
+            activeStreamingThreadId = null
+            _streamingOverlay.value = null
+            host.updateState { current ->
+                current.copy(
+                    isStreamingChat = false,
+                    threads = current.threads.map { if (it.id == completedThread.id) completedThread else it },
+                )
+            }
             persistThread(completedThread)
-            host.updateState { it.copy(isStreamingChat = false, streamingTokensPerSecond = null) }
-        }
-    }
-
-    private fun updateStreamingMessage(
-        threadId: String,
-        messageId: String,
-        content: String,
-        reasoning: String?,
-        toolTraces: List<ToolCallTrace>,
-        streaming: Boolean,
-        tokensPerSec: Double?,
-    ) {
-        host.updateState { state ->
-            state.copy(
-                streamingTokensPerSecond = tokensPerSec,
-                threads = state.threads.map { thread ->
-                    if (thread.id != threadId) thread
-                    else thread.copy(
-                        messages = thread.messages.map { msg ->
-                            if (msg.id == messageId) {
-                                msg.copy(
-                                    content = content,
-                                    reasoningContent = reasoning,
-                                    toolTraces = toolTraces,
-                                    isStreaming = streaming,
-                                )
-                            } else msg
-                        }
-                    )
-                }
-            )
         }
     }
 
     suspend fun persistThread(thread: ChatThread) {
-        val encoded = host.json.encodeToString(thread)
+        val encoded = withContext(Dispatchers.Default) { host.json.encodeToString(thread) }
         val encrypted = host.container.secureVaultStore.encryptBlob(encoded, "chat:${thread.id}")
         host.container.database.chatThreadDao().upsert(
             ChatThreadEntity(
@@ -669,9 +682,15 @@ class ChatStore(
     fun downloadLocalModel(modelId: String) {
         val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
         modelDownloadJob?.cancel()
+        host.container.onDeviceInferenceEngine.cancelActiveDownload()
         modelDownloadJob = host.scope.launch {
             try {
-                host.container.onDeviceInferenceEngine.downloadModel(descriptor).collect { progressState ->
+                var finalVerified = false
+                host.container.onDeviceInferenceEngine.downloadModel(
+                    descriptor = descriptor,
+                    allowUnverifiedChecksum = descriptor.sha256.isNullOrBlank(),
+                ).collect { progressState ->
+                    finalVerified = progressState.checksumVerified
                     host.updateState { s ->
                         s.copy(
                             localModelStates = s.localModelStates.map { if (it.modelId == modelId) progressState else it }
@@ -683,16 +702,26 @@ class ChatStore(
                         statusText = progressState.statusLabel,
                     )
                 }
-                host.postSnackbar("Installed $modelId locally")
+                host.postSnackbar(
+                    if (finalVerified) "Installed & verified $modelId locally"
+                    else "Installed $modelId (warning: unverified checksum)"
+                )
+            } catch (ce: CancellationException) {
+                host.container.notificationCoordinator.clearModelDownloadProgress()
+                refreshLocalModelStates()
+                throw ce
             } catch (e: Exception) {
                 host.container.notificationCoordinator.clearModelDownloadProgress()
                 refreshLocalModelStates()
                 host.postSnackbar("Download stopped: ${e.message}")
+            } finally {
+                modelDownloadJob = null
             }
         }
     }
 
     fun cancelLocalModelDownload() {
+        host.container.onDeviceInferenceEngine.cancelActiveDownload()
         modelDownloadJob?.cancel()
         modelDownloadJob = null
         host.container.notificationCoordinator.clearModelDownloadProgress()
@@ -717,5 +746,31 @@ class ChatStore(
 
     fun clearExitDiagnostics() {
         host.scope.launch { host.container.database.exitDiagnosticDao().clearAll() }
+    }
+
+    companion object {
+        private const val STREAM_UI_FLUSH_INTERVAL_MS = 50L
+
+        internal fun redactCloudToolOutput(
+            rawOutput: String,
+            redactionMap: RedactionMap,
+            shieldEnabled: Boolean,
+            customEntities: List<String>,
+        ): String {
+            return when (
+                val decision = PrivacyShieldPolicy.prepareOutbound(
+                    rawText = rawOutput,
+                    redactionMap = redactionMap,
+                    isCloudRoute = true,
+                    privacyShieldEnabled = shieldEnabled,
+                    customEntities = customEntities,
+                    allowTripwireOverride = false,
+                )
+            ) {
+                is PrivacyShieldPolicy.OutboundDecision.BlockedByTripwire ->
+                    "[Tool output withheld by Regents Secret Tripwire — sensitive credential detected]"
+                is PrivacyShieldPolicy.OutboundDecision.Ready -> decision.outboundText
+            }
+        }
     }
 }

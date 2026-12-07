@@ -51,6 +51,7 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class SlideToSignPhase {
@@ -124,15 +125,27 @@ fun RegentSlideToSignControl(
     var lastDetentBucket by remember { mutableIntStateOf(-1) }
     var peakVelocityX by remember { mutableFloatStateOf(0f) }
     var committed by remember(effectiveCompleted) { mutableStateOf(effectiveCompleted) }
+    var sawLoadingSinceCommit by remember { mutableStateOf(false) }
 
-    // Reset slider cleanly if a previous submission errored and returned to READY
-    LaunchedEffect(effectiveLoading, effectiveCompleted) {
-        if (!effectiveLoading && !effectiveCompleted && committed) {
+    // Reset slider cleanly if biometric prompt was cancelled/failed or submission returned to READY.
+    LaunchedEffect(committed, effectiveLoading, effectiveCompleted) {
+        if (committed && effectiveLoading) {
+            sawLoadingSinceCommit = true
+            return@LaunchedEffect
+        }
+        if (committed && !effectiveLoading && !effectiveCompleted) {
+            if (!sawLoadingSinceCommit) {
+                // Brief grace window for caller to flip isLoading=true; if still idle (e.g. biometric cancelled), reset.
+                delay(450L)
+            }
             committed = false
+            sawLoadingSinceCommit = false
             thumbOffset.animateTo(
                 0f,
                 spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
             )
+        } else if (!committed) {
+            sawLoadingSinceCommit = false
         }
     }
 
@@ -168,8 +181,9 @@ fun RegentSlideToSignControl(
         // Centered prompt label fading smoothly on the GPU as the thumb travels
         Text(
             text = when {
-                effectiveCompleted || committed -> "Signed"
+                effectiveCompleted -> "Signed"
                 effectiveLoading -> "Submitting…"
+                committed -> "Authorizing…"
                 else -> label
             },
             style = RegentType.SemiBold,
@@ -254,12 +268,12 @@ fun RegentSlideToSignControl(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                effectiveLoading -> CircularProgressIndicator(
+                effectiveLoading || (committed && !effectiveCompleted) -> CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
                     color = RegentColors.OnAccent,
                 )
-                effectiveCompleted || committed -> Icon(
+                effectiveCompleted -> Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Confirmed",
                     tint = RegentColors.OnAccent,

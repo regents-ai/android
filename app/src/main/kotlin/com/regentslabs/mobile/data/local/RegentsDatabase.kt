@@ -10,7 +10,10 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
 
 /**
  * Encrypted chat thread envelope stored in Room. The `encryptedPayload` column is sealed
@@ -35,15 +38,26 @@ data class LocalMemoryEntity(
 )
 
 /**
- * Cached onramp / offramp session receipts for offline reconciliation.
+ * Plaintext payload structure serialized and Tink-encrypted before storing inside [RampSubmissionEntity].
  */
-@Entity(tableName = "ramp_submissions")
-data class RampSubmissionEntity(
-    @PrimaryKey val rampId: String,
+@Serializable
+data class RampSubmissionPayload(
+    val rampId: String,
     val direction: String,
     val amountMicroUnits: Long,
     val status: String,
     val txHash: String?,
+)
+
+/**
+ * Encrypted onramp / offramp session receipt cache for offline reconciliation.
+ * Sensitive financial fields (`direction`, `amountMicroUnits`, `status`, `txHash`) are sealed
+ * with Tink AEAD inside `encryptedPayload` so SQLite never stores plaintext financial metadata.
+ */
+@Entity(tableName = "ramp_submissions")
+data class RampSubmissionEntity(
+    @PrimaryKey val rampId: String,
+    val encryptedPayload: String,
     val updatedAtEpochMs: Long,
 )
 
@@ -122,7 +136,7 @@ interface ExitDiagnosticDao {
         RampSubmissionEntity::class,
         ExitDiagnosticEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class RegentsDatabase : RoomDatabase() {
@@ -132,13 +146,35 @@ abstract class RegentsDatabase : RoomDatabase() {
     abstract fun exitDiagnosticDao(): ExitDiagnosticDao
 
     companion object {
+        /**
+         * Safe non-destructive migration from schema v1 -> v2:
+         * preserves all encrypted `chat_threads`, `local_memory_docs`, and `exit_diagnostics` tables,
+         * and replaces plaintext `ramp_submissions` cache columns with the Tink-sealed `encryptedPayload` schema.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ramp_submissions_v2` (
+                        `rampId` TEXT NOT NULL,
+                        `encryptedPayload` TEXT NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`rampId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE IF EXISTS `ramp_submissions`")
+                db.execSQL("ALTER TABLE `ramp_submissions_v2` RENAME TO `ramp_submissions`")
+            }
+        }
+
         fun build(context: Context): RegentsDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 RegentsDatabase::class.java,
                 "regents_mobile_v3.db",
             )
-                .fallbackToDestructiveMigration(dropAllTables = true)
+                .addMigrations(MIGRATION_1_2)
                 .build()
     }
 }

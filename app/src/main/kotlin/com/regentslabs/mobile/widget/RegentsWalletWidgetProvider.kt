@@ -37,11 +37,16 @@ class RegentsWalletWidgetProvider : AppWidgetProvider() {
             pendingApprovals: Int,
         ) {
             val prefs = context.getSharedPreferences(WIDGET_PREFS, Context.MODE_PRIVATE)
-            prefs.edit()
-                .putString(KEY_BALANCE, formattedBalance)
-                .putBoolean(KEY_MASKED, maskWidgets)
-                .putInt(KEY_PENDING_COUNT, pendingApprovals)
-                .apply()
+            prefs.edit().apply {
+                if (maskWidgets) {
+                    // Never persist plaintext balance on disk when widget masking is engaged.
+                    remove(KEY_BALANCE)
+                } else {
+                    putString(KEY_BALANCE, formattedBalance)
+                }
+                putBoolean(KEY_MASKED, maskWidgets)
+                putInt(KEY_PENDING_COUNT, pendingApprovals)
+            }.apply()
 
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, RegentsWalletWidgetProvider::class.java)

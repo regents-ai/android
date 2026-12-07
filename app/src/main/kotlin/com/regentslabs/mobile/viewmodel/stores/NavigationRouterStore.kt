@@ -12,6 +12,7 @@ import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Owns tab selection, modal presentation, snackbar/toasts, deep links, Universal QR routing,
@@ -22,7 +23,9 @@ class NavigationRouterStore(
     private val onRefreshLiveData: () -> Unit,
     private val onPairCloakDesktop: (RegentUniversalQR.Payload.CloakPairing) -> Unit,
     private val onClearPendingCloudReview: () -> Unit,
+    private val onAppendSharedText: (String) -> Unit,
 ) {
+    private val qrDecisionInFlight = AtomicBoolean(false)
     fun openModal(modal: ActiveModalSheet) = host.openModal(modal)
 
     fun dismissModal() {
@@ -112,10 +115,7 @@ class NavigationRouterStore(
         val trimmed = sharedText.trim()
         if (trimmed.isEmpty()) return
         host.emitEffect(RegentsUiEffect.SwitchTab(0))
-        host.updateState { state ->
-            val combined = if (state.composerText.isBlank()) trimmed else "${state.composerText}\n\n$trimmed"
-            state.copy(composerText = combined)
-        }
+        onAppendSharedText(trimmed)
         host.postSnackbar("Shared text added to private chat composer")
     }
 
@@ -141,37 +141,52 @@ class NavigationRouterStore(
     }
 
     fun submitQrAuthDecision(activity: FragmentActivity?, challengeId: String, approved: Boolean) {
+        if (!qrDecisionInFlight.compareAndSet(false, true)) return
         host.scope.launch {
-            if (approved) {
-                val bio = BiometricGate.authenticate(activity, "Approve Sign-In", "Verify identity to authorize this device")
-                if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
-                    host.postSnackbar("Sign-in approval cancelled")
-                    return@launch
-                }
-            }
             host.updateState { it.copy(isSubmittingAction = true) }
-            if (!host.state.isPreviewSession) {
-                runCatching {
-                    host.container.apiClient.submitQrAuthDecision(
-                        challengeId = challengeId,
-                        decision = if (approved) "approve" else "deny",
-                        deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
-                        biometricVerified = approved,
+            try {
+                var biometricVerified = false
+                if (approved) {
+                    val bio = BiometricGate.authenticate(
+                        activity,
+                        "Approve Sign-In",
+                        "Verify identity to authorize this device",
                     )
-                }.onFailure { err ->
-                    host.updateState { it.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Sign-in decision failed: ${err.message}")
-                    return@launch
+                    if (bio !is BiometricGate.Result.Authenticated) {
+                        val reason = when (bio) {
+                            is BiometricGate.Result.Unavailable -> "Biometric authentication unavailable: ${bio.reason}"
+                            is BiometricGate.Result.Failed -> "Authentication failed: ${bio.message}"
+                            else -> "Sign-in approval cancelled"
+                        }
+                        host.postSnackbar(reason)
+                        return@launch
+                    }
+                    biometricVerified = true
                 }
+                if (!host.state.isPreviewSession) {
+                    runCatching {
+                        host.container.apiClient.submitQrAuthDecision(
+                            challengeId = challengeId,
+                            decision = if (approved) "approve" else "deny",
+                            deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                            biometricVerified = biometricVerified,
+                        )
+                    }.onFailure { err ->
+                        host.postSnackbar("Sign-in decision failed: ${err.message}")
+                        return@launch
+                    }
+                }
+                host.updateState {
+                    it.copy(
+                        activeModal = null,
+                        settlementBurstKey = if (approved) System.currentTimeMillis() else it.settlementBurstKey,
+                    )
+                }
+                host.postSnackbar(if (approved) "Device sign-in approved" else "Device sign-in denied")
+            } finally {
+                host.updateState { it.copy(isSubmittingAction = false) }
+                qrDecisionInFlight.set(false)
             }
-            host.updateState {
-                it.copy(
-                    isSubmittingAction = false,
-                    activeModal = null,
-                    settlementBurstKey = if (approved) System.currentTimeMillis() else it.settlementBurstKey,
-                )
-            }
-            host.postSnackbar(if (approved) "Device sign-in approved" else "Device sign-in denied")
         }
     }
 }

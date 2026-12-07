@@ -1,6 +1,7 @@
 package com.regentslabs.mobile.viewmodel.stores
 
 import android.os.Build
+import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
 import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakPairedDevice
@@ -8,11 +9,15 @@ import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
+import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.data.security.SecureVaultStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Owns Cloak Desktop Companion v2: LAN mDNS discovery, pairing, 5-rail HMAC wallet summary,
@@ -23,6 +28,8 @@ class CloakCompanionStore(
     private val host: RegentsStoreHost,
     private val onPersistImportedThread: suspend (ChatThread) -> Unit,
 ) {
+    private val approvalInFlight = AtomicBoolean(false)
+
     fun startLanDiscovery() {
         host.container.cloakNsdDiscovery.startDiscovery()
     }
@@ -153,37 +160,185 @@ class CloakCompanionStore(
         }
     }
 
-    fun syncCloakGuardianVault() {
+    fun syncCloakGuardianVault(activity: FragmentActivity? = null) {
         val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
         host.scope.launch {
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             host.updateState { it.copy(isSubmittingAction = true, cloakGuardianStatus = "Syncing & verifying HMAC…") }
-            runCatching { host.container.cloakClient.getGuardianBundle(device, token) }
-                .onSuccess { bundle ->
-                    host.container.secureVaultStore.saveGuardianBundleJson(host.json.encodeToString(bundle))
-                    host.updateState {
-                        it.copy(
-                            isSubmittingAction = false,
-                            cloakGuardianBundle = bundle,
-                            cloakGuardianStatus = "Verified & sealed in Android Keystore",
-                        )
-                    }
-                    host.postSnackbar("Cloak Guardian vault synced & verified")
-                }
-                .onFailure { err ->
-                    host.updateState { it.copy(isSubmittingAction = false, cloakGuardianStatus = err.message) }
+            try {
+                val bundle = runCatching { host.container.cloakClient.getGuardianBundle(device, token) }.getOrElse { err ->
+                    host.updateState { it.copy(cloakGuardianStatus = err.message) }
                     host.postSnackbar("Guardian sync failed: ${err.message}")
+                    return@launch
                 }
+                val encodedJson = withContext(Dispatchers.Default) { host.json.encodeToString(bundle) }
+
+                // Prefer hardware biometric CryptoObject sealing via Keystore AES-256-GCM key.
+                val encryptCipher = host.container.secureVaultStore.createGuardianBiometricCipher(iv = null)
+                val sealedOk = if (encryptCipher != null && activity != null) {
+                    when (
+                        val res = BiometricGate.authenticateWithCrypto(
+                            activity = activity,
+                            title = "Seal Guardian Vault",
+                            subtitle = "Confirm hardware biometrics to encrypt .cloakvault on disk",
+                            cryptoObject = BiometricPrompt.CryptoObject(encryptCipher),
+                        )
+                    ) {
+                        is BiometricGate.CryptoResult.Authenticated -> {
+                            val unlockedCipher = res.cryptoObject.cipher
+                            if (unlockedCipher != null) {
+                                host.container.secureVaultStore.saveGuardianBundleWithCipher(encodedJson, unlockedCipher)
+                            } else {
+                                false
+                            }
+                        }
+                        is BiometricGate.CryptoResult.Unavailable -> {
+                            // Device has no Strong Biometric hardware enrolled; require fail-closed device credential.
+                            val fallback = BiometricGate.authenticate(
+                                activity = activity,
+                                title = "Seal Guardian Vault",
+                                subtitle = "Confirm device lock to seal .cloakvault in Android Keystore",
+                            )
+                            if (fallback is BiometricGate.Result.Authenticated) {
+                                host.container.secureVaultStore.saveGuardianBundleJson(encodedJson)
+                            } else {
+                                false
+                            }
+                        }
+                        BiometricGate.CryptoResult.Cancelled,
+                        is BiometricGate.CryptoResult.Failed,
+                        -> false
+                    }
+                } else {
+                    val fallback = BiometricGate.authenticate(
+                        activity = activity,
+                        title = "Seal Guardian Vault",
+                        subtitle = "Confirm identity to seal .cloakvault in Android Keystore",
+                    )
+                    if (fallback is BiometricGate.Result.Authenticated) {
+                        host.container.secureVaultStore.saveGuardianBundleJson(encodedJson)
+                    } else {
+                        false
+                    }
+                }
+
+                if (!sealedOk) {
+                    host.updateState {
+                        it.copy(cloakGuardianStatus = "Biometric confirmation required to seal Guardian backup")
+                    }
+                    host.postSnackbar("Guardian sync cancelled — biometric sealing did not complete")
+                    return@launch
+                }
+
+                host.updateState {
+                    it.copy(
+                        cloakGuardianBundle = bundle,
+                        hasSealedGuardianBackup = true,
+                        cloakGuardianStatus = "Verified & sealed with biometric Android Keystore",
+                    )
+                }
+                host.postSnackbar("Cloak Guardian vault synced & sealed")
+            } finally {
+                host.updateState { it.copy(isSubmittingAction = false) }
+            }
         }
     }
 
     fun verifyGuardianBiometric(activity: FragmentActivity?) {
         host.scope.launch {
-            when (BiometricGate.authenticate(activity, "Verify Guardian Vault", "Confirm hardware biometrics")) {
-                BiometricGate.Result.Authenticated -> host.updateState {
-                    it.copy(cloakGuardianStatus = "Biometric verification passed · Integrity confirmed")
+            if (!host.container.secureVaultStore.hasGuardianBundle()) {
+                host.postSnackbar("No sealed Guardian vault found on disk.")
+                return@launch
+            }
+            val biometricIv = host.container.secureVaultStore.peekGuardianBundleIv()
+            val decryptedJson: String? = if (biometricIv != null) {
+                val decryptCipher = host.container.secureVaultStore.createGuardianBiometricCipher(iv = biometricIv)
+                if (decryptCipher == null) {
+                    host.updateState {
+                        it.copy(cloakGuardianStatus = "Biometric Keystore key invalidated or unavailable — re-sync from Cloak Desktop")
+                    }
+                    host.postSnackbar("Biometric key unavailable — re-sync Guardian vault")
+                    return@launch
                 }
-                else -> host.postSnackbar("Biometric check did not complete")
+                when (
+                    val res = BiometricGate.authenticateWithCrypto(
+                        activity = activity,
+                        title = "Verify Guardian Vault",
+                        subtitle = "Decrypt & verify sealed .cloakvault from disk",
+                        cryptoObject = BiometricPrompt.CryptoObject(decryptCipher),
+                    )
+                ) {
+                    is BiometricGate.CryptoResult.Authenticated -> {
+                        val unlockedCipher = res.cryptoObject.cipher
+                        unlockedCipher?.let { host.container.secureVaultStore.loadGuardianBundleWithCipher(it) }
+                    }
+                    BiometricGate.CryptoResult.Cancelled -> {
+                        host.postSnackbar("Biometric verification cancelled")
+                        return@launch
+                    }
+                    is BiometricGate.CryptoResult.Unavailable -> {
+                        host.postSnackbar("Strong biometrics unavailable: ${res.reason}")
+                        return@launch
+                    }
+                    is BiometricGate.CryptoResult.Failed -> {
+                        host.postSnackbar("Biometric verification failed: ${res.message}")
+                        return@launch
+                    }
+                }
+            } else {
+                when (
+                    val res = BiometricGate.authenticate(
+                        activity = activity,
+                        title = "Verify Guardian Vault",
+                        subtitle = "Confirm identity to decrypt & verify .cloakvault on disk",
+                    )
+                ) {
+                    BiometricGate.Result.Authenticated -> host.container.secureVaultStore.loadGuardianBundleJson()
+                    BiometricGate.Result.Cancelled -> {
+                        host.postSnackbar("Biometric verification cancelled")
+                        return@launch
+                    }
+                    is BiometricGate.Result.Unavailable -> {
+                        host.postSnackbar("Device authentication unavailable: ${res.reason}")
+                        return@launch
+                    }
+                    is BiometricGate.Result.Failed -> {
+                        host.postSnackbar("Biometric verification failed: ${res.message}")
+                        return@launch
+                    }
+                }
+            }
+
+            if (decryptedJson == null) {
+                host.updateState { it.copy(cloakGuardianStatus = "Decryption failed — sealed Guardian file unreadable") }
+                host.postSnackbar("Could not decrypt Guardian vault on disk")
+                return@launch
+            }
+
+            val parsed = withContext(Dispatchers.Default) {
+                runCatching { host.json.decodeFromString<CloakVaultGuardianBundle>(decryptedJson) }.getOrNull()
+            }
+            if (parsed == null) {
+                host.updateState { it.copy(cloakGuardianStatus = "Integrity check failed — corrupted Guardian payload") }
+                host.postSnackbar("Guardian vault payload is corrupted")
+                return@launch
+            }
+
+            when (val check = parsed.verify()) {
+                CloakVaultGuardianBundle.VerificationResult.Valid -> {
+                    host.updateState {
+                        it.copy(
+                            cloakGuardianBundle = parsed,
+                            hasSealedGuardianBackup = true,
+                            cloakGuardianStatus = "Biometric decryption & SHA-256 integrity confirmed",
+                        )
+                    }
+                    host.postSnackbar("Guardian vault decrypted & verified")
+                }
+                is CloakVaultGuardianBundle.VerificationResult.Invalid -> {
+                    host.updateState { it.copy(cloakGuardianStatus = "Integrity check failed: ${check.reason}") }
+                    host.postSnackbar("Guardian verification failed: ${check.reason}")
+                }
             }
         }
     }
@@ -191,7 +346,13 @@ class CloakCompanionStore(
     fun deleteGuardianBackup() {
         host.scope.launch {
             host.container.secureVaultStore.deleteGuardianBundle()
-            host.updateState { it.copy(cloakGuardianBundle = null, cloakGuardianStatus = "Local backup deleted") }
+            host.updateState {
+                it.copy(
+                    cloakGuardianBundle = null,
+                    hasSealedGuardianBackup = false,
+                    cloakGuardianStatus = "Local backup deleted",
+                )
+            }
         }
     }
 
@@ -232,36 +393,59 @@ class CloakCompanionStore(
 
     fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) {
         val device = host.state.preferences.pairedCloakDevice ?: return
+        val nonce = approval.challengeNonce.trim()
+        if (nonce.isEmpty()) {
+            host.postSnackbar("Blocked: desktop approval is missing a required challenge nonce.")
+            return
+        }
+        if (!approvalInFlight.compareAndSet(false, true)) return
         host.scope.launch {
-            if (approved) {
-                val bio = BiometricGate.authenticate(activity, "Approve Desktop Action", "Verify identity for ${approval.deviceName}")
-                if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) return@launch
-            }
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             host.updateState { it.copy(isSubmittingAction = true) }
-            val decisionBody = CloakRemoteApprovalDecisionRequest(
-                decision = if (approved) "approved" else "rejected",
-                challengeNonce = approval.challengeNonce.ifBlank { approval.id },
-                biometricVerified = approved,
-                decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
-            )
-            runCatching { host.container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
-                .onSuccess {
-                    host.updateState { state ->
-                        state.copy(
-                            isSubmittingAction = false,
-                            activeModal = null,
-                            cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
-                            settlementBurstKey = if (approved) System.currentTimeMillis() else state.settlementBurstKey,
-                        )
+            try {
+                var biometricVerified = false
+                if (approved) {
+                    val bio = BiometricGate.authenticate(
+                        activity,
+                        "Approve Desktop Action",
+                        "Verify identity for ${approval.deviceName}",
+                    )
+                    if (bio !is BiometricGate.Result.Authenticated) {
+                        val reason = when (bio) {
+                            is BiometricGate.Result.Unavailable -> "Biometric authentication unavailable: ${bio.reason}"
+                            is BiometricGate.Result.Failed -> "Authentication failed: ${bio.message}"
+                            else -> "Approval cancelled"
+                        }
+                        host.postSnackbar(reason)
+                        return@launch
                     }
-                    host.syncHomeScreenWidget()
-                    host.postSnackbar(if (approved) "Approved on ${approval.deviceName}" else "Rejected on ${approval.deviceName}")
+                    biometricVerified = true
                 }
-                .onFailure { err ->
-                    host.updateState { it.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Decision failed: ${err.message}")
-                }
+                val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+                val decisionBody = CloakRemoteApprovalDecisionRequest(
+                    decision = if (approved) "approved" else "rejected",
+                    challengeNonce = nonce,
+                    biometricVerified = biometricVerified,
+                    decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
+                )
+                runCatching { host.container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
+                    .onSuccess {
+                        host.updateState { state ->
+                            state.copy(
+                                activeModal = null,
+                                cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
+                                settlementBurstKey = if (approved) System.currentTimeMillis() else state.settlementBurstKey,
+                            )
+                        }
+                        host.syncHomeScreenWidget()
+                        host.postSnackbar(if (approved) "Approved on ${approval.deviceName}" else "Rejected on ${approval.deviceName}")
+                    }
+                    .onFailure { err ->
+                        host.postSnackbar("Decision failed: ${err.message}")
+                    }
+            } finally {
+                host.updateState { it.copy(isSubmittingAction = false) }
+                approvalInFlight.set(false)
+            }
         }
     }
 

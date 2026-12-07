@@ -3,6 +3,7 @@ package com.regentslabs.mobile.core.qr
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.core.network.RegentsJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -163,7 +164,7 @@ object LanHostValidator {
  */
 object RegentUniversalQR {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json: Json = RegentsJson.default
     private val BARE_AGENT_CODE_REGEX = Regex("^[A-Z0-9]{4}-[A-Z0-9]{4}$")
     private val CHALLENGE_ID_REGEX = Regex("^[A-Za-z0-9._-]{6,256}$")
 
@@ -190,7 +191,7 @@ object RegentUniversalQR {
             if (trimmed.any { it in "@/?#:" || it.isWhitespace() }) return null
             trimmed.lowercase(Locale.US)
         }
-        return if (isTrustedRegentsHost(host) || LanHostValidator.hasNonEmptySubdomain(host, ".ts.net")) host else null
+        return if (isTrustedRegentsHost(host)) host else null
     }
 
     @Serializable
@@ -466,7 +467,7 @@ object RegentUniversalQR {
             ?: return Payload.Unsupported("Invalid Base address in base: QR.", raw)
         val amount = params["amount"]?.let { BaseUSDC.parse(it) }
             ?: params["uint256"]?.let { BaseUSDC.fromAtomicString(it) }
-        if ((params["amount"] != null || params["uint256"] != null) && amount == null) {
+        if ((params["amount"] != null || params["uint256"] != null) && (amount == null || !amount.isPositive)) {
             return Payload.Unsupported("Invalid amount in base: QR.", raw)
         }
         return Payload.BasePayment(
@@ -528,7 +529,7 @@ object RegentUniversalQR {
             val recipient = EvmAddress.parse(params["address"])
                 ?: return Payload.Unsupported("Missing recipient address in EIP-681 USDC transfer.", raw)
             val amount = params["uint256"]?.let { BaseUSDC.fromAtomicString(it) }
-            if (params["uint256"] != null && amount == null) {
+            if (params["uint256"] != null && (amount == null || !amount.isPositive)) {
                 return Payload.Unsupported("Invalid uint256 amount in EIP-681 USDC transfer.", raw)
             }
             Payload.BasePayment(
@@ -541,6 +542,9 @@ object RegentUniversalQR {
         } else {
             val amount = params["amount"]?.let { BaseUSDC.parse(it) }
                 ?: params["value"]?.let { BaseUSDC.fromAtomicString(it) }
+            if ((params["amount"] != null || params["value"] != null) && (amount == null || !amount.isPositive)) {
+                return Payload.Unsupported("Invalid amount in EIP-681 payment URL.", raw)
+            }
             Payload.BasePayment(
                 recipient = targetAddress,
                 amount = amount,

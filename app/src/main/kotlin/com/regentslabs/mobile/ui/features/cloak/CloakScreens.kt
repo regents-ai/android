@@ -47,6 +47,7 @@ import com.regentslabs.mobile.ui.theme.RegentType
 fun CloakVaultGuardianScreen(
     pairedDevice: CloakPairedDevice?,
     bundle: CloakVaultGuardianBundle?,
+    hasSealedBackup: Boolean = false,
     isSyncing: Boolean,
     statusMessage: String?,
     onSyncNow: () -> Unit,
@@ -91,7 +92,33 @@ fun CloakVaultGuardianScreen(
                 }
             }
 
-            if (bundle == null) {
+            if (bundle == null && hasSealedBackup) {
+                item {
+                    RegentCard(borderColor = RegentColors.Success.copy(alpha = 0.45f)) {
+                        RegentSectionEyebrow(text = "Biometric-Sealed Backup On Disk", accent = RegentColors.Success)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Your .cloakvault Guardian bundle is encrypted with a per-use hardware biometric Android Keystore key. Authenticate with biometrics to decrypt and verify integrity.",
+                            style = RegentType.Body,
+                            color = RegentColors.TextMuted,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        RegentPrimaryButton(
+                            text = "Unlock & Verify with Biometrics",
+                            icon = Icons.Rounded.VerifiedUser,
+                            onClick = onVerifyBiometric,
+                            accentColor = chapter.key,
+                            contentColor = RegentColors.OnAccent,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        RegentHoldToConfirmButton(
+                            label = "Hold to delete local Guardian backup",
+                            onConfirm = onDeleteBackup,
+                        )
+                    }
+                }
+            } else if (bundle == null) {
                 item {
                     RegentEmptyState(
                         icon = Icons.Rounded.Shield,

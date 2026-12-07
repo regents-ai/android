@@ -2,6 +2,7 @@ package com.regentslabs.mobile.data.hardware
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -45,6 +46,7 @@ class RegentsNotificationCoordinator(private val context: Context) {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Alerts when paired agents or Cloak Desktop request biometric approval."
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
         nm.createNotificationChannel(liveChannel)
         nm.createNotificationChannel(approvalsChannel)
@@ -68,6 +70,7 @@ class RegentsNotificationCoordinator(private val context: Context) {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Downloading $modelId")
             .setContentText(statusText)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(progressPercent < 100)
             .setOnlyAlertOnce(true)
             .setProgress(100, progressPercent.coerceIn(0, 100), progressPercent == 0)
@@ -86,10 +89,18 @@ class RegentsNotificationCoordinator(private val context: Context) {
             runCatching { manager.cancel(NOTIF_ID_APPROVALS) }
             return
         }
+        val publicVersion = NotificationCompat.Builder(appContext, CHANNEL_APPROVALS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Regents")
+            .setContentText("New activity waiting for review")
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
         val notif = NotificationCompat.Builder(appContext, CHANNEL_APPROVALS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("$count Regents Approval${if (count == 1) "" else "s"} Waiting")
             .setContentText(summary)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setContentIntent(launchIntent("regentsmobile://requests"))
             .build()

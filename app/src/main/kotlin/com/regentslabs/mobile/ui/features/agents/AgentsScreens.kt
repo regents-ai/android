@@ -45,14 +45,18 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseUSDC
@@ -515,16 +519,23 @@ fun ScreenshotSearchScreen(
                     }
                     items(session.results, key = { it.id }) { res ->
                         val bytes = previewBytesByResultId[res.id]
-                        val bitmap = remember(bytes) {
-                            bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+                        val bitmap by produceState<ImageBitmap?>(initialValue = null, bytes) {
+                            value = if (bytes == null) {
+                                null
+                            } else {
+                                withContext(Dispatchers.Default) {
+                                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                                }
+                            }
                         }
                         RegentCard(modifier = Modifier.fillMaxWidth()) {
                             Text(text = res.caption.ifBlank { res.folderLabel }, style = RegentType.SemiBold)
                             res.capturedAt?.let { Text(text = it, style = RegentType.Caption) }
                             Spacer(Modifier.height(8.dp))
-                            if (bitmap != null) {
+                            val decoded = bitmap
+                            if (decoded != null) {
                                 Image(
-                                    bitmap = bitmap,
+                                    bitmap = decoded,
                                     contentDescription = res.caption,
                                     modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(10.dp)),
                                 )

@@ -29,8 +29,11 @@ import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.core.security.RegentsModelPathGuard
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,6 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -45,6 +49,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class NetworkMonitor(context: Context) {
     private val connectivityManager =
@@ -185,30 +190,53 @@ class DeviceTelemetry(private val context: Context) {
 }
 
 class LocalSpeechController(context: Context) {
+    private val appContext = context.applicationContext
     private val _speakingMessageId = MutableStateFlow<String?>(null)
     val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
 
+    private val lock = Any()
     private var ready = false
-    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
-        ready = (status == TextToSpeech.SUCCESS)
-        if (ready) {
-            runCatching { tts.language = Locale.getDefault() }
+    private var tts: TextToSpeech? = null
+    private var pendingSpeak: Pair<String, String>? = null
+
+    private fun ensureTts(): TextToSpeech = synchronized(lock) {
+        tts?.let { return it }
+        var created: TextToSpeech? = null
+        created = TextToSpeech(appContext) { status ->
+            val ok = (status == TextToSpeech.SUCCESS)
+            val queued: Pair<String, String>?
+            synchronized(lock) {
+                ready = ok
+                if (ok) {
+                    runCatching { created?.language = Locale.getDefault() }
+                }
+                queued = if (ok) pendingSpeak.also { pendingSpeak = null } else {
+                    pendingSpeak = null
+                    null
+                }
+            }
+            if (queued != null) {
+                _speakingMessageId.value = queued.first
+                runCatching { created?.speak(queued.second, TextToSpeech.QUEUE_FLUSH, null, queued.first) }
+            }
+        }.apply {
+            setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    _speakingMessageId.value = utteranceId
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
+                }
+            })
         }
-    }.apply {
-        setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                _speakingMessageId.value = utteranceId
-            }
-
-            override fun onDone(utteranceId: String?) {
-                if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
-            }
-        })
+        tts = created
+        created
     }
 
     fun toggleSpeak(messageId: String, text: String) {
@@ -216,17 +244,41 @@ class LocalSpeechController(context: Context) {
             stop()
             return
         }
-        if (!ready || text.isBlank()) return
+        if (text.isBlank()) return
         val plain = text
             .replace(Regex("```[\\s\\S]*?```"), " Code block omitted. ")
             .replace(Regex("[#*_`>]"), " ")
             .take(3_800)
-        _speakingMessageId.value = messageId
-        tts.speak(plain, TextToSpeech.QUEUE_FLUSH, null, messageId)
+        val instance = ensureTts()
+        val isReadyNow = synchronized(lock) {
+            if (!ready) {
+                pendingSpeak = messageId to plain
+                false
+            } else {
+                pendingSpeak = null
+                true
+            }
+        }
+        if (isReadyNow) {
+            _speakingMessageId.value = messageId
+            runCatching { instance.speak(plain, TextToSpeech.QUEUE_FLUSH, null, messageId) }
+        }
     }
 
     fun stop() {
-        runCatching { tts.stop() }
+        synchronized(lock) { pendingSpeak = null }
+        runCatching { tts?.stop() }
+        _speakingMessageId.value = null
+    }
+
+    fun shutdown() {
+        synchronized(lock) {
+            pendingSpeak = null
+            ready = false
+            runCatching { tts?.stop() }
+            runCatching { tts?.shutdown() }
+            tts = null
+        }
         _speakingMessageId.value = null
     }
 }
@@ -295,8 +347,9 @@ class LocalDocumentExtractor(private val context: Context) {
 }
 
 /**
- * On-Device Model Manager + Inference Engine seam with real resumable HTTPS Range downloading,
- * live byte progress emission, SHA-256 verification, and hardware RAM gate checks.
+ * On-Device Model Manager + Inference Engine seam with resilient resumable HTTPS Range + `If-Range`/416
+ * downloading, live byte progress emission, strict SHA-256 verification, hardware RAM/thermal gates,
+ * and leak-free LiteRT-LM GPU/CPU lifecycle management.
  */
 class OnDeviceInferenceEngine(private val context: Context) {
 
@@ -308,6 +361,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val installedBytes: Long = 0L,
         val totalBytes: Long = 0L,
         val statusLabel: String = "Not downloaded",
+        val checksumVerified: Boolean = false,
     )
 
     private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply { mkdirs() }
@@ -317,6 +371,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         readTimeoutMs = 60_000L,
         followRedirects = true,
     )
+    private val activeDownloadCall = AtomicReference<Call?>(null)
     private val engineLock = Any()
     private var loadedModelPath: String? = null
     private var loadedEngine: Engine? = null
@@ -346,6 +401,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
         return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part")
     }
 
+    private fun etagFile(modelId: String): File {
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
+            ?: throw IOException("Rejected unsafe local model identifier.")
+        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.etag")
+    }
+
+    fun cancelActiveDownload() {
+        activeDownloadCall.getAndSet(null)?.cancel()
+    }
+
     fun inspectState(descriptor: ModelDescriptor): ModelDownloadState {
         val file = modelFile(descriptor.id, descriptor)
         val part = partFile(descriptor.id)
@@ -357,6 +422,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installedBytes = file.length(),
                 totalBytes = descriptor.sizeBytes ?: file.length(),
                 statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
+                checksumVerified = !descriptor.sha256.isNullOrBlank(),
             )
             part.exists() && part.length() > 0L -> {
                 val total = descriptor.sizeBytes ?: (part.length() * 2)
@@ -379,23 +445,25 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     /**
-     * Streams a resumable HTTPS Range download to `noBackupFilesDir/local_models/<id>.part`,
-     * verifies optional SHA-256 digest, and atomically promotes to `.bin`.
+     * Streams a resilient resumable HTTPS download with `Range` + `If-Range` validation, HTTP 416
+     * recovery, immediate coroutine cancellation, and strict SHA-256 verification.
      */
-    fun downloadModel(descriptor: ModelDescriptor): Flow<ModelDownloadState> = flow {
+    fun downloadModel(
+        descriptor: ModelDescriptor,
+        allowUnverifiedChecksum: Boolean = false,
+    ): Flow<ModelDownloadState> = flow {
         val url = descriptor.downloadUrl
             ?: throw IOException("No HTTPS download URL configured for ${descriptor.id}.")
         if (!url.startsWith("https://", ignoreCase = true)) {
             throw IOException("Blocked non-HTTPS model URL.")
         }
-        val part = partFile(descriptor.id)
-        val target = modelFile(descriptor.id, descriptor)
-        val existingBytes = if (part.exists()) part.length() else 0L
+        val expectedSha = validateExpectedSha256(descriptor.sha256, allowUnverifiedChecksum, descriptor.id)
 
-        val reqBuilder = Request.Builder().url(url).get()
-        if (existingBytes > 0L) {
-            reqBuilder.header("Range", "bytes=$existingBytes-")
-        }
+        val part = partFile(descriptor.id)
+        val etagMeta = etagFile(descriptor.id)
+        val target = modelFile(descriptor.id, descriptor)
+        var existingBytes = if (part.exists()) part.length() else 0L
+        var savedValidator = etagMeta.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
 
         emit(
             ModelDownloadState(
@@ -407,88 +475,138 @@ class OnDeviceInferenceEngine(private val context: Context) {
             )
         )
 
-        downloadClient.newCall(reqBuilder.build()).execute().use { response ->
-            if (!response.isSuccessful && response.code != 206) {
-                throw IOException("Model download failed (HTTP ${response.code}).")
-            }
-            val append = response.code == 206 && existingBytes > 0L
-            val contentLength = response.body.contentLength().coerceAtLeast(0L)
-            val total = if (contentLength > 0L) (if (append) existingBytes + contentLength else contentLength) else (descriptor.sizeBytes ?: 0L)
-            var downloaded = if (append) existingBytes else 0L
-            var lastEmit = 0L
+        var attempt = 0
+        var downloaded = 0L
+        var total = descriptor.sizeBytes ?: 0L
+        while (attempt < 2) {
+            attempt++
+            currentCoroutineContext().ensureActive()
 
-            FileOutputStream(part, append).use { out ->
-                response.body.byteStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 250L) {
-                            lastEmit = now
-                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
-                            emit(
-                                ModelDownloadState(
-                                    modelId = descriptor.id,
-                                    downloading = true,
-                                    progress = frac,
-                                    installedBytes = downloaded,
-                                    totalBytes = total,
-                                    statusLabel = "Downloading ${(frac * 100).toInt()}% (${downloaded / (1024 * 1024)} MB)",
-                                )
-                            )
+            val reqBuilder = Request.Builder().url(url).get()
+            if (existingBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+                if (!savedValidator.isNullOrBlank()) {
+                    reqBuilder.header("If-Range", savedValidator)
+                }
+            }
+
+            val call = downloadClient.newCall(reqBuilder.build())
+            activeDownloadCall.set(call)
+            try {
+                call.execute().use { response ->
+                    // Handle HTTP 416 Range Not Satisfiable by discarding stale partial data and retrying once from byte 0.
+                    if (response.code == 416 && existingBytes > 0L && attempt == 1) {
+                        part.delete()
+                        etagMeta.delete()
+                        existingBytes = 0L
+                        savedValidator = null
+                        return@use
+                    }
+                    if (!response.isSuccessful && response.code != 206) {
+                        throw IOException("Model download failed (HTTP ${response.code}).")
+                    }
+
+                    val append = response.code == 206 && existingBytes > 0L
+                    if (!append) {
+                        existingBytes = 0L
+                    }
+                    val validator = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+                    if (validator != null) {
+                        runCatching { etagMeta.writeText(validator, Charsets.UTF_8) }
+                    }
+
+                    val contentLength = response.body.contentLength().coerceAtLeast(0L)
+                    total = if (contentLength > 0L) {
+                        if (append) existingBytes + contentLength else contentLength
+                    } else {
+                        descriptor.sizeBytes ?: 0L
+                    }
+                    downloaded = if (append) existingBytes else 0L
+                    var lastEmit = 0L
+
+                    FileOutputStream(part, append).use { out ->
+                        response.body.byteStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit >= 250L) {
+                                    lastEmit = now
+                                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
+                                    emit(
+                                        ModelDownloadState(
+                                            modelId = descriptor.id,
+                                            downloading = true,
+                                            progress = frac,
+                                            installedBytes = downloaded,
+                                            totalBytes = total,
+                                            statusLabel = "Downloading ${(frac * 100).toInt()}% (${downloaded / (1024 * 1024)} MB)",
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
+                    attempt = 2 // completed
                 }
+            } catch (ce: CancellationException) {
+                call.cancel()
+                throw ce
+            } finally {
+                activeDownloadCall.compareAndSet(call, null)
             }
-
-            // Optional SHA-256 integrity verification
-            val expectedSha = descriptor.sha256?.trim()?.lowercase(Locale.US)
-            if (!expectedSha.isNullOrBlank() && expectedSha.length == 64) {
-                emit(
-                    ModelDownloadState(
-                        modelId = descriptor.id,
-                        downloading = true,
-                        progress = 0.99f,
-                        installedBytes = downloaded,
-                        totalBytes = total,
-                        statusLabel = "Verifying SHA-256…",
-                    )
-                )
-                val digest = MessageDigest.getInstance("SHA-256")
-                part.inputStream().use { stream ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = stream.read(buf)
-                        if (n <= 0) break
-                        digest.update(buf, 0, n)
-                    }
-                }
-                val actual = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
-                if (actual != expectedSha) {
-                    part.delete()
-                    throw IOException("SHA-256 checksum mismatch for ${descriptor.id}.")
-                }
-            }
-
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
-                throw IOException("Could not finalize downloaded model weights.")
-            }
-            emit(
-                ModelDownloadState(
-                    modelId = descriptor.id,
-                    installed = true,
-                    downloading = false,
-                    progress = 1f,
-                    installedBytes = target.length(),
-                    totalBytes = target.length(),
-                    statusLabel = "Installed (${target.length() / (1024 * 1024)} MB)",
-                )
-            )
         }
+
+        // Always compute SHA-256 of the downloaded file on disk before promotion.
+        emit(
+            ModelDownloadState(
+                modelId = descriptor.id,
+                downloading = true,
+                progress = 0.99f,
+                installedBytes = downloaded,
+                totalBytes = total,
+                statusLabel = if (expectedSha != null) "Verifying SHA-256…" else "Hashing weights…",
+            )
+        )
+        val actualSha = computeFileSha256(part)
+        val checksumVerified = if (expectedSha != null) {
+            if (actualSha != expectedSha) {
+                part.delete()
+                etagMeta.delete()
+                throw IOException("SHA-256 checksum mismatch for ${descriptor.id}.")
+            }
+            true
+        } else {
+            false
+        }
+
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) {
+            throw IOException("Could not finalize downloaded model weights.")
+        }
+        etagMeta.delete()
+        val sizeMb = target.length() / (1024 * 1024)
+        emit(
+            ModelDownloadState(
+                modelId = descriptor.id,
+                installed = true,
+                downloading = false,
+                progress = 1f,
+                installedBytes = target.length(),
+                totalBytes = target.length(),
+                statusLabel = if (checksumVerified) {
+                    "Installed · Verified ($sizeMb MB)"
+                } else {
+                    "Installed · Unverified checksum ($sizeMb MB)"
+                },
+                checksumVerified = checksumVerified,
+            )
+        )
     }.flowOn(Dispatchers.IO)
 
     fun deleteInstalledModel(modelId: String) {
@@ -505,6 +623,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 .getOrNull()?.takeIf { it.exists() }?.delete()
         }
         runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
+        runCatching { etagFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
     }
 
     fun close() {
@@ -512,6 +631,31 @@ class OnDeviceInferenceEngine(private val context: Context) {
             runCatching { loadedEngine?.close() }
             loadedEngine = null
             loadedModelPath = null
+        }
+    }
+
+    private fun tryInitializeEngine(
+        path: String,
+        backend: Backend,
+        cappedTokens: Int,
+        cachePath: String,
+    ): Engine? {
+        val candidate = Engine(
+            EngineConfig(
+                modelPath = path,
+                backend = backend,
+                maxNumTokens = cappedTokens,
+                cacheDir = cachePath,
+            )
+        )
+        return try {
+            candidate.initialize()
+            candidate
+        } catch (t: Throwable) {
+            // Always close partially initialized native Engine so GPU fallback never leaks native RAM.
+            runCatching { candidate.close() }
+            if (backend is Backend.CPU) throw t
+            null
         }
     }
 
@@ -526,25 +670,9 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val cachePath = File(context.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
         val cappedTokens = maxTokens.coerceIn(512, 4096)
 
-        val engine = try {
-            Engine(
-                EngineConfig(
-                    modelPath = path,
-                    backend = Backend.GPU(),
-                    maxNumTokens = cappedTokens,
-                    cacheDir = cachePath,
-                )
-            ).apply { initialize() }
-        } catch (_: Throwable) {
-            Engine(
-                EngineConfig(
-                    modelPath = path,
-                    backend = Backend.CPU(),
-                    maxNumTokens = cappedTokens,
-                    cacheDir = cachePath,
-                )
-            ).apply { initialize() }
-        }
+        val engine = tryInitializeEngine(path, Backend.GPU(), cappedTokens, cachePath)
+            ?: tryInitializeEngine(path, Backend.CPU(), cappedTokens, cachePath)
+            ?: throw IOException("Failed to initialize LiteRT-LM engine on GPU and CPU backends.")
 
         loadedEngine = engine
         loadedModelPath = path
@@ -563,6 +691,13 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val hasWeights = weightFile.exists() && weightFile.length() > 0L
 
         if (hasWeights) {
+            // Enforce RAM & thermal gates BEFORE allocating LiteRT-LM GPU/CPU native tensors.
+            val gateRefusal = checkLoadGate(model, telemetry)
+            if (gateRefusal != null) {
+                close()
+                throw IOException(gateRefusal)
+            }
+
             val systemText = messages.firstOrNull { it.role == "system" }?.content
                 ?.takeIf { it.isNotBlank() }
                 ?: "You are Regents, a concise private on-device AI assistant."
@@ -588,14 +723,20 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
             var emittedChars = 0
             engine.createConversation(convConfig).use { conversation ->
-                conversation.sendMessageAsync(promptWithHistory).collect { msg ->
-                    val piece = msg.contents.contents
-                        .filterIsInstance<Content.Text>()
-                        .joinToString("") { it.text }
-                    if (piece.isNotEmpty()) {
-                        emittedChars += piece.length
-                        emit(ChatCompletionChunk(deltaText = piece))
+                try {
+                    conversation.sendMessageAsync(promptWithHistory).collect { msg ->
+                        currentCoroutineContext().ensureActive()
+                        val piece = msg.contents.contents
+                            .filterIsInstance<Content.Text>()
+                            .joinToString("") { it.text }
+                        if (piece.isNotEmpty()) {
+                            emittedChars += piece.length
+                            emit(ChatCompletionChunk(deltaText = piece))
+                        }
                     }
+                } catch (ce: CancellationException) {
+                    runCatching { conversation.cancelProcess() }
+                    throw ce
                 }
             }
             emit(
@@ -649,4 +790,67 @@ class OnDeviceInferenceEngine(private val context: Context) {
             )
         )
     }.flowOn(Dispatchers.Default)
+
+    companion object {
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+        private const val LARGE_MODEL_BYTES_THRESHOLD = 2_000_000_000L
+
+        internal fun validateExpectedSha256(
+            rawSha256: String?,
+            allowUnverifiedChecksum: Boolean,
+            modelId: String,
+        ): String? {
+            val trimmed = rawSha256?.trim()?.lowercase(Locale.US)
+            if (!trimmed.isNullOrEmpty()) {
+                if (!SHA256_HEX_REGEX.matches(trimmed)) {
+                    throw IOException("Malformed SHA-256 checksum configured for $modelId.")
+                }
+                return trimmed
+            }
+            if (!allowUnverifiedChecksum) {
+                throw IOException("Refused unverified download for $modelId: missing pinned SHA-256 checksum.")
+            }
+            return null
+        }
+
+        internal fun computeFileSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { stream ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+        }
+
+        /**
+         * Pure hardware RAM & thermal safety gate evaluated BEFORE loading LiteRT-LM weights into native memory.
+         * Returns a human-readable refusal reason if unsafe to load, or null if clear to proceed.
+         */
+        fun checkLoadGate(model: ModelDescriptor, telemetry: DeviceTelemetrySnapshot): String? {
+            if (telemetry.thermalSevere) {
+                return "On-device inference paused: device thermal state is ${telemetry.thermalLabel}. Cool down or route via Cloak Desktop."
+            }
+            if (telemetry.isLowMemory) {
+                return "On-device inference paused: Android reports low memory pressure. Close background apps or switch to Cloak Desktop."
+            }
+            val isLargeModel = (model.sizeBytes ?: 0L) >= LARGE_MODEL_BYTES_THRESHOLD
+            if (isLargeModel) {
+                if (!telemetry.meetsLocalModelRamGate) {
+                    return "Model '${model.displayName}' requires >= ${DeviceTelemetry.MIN_ON_DEVICE_RAM_GB} GB RAM (device has ${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB)."
+                }
+                if (telemetry.availableRamGb < 2.0) {
+                    return "Insufficient free RAM (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB available; 2.0 GB needed) for '${model.displayName}'."
+                }
+            } else {
+                if (telemetry.totalRamGb < 4.0 || telemetry.availableRamGb < 1.2) {
+                    return "Insufficient RAM (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB free) to load '${model.displayName}' safely."
+                }
+            }
+            return null
+        }
+    }
 }

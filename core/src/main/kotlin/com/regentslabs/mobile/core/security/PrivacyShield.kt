@@ -186,6 +186,9 @@ class RedactionMap {
         )
     }
 
+    val isEmpty: Boolean
+        get() = placeholderToOriginal.isEmpty()
+
     /**
      * Restores all `[KIND_n]` placeholders in an assistant reply back to their original local text.
      */
@@ -197,6 +200,52 @@ class RedactionMap {
             restored = restored.replace(placeholder, original)
         }
         return restored
+    }
+
+    /**
+     * Creates an O(N) incremental streaming restorer so SSE chunks do not re-scan the entire
+     * accumulated string on every token while still handling placeholders split across chunk boundaries.
+     */
+    fun createStreamingRestorer(): StreamingRestorer = StreamingRestorer(this)
+
+    class StreamingRestorer(private val map: RedactionMap) {
+        private val committed = StringBuilder()
+        private var pendingTail: String = ""
+
+        fun append(chunk: String): String {
+            if (chunk.isEmpty()) return currentText()
+            if (map.isEmpty) {
+                committed.append(chunk)
+                return committed.toString()
+            }
+            val combined = pendingTail + chunk
+            val restored = map.restore(combined)
+            val openBracketIdx = restored.lastIndexOf('[')
+            if (openBracketIdx >= 0 && restored.indexOf(']', openBracketIdx) < 0 &&
+                (restored.length - openBracketIdx) <= MAX_PLACEHOLDER_HOLD_LEN
+            ) {
+                committed.append(restored, 0, openBracketIdx)
+                pendingTail = restored.substring(openBracketIdx)
+            } else {
+                committed.append(restored)
+                pendingTail = ""
+            }
+            return currentText()
+        }
+
+        fun finish(): String {
+            if (pendingTail.isNotEmpty()) {
+                committed.append(map.restore(pendingTail))
+                pendingTail = ""
+            }
+            return committed.toString()
+        }
+
+        fun currentText(): String = if (pendingTail.isEmpty()) committed.toString() else committed.toString() + pendingTail
+
+        companion object {
+            private const val MAX_PLACEHOLDER_HOLD_LEN = 20
+        }
     }
 
     fun snapshot(): List<Entry> = placeholderToOriginal.map { (placeholder, original) ->

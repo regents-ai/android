@@ -12,7 +12,11 @@ import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
+import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.data.security.SecureVaultStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,9 +43,12 @@ data class RegentsPreferences(
     val selectedTabIndex: Int = 0,
 )
 
-class PreferencesRepository(private val context: Context) {
+class PreferencesRepository(
+    private val context: Context,
+    private val secureVaultStore: SecureVaultStore,
+) {
 
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json: Json = RegentsJson.default
 
     val preferences: Flow<RegentsPreferences> = context.regentsDataStore.data.map { prefs ->
         val privacyState = prefs[KEY_PRIVACY_STATE_JSON]
@@ -53,12 +60,26 @@ class PreferencesRepository(private val context: Context) {
         val inferenceParams = prefs[KEY_INFERENCE_PARAMS_JSON]
             ?.let { runCatching { json.decodeFromString<InferenceParameters>(it) }.getOrNull() }
             ?: InferenceParameters.BALANCED
-        val entities = prefs[KEY_CUSTOM_ENTITIES]
+
+        // Decrypt Tink-sealed customPrivateEntities; lazily migrate any legacy plaintext value.
+        val entitiesPlain = prefs[KEY_CUSTOM_ENTITIES_ENC]
+            ?.let { secureVaultStore.decryptBlob(it, AAD_CUSTOM_ENTITIES) }
+            ?: prefs[KEY_CUSTOM_ENTITIES]?.also { legacy ->
+                migrateLegacyEntities(legacy)
+            }
+        val entities = entitiesPlain
             ?.split('\n')
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() }
             ?: emptyList()
-        val pairedCloak = prefs[KEY_PAIRED_CLOAK_JSON]
+
+        // Decrypt Tink-sealed pairedCloakDevice; lazily migrate any legacy plaintext JSON.
+        val pairedCloakJson = prefs[KEY_PAIRED_CLOAK_ENC]
+            ?.let { secureVaultStore.decryptBlob(it, AAD_PAIRED_CLOAK) }
+            ?: prefs[KEY_PAIRED_CLOAK_JSON]?.also { legacy ->
+                migrateLegacyPairedCloak(legacy)
+            }
+        val pairedCloak = pairedCloakJson
             ?.let { runCatching { json.decodeFromString<CloakPairedDevice>(it) }.getOrNull() }
 
         RegentsPreferences(
@@ -79,6 +100,22 @@ class PreferencesRepository(private val context: Context) {
             reducedMotionOverride = prefs[KEY_REDUCED_MOTION_OVERRIDE] ?: false,
             selectedTabIndex = prefs[KEY_SELECTED_TAB]?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
         )
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun migrateLegacyEntities(legacyPlain: String) {
+        val sealed = runCatching { secureVaultStore.encryptBlob(legacyPlain, AAD_CUSTOM_ENTITIES) }.getOrNull() ?: return
+        context.regentsDataStore.edit {
+            it[KEY_CUSTOM_ENTITIES_ENC] = sealed
+            it.remove(KEY_CUSTOM_ENTITIES)
+        }
+    }
+
+    private suspend fun migrateLegacyPairedCloak(legacyJson: String) {
+        val sealed = runCatching { secureVaultStore.encryptBlob(legacyJson, AAD_PAIRED_CLOAK) }.getOrNull() ?: return
+        context.regentsDataStore.edit {
+            it[KEY_PAIRED_CLOAK_ENC] = sealed
+            it.remove(KEY_PAIRED_CLOAK_JSON)
+        }
     }
 
     suspend fun setPrivacyState(state: RegentUniversalPrivacyState) {
@@ -109,11 +146,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setCustomPrivateEntities(entities: List<String>) {
+        val normalized = entities.map { item -> item.trim() }
+            .filter { item -> item.isNotEmpty() }
+            .distinct()
+            .joinToString("\n")
+        val sealed = secureVaultStore.encryptBlob(normalized, AAD_CUSTOM_ENTITIES)
         context.regentsDataStore.edit {
-            it[KEY_CUSTOM_ENTITIES] = entities.map { item -> item.trim() }
-                .filter { item -> item.isNotEmpty() }
-                .distinct()
-                .joinToString("\n")
+            it[KEY_CUSTOM_ENTITIES_ENC] = sealed
+            it.remove(KEY_CUSTOM_ENTITIES)
         }
     }
 
@@ -133,11 +173,16 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPairedCloakDevice(device: CloakPairedDevice?) {
-        context.regentsDataStore.edit {
-            if (device == null) {
+        if (device == null) {
+            context.regentsDataStore.edit {
+                it.remove(KEY_PAIRED_CLOAK_ENC)
                 it.remove(KEY_PAIRED_CLOAK_JSON)
-            } else {
-                it[KEY_PAIRED_CLOAK_JSON] = json.encodeToString(device)
+            }
+        } else {
+            val sealed = secureVaultStore.encryptBlob(json.encodeToString(device), AAD_PAIRED_CLOAK)
+            context.regentsDataStore.edit {
+                it[KEY_PAIRED_CLOAK_ENC] = sealed
+                it.remove(KEY_PAIRED_CLOAK_JSON)
             }
         }
     }
@@ -159,10 +204,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     companion object {
+        private const val AAD_CUSTOM_ENTITIES = "prefs:custom_private_entities_v1"
+        private const val AAD_PAIRED_CLOAK = "prefs:paired_cloak_device_v1"
+
         private val KEY_PRIVACY_STATE_JSON = stringPreferencesKey("universal_privacy_state_json")
         private val KEY_PRIVACY_SHIELD = booleanPreferencesKey("privacy_shield_enabled")
         private val KEY_REVIEW_CLOUD = booleanPreferencesKey("review_before_cloud_send")
         private val KEY_CUSTOM_ENTITIES = stringPreferencesKey("custom_private_entities")
+        private val KEY_CUSTOM_ENTITIES_ENC = stringPreferencesKey("custom_private_entities_enc")
         private val KEY_ACTIVE_ROUTE = stringPreferencesKey("active_inference_route")
         private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
         private val KEY_INFERENCE_PARAMS_JSON = stringPreferencesKey("inference_parameters_json")
@@ -170,6 +219,7 @@ class PreferencesRepository(private val context: Context) {
         private val KEY_BOUNDLESS_GATEWAY = stringPreferencesKey("boundless_gateway_url")
         private val KEY_BIOMETRIC_LOCK = booleanPreferencesKey("biometric_app_lock")
         private val KEY_PAIRED_CLOAK_JSON = stringPreferencesKey("paired_cloak_device_json")
+        private val KEY_PAIRED_CLOAK_ENC = stringPreferencesKey("paired_cloak_device_enc")
         private val KEY_EXPRESS_FUNDING_DISMISSED = booleanPreferencesKey("express_funding_dismissed")
         private val KEY_READ_ALOUD = booleanPreferencesKey("read_aloud_enabled")
         private val KEY_REDUCED_MOTION_OVERRIDE = booleanPreferencesKey("reduced_motion_override")

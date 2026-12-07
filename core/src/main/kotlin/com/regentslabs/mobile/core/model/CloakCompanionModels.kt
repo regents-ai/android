@@ -1,11 +1,11 @@
 package com.regentslabs.mobile.core.model
 
+import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.core.qr.LanHostValidator
 import com.regentslabs.mobile.core.security.CloakRedactionGuard
 import com.regentslabs.mobile.core.security.SecretTripwire
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
@@ -440,7 +440,7 @@ data class CloakVaultGuardianBundle(
         const val MIN_SALT_BYTES = 16
         const val MIN_CIPHERTEXT_BYTES = 28
 
-        private val compactJson = Json { encodeDefaults = true }
+        private val compactJson = RegentsJson.default
 
         fun constantTimeEquals(a: String, b: String): Boolean {
             if (a.length != b.length) return false
@@ -475,7 +475,7 @@ data class CloakTranscript(
         if (messages.isEmpty() || messages.size > 512) return false
         if (title.isBlank() || title.toByteArray(Charsets.UTF_8).size > 512) return false
         if (messages.map { it.id }.toSet().size != messages.size) return false
-        val encoded = Json.encodeToString(this)
+        val encoded = RegentsJson.default.encodeToString(this)
         if (encoded.toByteArray(Charsets.UTF_8).size > 1_048_576) return false
         messages.forEachIndexed { idx, msg ->
             val expectedParent = if (idx == 0) null else messages[idx - 1].id

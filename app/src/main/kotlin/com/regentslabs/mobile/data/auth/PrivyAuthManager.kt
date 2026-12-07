@@ -7,6 +7,7 @@ import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.RegentsLinkedWallet
+import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceWalletSigner
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import io.privy.auth.AuthState
@@ -24,9 +25,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.Locale
+
+@Serializable
+internal data class EthSendTransactionParams(
+    val from: String,
+    val to: String,
+    val value: String,
+    val data: String,
+    val chainId: String,
+)
 
 sealed interface RegentsAuthStatus {
     data object Loading : RegentsAuthStatus
@@ -49,7 +60,7 @@ class PrivyAuthManager(
     private val vaultStore: SecureVaultStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json: Json = RegentsJson.default
 
     val isPrivyConfigured: Boolean =
         BuildConfig.REGENTS_PRIVY_APP_ID.isNotBlank() && BuildConfig.REGENTS_PRIVY_CLIENT_ID.isNotBlank()
@@ -74,10 +85,13 @@ class PrivyAuthManager(
                 privy = instance
                 observePrivyAuth(instance)
             }.onFailure {
-                restoreLocalSessionOrSignOut()
+                // Fail closed when Privy is configured: never fall back to a demo preview session.
+                _authStatus.value = RegentsAuthStatus.SignedOut
             }
-        } else {
+        } else if (BuildConfig.DEBUG) {
             restoreLocalSessionOrSignOut()
+        } else {
+            _authStatus.value = RegentsAuthStatus.SignedOut
         }
     }
 
@@ -95,14 +109,7 @@ class PrivyAuthManager(
                         )
                     }
                     else -> {
-                        val savedLocal = vaultStore.getSecret(SecureVaultStore.KEY_DEMO_SESSION_USER)
-                        if (savedLocal != null) {
-                            val localAccount = runCatching { json.decodeFromString<RegentsAccountSummary>(savedLocal) }.getOrNull()
-                            if (localAccount != null) {
-                                _authStatus.value = RegentsAuthStatus.Authenticated(localAccount, isPreviewSession = true)
-                                return@collect
-                            }
-                        }
+                        // When Privy is configured, never fall back to demo preview sessions.
                         _authStatus.value = RegentsAuthStatus.SignedOut
                     }
                 }
@@ -183,6 +190,8 @@ class PrivyAuthManager(
     }
 
     suspend fun startLocalWorkspaceSession() {
+        // Demo preview sessions are strictly disabled when Privy is configured or in release builds.
+        if (isPrivyConfigured || !BuildConfig.DEBUG) return
         val localAccount = RegentsAccountSummary(
             handle = "regent",
             displayName = "Local Workspace",
@@ -209,7 +218,13 @@ class PrivyAuthManager(
         valueHex: String = "0x0",
     ): Result<String> {
         val wallet = requireEmbeddedWallet().getOrElse { return Result.failure(it) }
-        val txParamsJson = """{"from":"${wallet.address}","to":"$to","value":"$valueHex","data":"$data","chainId":"0x${BaseChain.CHAIN_ID.toString(16)}"}"""
+        val txParamsJson = encodeEthSendTransactionParams(
+            from = wallet.address,
+            to = to,
+            valueHex = valueHex,
+            data = data,
+            chainId = BaseChain.CHAIN_ID,
+        )
         val rpc = EthereumRpcRequest(method = "eth_sendTransaction", params = listOf(txParamsJson))
         return wallet.provider.request(rpc).map { it.data }
     }
@@ -289,5 +304,21 @@ class PrivyAuthManager(
 
     companion object {
         const val LOCAL_PREVIEW_SMART_ACCOUNT = "0x71C7656EC7ab88b098defB751B7401B5f6d8976F"
+
+        internal fun encodeEthSendTransactionParams(
+            from: String,
+            to: String,
+            valueHex: String,
+            data: String,
+            chainId: Long,
+        ): String = RegentsJson.default.encodeToString(
+            EthSendTransactionParams(
+                from = from,
+                to = to,
+                value = valueHex,
+                data = data,
+                chainId = "0x${chainId.toString(16)}",
+            )
+        )
     }
 }

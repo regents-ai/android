@@ -21,8 +21,10 @@ import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.stores.AgentsStore
@@ -31,6 +33,7 @@ import com.regentslabs.mobile.viewmodel.stores.CloakCompanionStore
 import com.regentslabs.mobile.viewmodel.stores.NavigationRouterStore
 import com.regentslabs.mobile.viewmodel.stores.RegentsStoreHost
 import com.regentslabs.mobile.viewmodel.stores.WalletStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Thin Regents Mobile 3.0 coordinator ViewModel mirroring iOS `AppModel.swift`:
@@ -89,7 +93,17 @@ class RegentsAppViewModel(
         onRefreshLiveData = { walletStore.refreshAllLiveData() },
         onPairCloakDesktop = { payload -> cloakStore.pairCloakDesktop(payload) },
         onClearPendingCloudReview = { chatStore.clearPendingCloudReview() },
+        onAppendSharedText = { shared -> chatStore.appendSharedText(shared) },
     )
+
+    val composerText: StateFlow<String>
+        get() = chatStore.composerText
+
+    val streamingOverlay: StateFlow<StreamingMessageOverlay?>
+        get() = chatStore.streamingOverlay
+
+    private var lastSyncedCloakKey: Triple<String, String, String?>? = null
+    private var lastMaskWidgetsValue: Boolean? = null
 
     init {
         observeAuth()
@@ -125,10 +139,24 @@ class RegentsAppViewModel(
     private fun observePreferences() {
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
+                RegentsHttpFactory.setGlobalConnectionsPolicy(prefs.privacyState.allowedConnectionsPolicy)
                 _uiState.update { it.copy(preferences = prefs) }
-                host.syncHomeScreenWidget()
-                if (prefs.pairedCloakDevice != null) {
-                    cloakStore.refreshCompanionState(prefs.pairedCloakDevice)
+
+                val maskWidgets = prefs.privacyState.maskWidgets
+                if (lastMaskWidgetsValue != maskWidgets) {
+                    lastMaskWidgetsValue = maskWidgets
+                    host.syncHomeScreenWidget()
+                }
+
+                // Only trigger companion refresh when the paired device connection identity actually changes,
+                // never on unrelated DataStore writes like bottom tab switches.
+                val cloak = prefs.pairedCloakDevice
+                val nextKey = cloak?.let { Triple(it.deviceId, it.endpointUrl, it.tailscaleUrl) }
+                if (nextKey != lastSyncedCloakKey) {
+                    lastSyncedCloakKey = nextKey
+                    if (cloak != null) {
+                        cloakStore.refreshCompanionState(cloak)
+                    }
                 }
             }
         }
@@ -142,26 +170,10 @@ class RegentsAppViewModel(
             container.speechController.speakingMessageId.collect { id -> _uiState.update { it.copy(speakingMessageId = id) } }
         }
         viewModelScope.launch {
+            // Security: mDNS LAN advertisements are unauthenticated and strictly display-only.
+            // Never auto-overwrite paired endpointUrl/tailscaleUrl from mDNS broadcasts.
             container.cloakNsdDiscovery.services.collect { svcs ->
                 _uiState.update { it.copy(discoveredCloakServices = svcs) }
-                val paired = _uiState.value.preferences.pairedCloakDevice
-                if (paired != null && !paired.fingerprint.isNullOrBlank()) {
-                    val matched = svcs.firstOrNull { it.txt?.fingerprint.equals(paired.fingerprint, ignoreCase = true) }
-                    val matchedPlatformWire = matched?.txt?.platform?.wire
-                    if (matched != null && (matched.endpointUrl != paired.endpointUrl ||
-                            matched.txt?.tailscaleOrigin != paired.tailscaleUrl ||
-                            (matchedPlatformWire != null && matchedPlatformWire != paired.platform))
-                    ) {
-                        container.preferencesRepository.setPairedCloakDevice(
-                            paired.copy(
-                                endpointUrl = matched.endpointUrl,
-                                tailscaleUrl = matched.txt?.tailscaleOrigin ?: paired.tailscaleUrl,
-                                bonjourServiceName = matched.serviceName,
-                                platform = matchedPlatformWire ?: paired.platform,
-                            )
-                        )
-                    }
-                }
             }
         }
         viewModelScope.launch {
@@ -175,13 +187,33 @@ class RegentsAppViewModel(
         }
         viewModelScope.launch {
             container.database.chatThreadDao().observeAll().collect { entities ->
-                val decrypted = entities.mapNotNull { entity ->
-                    val plain = container.secureVaultStore.decryptBlob(entity.encryptedPayload, "chat:${entity.id}")
-                        ?: return@mapNotNull null
-                    runCatching { host.json.decodeFromString<ChatThread>(plain) }.getOrNull()
+                val decrypted = withContext(Dispatchers.Default) {
+                    entities.mapNotNull { entity ->
+                        val plain = container.secureVaultStore.decryptBlob(entity.encryptedPayload, "chat:${entity.id}")
+                            ?: return@mapNotNull null
+                        runCatching { host.json.decodeFromString<ChatThread>(plain) }.getOrNull()
+                    }
                 }
                 _uiState.update { state ->
-                    val resolvedList = if (decrypted.isEmpty()) listOf(chatStore.createDefaultThread(state.preferences)) else decrypted
+                    val streamingId = chatStore.activeStreamingThreadId
+                    val merged = if (streamingId != null) {
+                        val inMemoryStreaming = state.threads.firstOrNull { it.id == streamingId }
+                        if (inMemoryStreaming != null) {
+                            val replaced = decrypted.map { dbThread ->
+                                if (dbThread.id == streamingId && inMemoryStreaming.updatedAtEpochMs >= dbThread.updatedAtEpochMs) {
+                                    inMemoryStreaming
+                                } else {
+                                    dbThread
+                                }
+                            }
+                            if (replaced.any { it.id == streamingId }) replaced else listOf(inMemoryStreaming) + replaced
+                        } else {
+                            decrypted
+                        }
+                    } else {
+                        decrypted
+                    }
+                    val resolvedList = if (merged.isEmpty()) listOf(chatStore.createDefaultThread(state.preferences)) else merged
                     val activeId = state.activeThreadId?.takeIf { id -> resolvedList.any { it.id == id } }
                         ?: resolvedList.first().id
                     state.copy(threads = resolvedList, activeThreadId = activeId)
@@ -198,9 +230,12 @@ class RegentsAppViewModel(
             val memMdEnc = container.database.localMemoryDao().getByKey("MEMORY.md")?.encryptedContent
             val userMd = userMdEnc?.let { container.secureVaultStore.decryptBlob(it, "mem:USER.md") }.orEmpty()
             val memoryMd = memMdEnc?.let { container.secureVaultStore.decryptBlob(it, "mem:MEMORY.md") }.orEmpty()
+            val hasSealedGuardian = container.secureVaultStore.hasGuardianBundle()
             val guardianJson = container.secureVaultStore.loadGuardianBundleJson()
-            val guardianBundle = guardianJson?.let {
-                runCatching { host.json.decodeFromString<CloakVaultGuardianBundle>(it) }.getOrNull()
+            val guardianBundle = guardianJson?.let { raw ->
+                withContext(Dispatchers.Default) {
+                    runCatching { host.json.decodeFromString<CloakVaultGuardianBundle>(raw) }.getOrNull()
+                }
             }
             _uiState.update {
                 it.copy(
@@ -209,6 +244,7 @@ class RegentsAppViewModel(
                     userMdContent = userMd,
                     memoryMdContent = memoryMd,
                     cloakGuardianBundle = guardianBundle,
+                    hasSealedGuardianBackup = hasSealedGuardian,
                 )
             }
         }
@@ -237,6 +273,8 @@ class RegentsAppViewModel(
         walletStore.sendBaseUsdc(activity, recipient, amount, memo)
     fun startHostedRamp(direction: RampDirection, amount: BaseUSDC, paymentMethod: String) =
         walletStore.startHostedRamp(direction, amount, paymentMethod)
+    fun signOfframpTransfer(activity: FragmentActivity?, ramp: RampTransaction) =
+        walletStore.signOfframpTransfer(activity, ramp)
     fun openCoinbaseApp() = walletStore.openCoinbaseApp()
     fun topUpVeniceX402(activity: FragmentActivity?, amount: BaseUSDC) = walletStore.topUpVeniceX402(activity, amount)
     fun exportActivityCsv() = walletStore.exportActivityCsv()
@@ -287,7 +325,7 @@ class RegentsAppViewModel(
     fun setCloakAppsPaused(paused: Boolean) = cloakStore.setCloakAppsPaused(paused)
     fun setCloakEarnServing(provider: String, start: Boolean) = cloakStore.setCloakEarnServing(provider, start)
     fun lockCloakDesktopToLocalOnly() = cloakStore.lockCloakDesktopToLocalOnly()
-    fun syncCloakGuardianVault() = cloakStore.syncCloakGuardianVault()
+    fun syncCloakGuardianVault(activity: FragmentActivity? = null) = cloakStore.syncCloakGuardianVault(activity)
     fun verifyGuardianBiometric(activity: FragmentActivity?) = cloakStore.verifyGuardianBiometric(activity)
     fun deleteGuardianBackup() = cloakStore.deleteGuardianBackup()
     fun pushActiveThreadToCloakDesktop() = cloakStore.pushActiveThreadToCloakDesktop()
@@ -377,7 +415,7 @@ class RegentsAppViewModel(
         chatStore.cancelActiveJobs()
         container.onDeviceInferenceEngine.close()
         container.cloakNsdDiscovery.stopDiscovery()
-        container.speechController.stop()
+        container.speechController.shutdown()
     }
 
     class Factory(private val container: RegentsAppContainer) : ViewModelProvider.Factory {

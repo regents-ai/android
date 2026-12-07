@@ -65,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatMessage
 import com.regentslabs.mobile.core.model.ChatRole
@@ -91,13 +92,16 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 @Composable
 fun ChatTabScreen(
     threads: List<ChatThread>,
     activeThread: ChatThread?,
-    composerText: String,
+    composerTextFlow: StateFlow<String>,
+    streamingOverlayFlow: StateFlow<StreamingMessageOverlay?>,
     pendingAttachments: List<ChatAttachment>,
     activeRoute: InferenceRoute,
     activeModelName: String,
@@ -105,7 +109,6 @@ fun ChatTabScreen(
     strictModeForcesShield: Boolean,
     reviewBeforeCloudSend: Boolean,
     isStreaming: Boolean,
-    streamingTokensPerSecond: Double? = null,
     speakingMessageId: String?,
     pairedCloak: CloakPairedDevice?,
     pendingTripwireHits: List<SecretTripwire.TripwireHit>?,
@@ -129,6 +132,7 @@ fun ChatTabScreen(
 ) {
     val chapter = LocalRegentChapter.current
     val listState = rememberLazyListState()
+    val streamingOverlay by streamingOverlayFlow.collectAsStateWithLifecycle()
     val messages = activeThread?.messages.orEmpty()
 
     val docPicker = rememberLauncherForActivityResult(
@@ -137,7 +141,12 @@ fun ChatTabScreen(
         if (uri != null) onAttachDocument(uri)
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
+    val lastStreamLen = if (streamingOverlay?.threadId == activeThread?.id) {
+        streamingOverlay?.content?.length ?: 0
+    } else {
+        messages.lastOrNull()?.content?.length ?: 0
+    }
+    LaunchedEffect(messages.size, lastStreamLen) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -274,11 +283,22 @@ fun ChatTabScreen(
                     .fillMaxWidth(),
             ) {
                 items(messages, key = { it.id }) { msg ->
+                    val overlay = streamingOverlay?.takeIf { it.threadId == activeThread?.id && it.messageId == msg.id }
+                    val effectiveMsg = if (overlay != null) {
+                        msg.copy(
+                            content = overlay.content,
+                            reasoningContent = overlay.reasoning,
+                            toolTraces = overlay.toolTraces,
+                            isStreaming = true,
+                        )
+                    } else {
+                        msg
+                    }
                     ChatMessageItem(
-                        message = msg,
-                        isSpeaking = speakingMessageId == msg.id,
-                        streamingTokensPerSecond = if (msg.isStreaming) streamingTokensPerSecond else null,
-                        onToggleSpeak = { onToggleReadAloud(msg.id, msg.content) },
+                        message = effectiveMsg,
+                        isSpeaking = speakingMessageId == effectiveMsg.id,
+                        streamingTokensPerSecond = if (effectiveMsg.isStreaming) overlay?.tokensPerSecond else null,
+                        onToggleSpeak = { onToggleReadAloud(effectiveMsg.id, effectiveMsg.content) },
                         onOpenInspector = onOpenInspector,
                         onOpenSentReceipt = onOpenSentReceipt,
                     )
@@ -359,58 +379,86 @@ fun ChatTabScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(
-                    onClick = { docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*")) },
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = "Attach local file", tint = RegentColors.TextMuted)
-                }
+            ChatComposerRow(
+                composerTextFlow = composerTextFlow,
+                hasAttachments = pendingAttachments.isNotEmpty(),
+                isStreaming = isStreaming,
+                onComposerChange = onComposerChange,
+                onAttachClick = { docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*")) },
+                onSendPrompt = onSendPrompt,
+                onStopStreaming = onStopStreaming,
+            )
+        }
+    }
+}
 
-                OutlinedTextField(
-                    value = composerText,
-                    onValueChange = onComposerChange,
-                    placeholder = { Text("Ask Regents privately…", style = RegentType.Body, color = RegentColors.TextMuted) },
-                    maxLines = 5,
-                    shape = RoundedCornerShape(RegentDimens.InputRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = chapter.key,
-                        unfocusedBorderColor = RegentColors.Border,
-                        focusedTextColor = RegentColors.Prose,
-                        unfocusedTextColor = RegentColors.Prose,
-                        cursorColor = chapter.key,
-                    ),
-                    modifier = Modifier.weight(1f),
+/**
+ * Isolated composer row collecting [composerTextFlow] locally so keystrokes never recompose
+ * the message list, top bar, bottom tab bar, or root navigation host.
+ */
+@Composable
+private fun ChatComposerRow(
+    composerTextFlow: StateFlow<String>,
+    hasAttachments: Boolean,
+    isStreaming: Boolean,
+    onComposerChange: (String) -> Unit,
+    onAttachClick: () -> Unit,
+    onSendPrompt: () -> Unit,
+    onStopStreaming: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    val composerText by composerTextFlow.collectAsStateWithLifecycle()
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        IconButton(
+            onClick = onAttachClick,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Icon(Icons.Rounded.AttachFile, contentDescription = "Attach local file", tint = RegentColors.TextMuted)
+        }
+
+        OutlinedTextField(
+            value = composerText,
+            onValueChange = onComposerChange,
+            placeholder = { Text("Ask Regents privately…", style = RegentType.Body, color = RegentColors.TextMuted) },
+            maxLines = 5,
+            shape = RoundedCornerShape(RegentDimens.InputRadius),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = chapter.key,
+                unfocusedBorderColor = RegentColors.Border,
+                focusedTextColor = RegentColors.Prose,
+                unfocusedTextColor = RegentColors.Prose,
+                cursorColor = chapter.key,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        isStreaming -> RegentColors.Error
+                        composerText.isNotBlank() || hasAttachments -> chapter.key
+                        else -> RegentColors.Track
+                    }
                 )
-
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                isStreaming -> RegentColors.Error
-                                composerText.isNotBlank() || pendingAttachments.isNotEmpty() -> chapter.key
-                                else -> RegentColors.Track
-                            }
-                        )
-                        .clickable(enabled = isStreaming || composerText.isNotBlank() || pendingAttachments.isNotEmpty()) {
-                            if (isStreaming) onStopStreaming() else onSendPrompt()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (isStreaming) "Stop generation" else "Send message",
-                        tint = RegentColors.OnAccent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
+                .clickable(enabled = isStreaming || composerText.isNotBlank() || hasAttachments) {
+                    if (isStreaming) onStopStreaming() else onSendPrompt()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
+                contentDescription = if (isStreaming) "Stop generation" else "Send message",
+                tint = RegentColors.OnAccent,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

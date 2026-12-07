@@ -1,9 +1,9 @@
 package com.regentslabs.mobile.core.model
 
+import com.regentslabs.mobile.core.network.RegentsJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.net.URI
 import java.time.Instant
 import java.util.Locale
@@ -384,7 +384,7 @@ object UnifiedActivityExporter {
     )
 
     private val FORMULA_TRIGGERS = setOf('=', '+', '-', '@', '\t', '\r')
-    private val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+    private val prettyJson = RegentsJson.pretty
 
     fun exportCsv(items: List<UnifiedActivityItem>): String {
         val rows = ArrayList<String>(items.size + 1)

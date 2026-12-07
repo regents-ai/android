@@ -25,6 +25,7 @@ import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.SentCloudReceipt
+import com.regentslabs.mobile.core.model.ToolCallTrace
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
@@ -116,6 +117,19 @@ sealed interface RegentsUiEffect {
     data class SwitchTab(val tabIndex: Int) : RegentsUiEffect
 }
 
+/**
+ * Isolated high-frequency streaming delta overlay kept outside root [RegentsUiState] so
+ * SSE / LiteRT-LM token chunks never recompose the root Scaffold, navigation bar, or unrelated screens.
+ */
+data class StreamingMessageOverlay(
+    val threadId: String,
+    val messageId: String,
+    val content: String,
+    val reasoning: String? = null,
+    val toolTraces: List<ToolCallTrace> = emptyList(),
+    val tokensPerSecond: Double? = null,
+)
+
 data class RegentsUiState(
     val authStatus: RegentsAuthStatus = RegentsAuthStatus.Loading,
     val privyConfigured: Boolean = false,
@@ -158,11 +172,9 @@ data class RegentsUiState(
     // Chat, Privacy Shield & Memory
     val threads: List<ChatThread> = emptyList(),
     val activeThreadId: String? = null,
-    val composerText: String = "",
     val pendingAttachments: List<ChatAttachment> = emptyList(),
     val availableModels: List<ModelDescriptor> = DefaultModels.curatedModels,
     val isStreamingChat: Boolean = false,
-    val streamingTokensPerSecond: Double? = null,
     val speakingMessageId: String? = null,
     val pendingTripwireHits: List<SecretTripwire.TripwireHit>? = null,
     val redactionSnapshot: List<RedactionMap.Entry> = emptyList(),
@@ -177,6 +189,7 @@ data class RegentsUiState(
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,
+    val hasSealedGuardianBackup: Boolean = false,
     val cloakGuardianStatus: String? = null,
     val screenshotFolders: List<CloakScreenshotFolder> = emptyList(),
     val screenshotSearchSession: CloakScreenshotSearchSession? = null,

@@ -43,6 +43,9 @@ android {
         }
     }
 
+    val privyAppId = publicConfig("regents.privyAppId", "REGENTS_PRIVY_APP_ID", "")
+    val privyClientId = publicConfig("regents.privyClientId", "REGENTS_PRIVY_CLIENT_ID", "")
+
     defaultConfig {
         applicationId = "com.regentslabs.mobile"
         // API 28 (Android 9+) aligns with Privy Android SDK and hardware-backed Android Keystore.
@@ -61,12 +64,12 @@ android {
         buildConfigField(
             "String",
             "REGENTS_PRIVY_APP_ID",
-            "\"${publicConfig("regents.privyAppId", "REGENTS_PRIVY_APP_ID", "")}\""
+            "\"$privyAppId\""
         )
         buildConfigField(
             "String",
             "REGENTS_PRIVY_CLIENT_ID",
-            "\"${publicConfig("regents.privyClientId", "REGENTS_PRIVY_CLIENT_ID", "")}\""
+            "\"$privyClientId\""
         )
         buildConfigField(
             "String",
@@ -109,6 +112,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                // Restrict release AAB/APK to 64-bit arm64-v8a: avoids 32-bit LiteRT-LM UnsatisfiedLinkError
+                // and cuts ~39 MB of uncompressed native libraries.
+                abiFilters += "arm64-v8a"
+            }
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -132,12 +140,31 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += "org/bouncycastle/pqc/**"
         }
     }
 
     lint {
         abortOnError = false
         warningsAsErrors = false
+    }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+}
+
+// Fail release builds fast if Privy production credentials are missing so demo fallback never ships.
+tasks.configureEach {
+    if (name.contains("Release") && !name.contains("Test")) {
+        doFirst {
+            val resolvedPrivyAppId = publicConfig("regents.privyAppId", "REGENTS_PRIVY_APP_ID", "")
+            if (resolvedPrivyAppId.isBlank()) {
+                throw org.gradle.api.GradleException(
+                    "Release builds require a non-empty REGENTS_PRIVY_APP_ID (or regents.privyAppId in local.properties)."
+                )
+            }
+        }
     }
 }
 

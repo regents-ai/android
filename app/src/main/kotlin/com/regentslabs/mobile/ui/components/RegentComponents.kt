@@ -36,14 +36,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -56,6 +60,8 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun RegentCard(
@@ -287,22 +293,24 @@ fun QrCodeImage(
     size: Dp = 220.dp,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap = remember(payload) {
-        runCatching {
-            val px = 512
-            val hints = mapOf(EncodeHintType.MARGIN to 1)
-            val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, px, px, hints)
-            val pixels = IntArray(px * px)
-            for (y in 0 until px) {
-                val offset = y * px
-                for (x in 0 until px) {
-                    pixels[offset + x] = if (matrix.get(x, y)) 0xFF1C1C1C.toInt() else 0xFFFFFFFF.toInt()
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = null, payload) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val px = 512
+                val hints = mapOf(EncodeHintType.MARGIN to 1)
+                val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, px, px, hints)
+                val pixels = IntArray(px * px)
+                for (y in 0 until px) {
+                    val offset = y * px
+                    for (x in 0 until px) {
+                        pixels[offset + x] = if (matrix.get(x, y)) 0xFF1C1C1C.toInt() else 0xFFFFFFFF.toInt()
+                    }
                 }
-            }
-            Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).apply {
-                setPixels(pixels, 0, px, 0, 0, px, px)
-            }
-        }.getOrNull()
+                Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).apply {
+                    setPixels(pixels, 0, px, 0, 0, px, px)
+                }.asImageBitmap()
+            }.getOrNull()
+        }
     }
 
     Surface(
@@ -310,9 +318,10 @@ fun QrCodeImage(
         color = Color.White,
         modifier = modifier.size(size),
     ) {
-        if (bitmap != null) {
+        val ready = imageBitmap
+        if (ready != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = ready,
                 contentDescription = "QR code",
                 modifier = Modifier
                     .fillMaxSize()
@@ -320,7 +329,11 @@ fun QrCodeImage(
             )
         } else {
             Box(contentAlignment = Alignment.Center) {
-                Text("QR unavailable", color = RegentColors.Bg, style = RegentType.Caption)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = RegentColors.Bg,
+                )
             }
         }
     }
@@ -329,6 +342,7 @@ fun QrCodeImage(
 /**
  * Full-screen privacy & biometric unlock curtain displayed when returning to Regents
  * past the 30-second background grace window under Biometric Lock or Strict Privacy Mode.
+ * Blocks all pointer events (taps, drags, scrolls) from passing through to underlying UI.
  */
 @Composable
 fun RegentPrivacyCurtain(
@@ -339,7 +353,15 @@ fun RegentPrivacyCurtain(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(RegentColors.Bg),
+            .background(RegentColors.Bg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Column(
