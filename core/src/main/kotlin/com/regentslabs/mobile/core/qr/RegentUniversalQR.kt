@@ -213,6 +213,7 @@ object RegentUniversalQR {
             val tailscaleUrl: String? = null,
             val deviceName: String? = null,
             val fingerprint: String? = null,
+            val platform: String? = null,
             val protocolVersion: Int = 2,
             val rawPayload: String,
         ) : Payload
@@ -304,6 +305,7 @@ object RegentUniversalQR {
                 tailscale = tailscale,
                 deviceName = obj.str("deviceName") ?: obj.str("name") ?: obj.str("hostName"),
                 fingerprint = obj.str("fingerprint") ?: obj.str("fp"),
+                platform = obj.str("platform") ?: obj.str("os"),
                 version = obj["v"]?.jsonPrimitive?.intOrNull ?: obj["version"]?.jsonPrimitive?.intOrNull ?: 2,
                 raw = raw,
             )
@@ -360,6 +362,7 @@ object RegentUniversalQR {
                 tailscale = params["server"] ?: params["ts"] ?: params["tailscale"] ?: params["tailscaleUrl"],
                 deviceName = params["name"] ?: params["deviceName"] ?: params["device"],
                 fingerprint = params["fp"] ?: params["fingerprint"],
+                platform = params["platform"] ?: params["os"],
                 version = params["v"]?.toIntOrNull() ?: 2,
                 raw = raw,
             )
@@ -556,6 +559,7 @@ object RegentUniversalQR {
         tailscale: String?,
         deviceName: String?,
         fingerprint: String?,
+        platform: String?,
         version: Int,
         raw: String,
     ): Payload {
@@ -591,6 +595,7 @@ object RegentUniversalQR {
             tailscaleUrl = validTailscale?.trimEnd('/'),
             deviceName = deviceName?.trim()?.takeIf { it.isNotEmpty() },
             fingerprint = fingerprint?.trim()?.takeIf { it.isNotEmpty() },
+            platform = platform?.trim()?.takeIf { it.isNotEmpty() },
             protocolVersion = version,
             rawPayload = raw,
         )

@@ -511,14 +511,19 @@ fun RegentsRootApp(
 
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
                     pairedDevice = state.preferences.pairedCloakDevice,
+                    controlStatus = state.cloakControlStatus,
                     discoveredServices = state.discoveredCloakServices,
                     isScanningLan = state.isScanningLan,
+                    isBusy = state.isSubmittingAction,
                     incomingTranscripts = state.incomingCloakTranscripts,
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onStartScanLan = viewModel::startLanDiscovery,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = viewModel::syncCloakGuardianVault,
+                    onToggleAppsPaused = viewModel::setCloakAppsPaused,
+                    onToggleEarnServing = viewModel::setCloakEarnServing,
+                    onLockLocalOnly = viewModel::lockCloakDesktopToLocalOnly,
                     onPushActiveThread = viewModel::pushActiveThreadToCloakDesktop,
                     onPullTranscript = viewModel::pullCloakTranscript,
                     onOpenScreenshotSearch = {
@@ -605,8 +610,10 @@ fun RegentsRootApp(
                     smartAccountUsdc = state.smartAccountUsdc,
                     connectedVaults = state.connectedVaults,
                     cloakWallets = state.cloakWallets,
+                    cloakControlStatus = state.cloakControlStatus,
                     hideBalances = state.preferences.privacyState.hideBalances,
                     onRefreshCloakWallets = viewModel::syncCloakWallets,
+                    onToggleCloakAppsPaused = viewModel::setCloakAppsPaused,
                     onRefillCloakTarget = viewModel::openCloakRefill,
                     onDismiss = viewModel::dismissModal,
                 )

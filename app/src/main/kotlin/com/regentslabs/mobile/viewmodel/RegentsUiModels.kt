@@ -7,6 +7,7 @@ import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
 import com.regentslabs.mobile.core.model.CloakTranscript
@@ -168,10 +169,11 @@ data class RegentsUiState(
     val userMdContent: String = "",
     val memoryMdContent: String = "",
 
-    // Cloak Desktop Companion v2
+    // Cloak Desktop Companion v3
     val discoveredCloakServices: List<DiscoveredCloakService> = emptyList(),
     val isScanningLan: Boolean = false,
     val cloakWallets: CloakWalletsSummaryResponse? = null,
+    val cloakControlStatus: CloakRemoteControlStatus? = null,
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,

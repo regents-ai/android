@@ -2,11 +2,16 @@ package com.regentslabs.mobile.core.network
 
 import com.regentslabs.mobile.core.model.CloakChatTurnRequest
 import com.regentslabs.mobile.core.model.CloakChatTurnResponse
+import com.regentslabs.mobile.core.model.CloakControlAppsRequest
+import com.regentslabs.mobile.core.model.CloakControlEarnRequest
+import com.regentslabs.mobile.core.model.CloakControlSecurityProfileRequest
+import com.regentslabs.mobile.core.model.CloakDesktopPlatform
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionResponse
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotFoldersResponse
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
@@ -77,6 +82,7 @@ class CloakCompanionClient(
         fallbackDeviceName: String = "Cloak Desktop",
         fingerprint: String? = null,
         bonjourServiceName: String? = null,
+        platform: String? = null,
         mobileDeviceName: String = "Regents Android",
     ): PairResult {
         val generatedToken = generateDeviceBearerToken()
@@ -106,9 +112,10 @@ class CloakCompanionClient(
         )
 
         @Serializable
-        data class DevicePayload(val name: String? = null)
-        val resolvedName = runCatching { json.decodeFromString<DevicePayload>(rawDevice).name }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackDeviceName
+        data class DevicePayload(val name: String? = null, val platform: String? = null)
+        val decodedDevice = runCatching { json.decodeFromString<DevicePayload>(rawDevice) }.getOrNull()
+        val resolvedName = decodedDevice?.name?.takeIf { it.isNotBlank() } ?: fallbackDeviceName
+        val resolvedPlatform = CloakDesktopPlatform.parse(decodedDevice?.platform ?: platform)?.wire ?: "unknown"
 
         val now = System.currentTimeMillis()
         val device = CloakPairedDevice(
@@ -116,6 +123,7 @@ class CloakCompanionClient(
             endpointUrl = endpointUrl.trimEnd('/'),
             tailscaleUrl = tailscaleUrl?.trimEnd('/'),
             bonjourServiceName = bonjourServiceName,
+            platform = resolvedPlatform,
             fingerprint = fingerprint,
             confirmed = (statusCode == 200),
             pairedAtEpochMs = now,
@@ -136,10 +144,12 @@ class CloakCompanionClient(
             allowAccepted202 = true,
         )
         @Serializable
-        data class DevicePayload(val name: String? = null)
-        val name = runCatching { json.decodeFromString<DevicePayload>(raw).name }.getOrNull()
+        data class DevicePayload(val name: String? = null, val platform: String? = null)
+        val decoded = runCatching { json.decodeFromString<DevicePayload>(raw) }.getOrNull()
+        val resolvedPlatform = CloakDesktopPlatform.parse(decoded?.platform)?.wire ?: device.platform
         return device.copy(
-            deviceName = name?.takeIf { it.isNotBlank() } ?: device.deviceName,
+            deviceName = decoded?.name?.takeIf { it.isNotBlank() } ?: device.deviceName,
+            platform = resolvedPlatform,
             confirmed = (statusCode == 200),
             activeTransport = transport,
             lastSeenEpochMs = System.currentTimeMillis(),
@@ -175,6 +185,66 @@ class CloakCompanionClient(
             throw CloakSignatureException("Blocked sensitive data in Cloak wallets summary: ${violations.first()}")
         }
         return summary
+    }
+
+    // --- Cloak Companion v3: Remote Desktop Controls & Idle Earn (HMAC-SHA256 Verified) ---
+
+    suspend fun getControlStatus(device: CloakPairedDevice, bearerToken: String): CloakRemoteControlStatus =
+        executeControlRequest(device, bearerToken, path = "/v1/control/status", method = "GET", bodyJson = null)
+
+    suspend fun setAppsPaused(device: CloakPairedDevice, bearerToken: String, paused: Boolean): CloakRemoteControlStatus =
+        executeControlRequest(
+            device = device,
+            bearerToken = bearerToken,
+            path = "/v1/control/apps",
+            method = "POST",
+            bodyJson = json.encodeToString(CloakControlAppsRequest(paused = paused)),
+        )
+
+    suspend fun setEarnServing(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        provider: String,
+        start: Boolean,
+    ): CloakRemoteControlStatus = executeControlRequest(
+        device = device,
+        bearerToken = bearerToken,
+        path = "/v1/control/earn",
+        method = "POST",
+        bodyJson = json.encodeToString(CloakControlEarnRequest(provider = provider, action = if (start) "start" else "stop")),
+    )
+
+    suspend fun lockDesktopToLocalOnly(device: CloakPairedDevice, bearerToken: String): CloakRemoteControlStatus =
+        executeControlRequest(
+            device = device,
+            bearerToken = bearerToken,
+            path = "/v1/control/security-profile",
+            method = "POST",
+            bodyJson = json.encodeToString(CloakControlSecurityProfileRequest(securityProfile = "localOnly")),
+        )
+
+    private suspend fun executeControlRequest(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        path: String,
+        method: String,
+        bodyJson: String?,
+    ): CloakRemoteControlStatus {
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = path,
+            method = method,
+            bearerToken = bearerToken,
+            bodyJson = bodyJson,
+            requireHmacSignature = true,
+        )
+        val status = json.decodeFromString<CloakRemoteControlStatus>(raw)
+        val violations = status.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Cloak control status: ${violations.first()}")
+        }
+        return status
     }
 
     suspend fun getGuardianBundle(device: CloakPairedDevice, bearerToken: String): CloakVaultGuardianBundle {

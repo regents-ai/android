@@ -1,13 +1,18 @@
 package com.regentslabs.mobile.core
 
 import com.regentslabs.mobile.core.model.CloakBonjourTxtRecord
+import com.regentslabs.mobile.core.model.CloakDesktopPlatform
+import com.regentslabs.mobile.core.model.CloakEarnProviderStatus
+import com.regentslabs.mobile.core.model.CloakEarnStatus
 import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakVaultGuardianEnvelope
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
+import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -189,5 +194,150 @@ class CloakCompanionTest {
             blocked = e.message?.contains("Blocked non-HTTPS") == true
         }
         assertTrue(blocked)
+    }
+
+    @Test
+    fun `parses cross-platform CloakDesktopPlatform across TXT, URL, and JSON and executes v3 control endpoints with HMAC and redaction`() = runTest {
+        assertEquals(CloakDesktopPlatform.MACOS, CloakDesktopPlatform.parse("darwin"))
+        assertEquals(CloakDesktopPlatform.WINDOWS, CloakDesktopPlatform.parse("win32"))
+        assertEquals(CloakDesktopPlatform.LINUX, CloakDesktopPlatform.parse("linux"))
+        assertEquals(null, CloakDesktopPlatform.parse("solaris"))
+
+        val txt = CloakBonjourTxtRecord.parse(
+            mapOf(
+                "v" to "2",
+                "proto" to "cloak-handoff",
+                "device" to "Linux GPU Rig",
+                "fp" to "0123456789abcdef",
+                "os" to "linux",
+                "caps" to "control,earn",
+            )
+        )
+        assertEquals(CloakDesktopPlatform.LINUX, txt?.platform)
+        assertTrue(txt?.capabilities?.contains("earn") == true)
+
+        val winQr = RegentUniversalQR.parse(
+            "regentsmobile://cloak-pair?v=2&invite=token_win_123&lan=http%3A%2F%2F192.168.1.42%3A17654&name=Workstation&fp=0123456789abcdef&platform=windows"
+        ) as RegentUniversalQR.Payload.CloakPairing
+        assertEquals("windows", winQr.platform)
+
+        val linuxJsonQr = RegentUniversalQR.parse(
+            """{"v":2,"type":"cloak-pair","invite":"token_linux_456","lan":"http://10.0.0.18:17654","name":"Ubuntu Box","fp":"abcdef0123456789","os":"linux"}"""
+        ) as RegentUniversalQR.Payload.CloakPairing
+        assertEquals("linux", linuxJsonQr.platform)
+
+        // Cross-platform redaction guard blocks macOS, Linux, Windows host paths & API keys
+        for (badDetail in listOf(
+            "Serving from /Users/sean/models/qwen.gguf",
+            "Cache at /home/ubuntu/.cloak/models",
+            "Model in C:\\Users\\sean\\AppData\\cloak",
+            "Key " + listOf("sk-", "1234567890abcdef", "1234567890abcdef").joinToString(""),
+        )) {
+            val leaked = CloakRemoteControlStatus(
+                platform = "windows",
+                deviceName = "Desktop",
+                securityProfile = "privateCloud",
+                appsPaused = false,
+                connectedAppCount = 1,
+                earn = CloakEarnStatus(
+                    providers = listOf(
+                        CloakEarnProviderStatus(
+                            id = "darkbloom",
+                            name = "Darkbloom",
+                            status = "error",
+                            canControl = true,
+                            settlement = "0% Regents fee",
+                            detail = badDetail,
+                        )
+                    )
+                ),
+                updatedAt = "2026-12-07T18:30:00Z",
+            )
+            assertTrue("Expected redaction violation for: $badDetail", leaked.redactionViolations().isNotEmpty())
+        }
+
+        // MockWebServer test of GET /v1/control/status, POST /v1/control/apps, POST /v1/control/earn, POST /v1/control/security-profile
+        val server = MockWebServer()
+        server.start()
+        try {
+            val bearer = "companion-bearer-v3-secret"
+            val device = CloakPairedDevice(
+                deviceName = "Ubuntu GPU Rig",
+                endpointUrl = server.url("/").toString().trimEnd('/'),
+                platform = "linux",
+                pairedAtEpochMs = 1L,
+            )
+            val statusBody = """
+                {
+                  "version": 1,
+                  "platform": "linux",
+                  "deviceName": "Ubuntu GPU Rig",
+                  "securityProfile": "localOnly",
+                  "appsPaused": true,
+                  "connectedAppCount": 3,
+                  "earn": {
+                    "providers": [
+                      {
+                        "id": "darkbloom",
+                        "name": "Darkbloom",
+                        "status": "serving",
+                        "canControl": true,
+                        "activeModel": "Qwen 3.5 27B",
+                        "pausedByQoS": false,
+                        "requestsServed": 42,
+                        "formattedEarnedUSD": "$3.85",
+                        "settlement": "0% Regents fee",
+                        "detail": "Serving idle compute"
+                      },
+                      {
+                        "id": "antseed",
+                        "name": "Antseed",
+                        "status": "coming_soon",
+                        "canControl": false,
+                        "settlement": "USDC P2P",
+                        "detail": "Peer-to-peer inference"
+                      }
+                    ]
+                  },
+                  "updatedAt": "2026-12-07T18:30:00Z"
+                }
+            """.trimIndent()
+            val sig = CloakCompanionClient.computeSignatureHeader(bearer, statusBody.toByteArray(Charsets.UTF_8))
+            repeat(4) {
+                server.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("X-Cloak-Signature", sig)
+                        .body(statusBody)
+                        .build()
+                )
+            }
+
+            val client = CloakCompanionClient()
+            val st = client.getControlStatus(device, bearer)
+            assertEquals(CloakDesktopPlatform.LINUX, st.resolvedPlatform)
+            assertTrue(st.appsPaused)
+            assertTrue(st.isLocalOnly)
+            assertEquals("Serving", st.earn.providers[0].statusLabel)
+            assertEquals("Coming Soon", st.earn.providers[1].statusLabel)
+
+            client.setAppsPaused(device, bearer, paused = true)
+            client.setEarnServing(device, bearer, provider = "darkbloom", start = false)
+            client.lockDesktopToLocalOnly(device, bearer)
+
+            assertEquals("/v1/control/status", server.takeRequest().target)
+            val appsReq = server.takeRequest()
+            assertEquals("/v1/control/apps", appsReq.target)
+            assertTrue(appsReq.body!!.utf8().contains("\"paused\":true"))
+            val earnReq = server.takeRequest()
+            assertEquals("/v1/control/earn", earnReq.target)
+            assertTrue(earnReq.body!!.utf8().contains("\"provider\":\"darkbloom\""))
+            assertTrue(earnReq.body!!.utf8().contains("\"action\":\"stop\""))
+            val lockReq = server.takeRequest()
+            assertEquals("/v1/control/security-profile", lockReq.target)
+            assertTrue(lockReq.body!!.utf8().contains("\"securityProfile\":\"localOnly\""))
+        } finally {
+            server.close()
+        }
     }
 }

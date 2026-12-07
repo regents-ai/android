@@ -6,6 +6,7 @@ import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.security.BiometricGate
@@ -36,6 +37,7 @@ class CloakCompanionStore(
                     inviteToken = payload.pairingCode,
                     fallbackDeviceName = payload.deviceName ?: "Cloak Desktop",
                     fingerprint = payload.fingerprint,
+                    platform = payload.platform,
                     mobileDeviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
                 )
             }.onSuccess { result ->
@@ -67,10 +69,74 @@ class CloakCompanionStore(
             if (!active.confirmed) return@launch
             runCatching { host.container.cloakClient.getWalletsSummary(active, token) }
                 .onSuccess { summary -> host.updateState { it.copy(cloakWallets = summary) } }
+            runCatching { host.container.cloakClient.getControlStatus(active, token) }
+                .onSuccess { control -> applyControlStatus(active, control) }
             runCatching { host.container.cloakClient.getPendingApprovals(active, token) }
                 .onSuccess { approvals -> host.updateState { it.copy(cloakApprovals = approvals) } }
             runCatching { host.container.cloakClient.fetchIncomingTranscripts(active, token) }
                 .onSuccess { list -> host.updateState { it.copy(incomingCloakTranscripts = list) } }
+        }
+    }
+
+    private suspend fun applyControlStatus(device: CloakPairedDevice, status: CloakRemoteControlStatus) {
+        host.updateState { it.copy(cloakControlStatus = status) }
+        val resolved = status.resolvedPlatform.wire
+        if (resolved != "unknown" && device.platform != resolved) {
+            host.container.preferencesRepository.setPairedCloakDevice(device.copy(platform = resolved))
+        }
+    }
+
+    fun setCloakAppsPaused(paused: Boolean) {
+        val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            host.updateState { it.copy(isSubmittingAction = true) }
+            runCatching { host.container.cloakClient.setAppsPaused(device, token, paused) }
+                .onSuccess { status ->
+                    applyControlStatus(device, status)
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar(if (paused) "Paused CloakDoor apps on ${device.deviceName}" else "Resumed CloakDoor apps on ${device.deviceName}")
+                }
+                .onFailure { err ->
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("CloakDoor toggle failed: ${err.message}")
+                }
+        }
+    }
+
+    fun setCloakEarnServing(provider: String, start: Boolean) {
+        val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            host.updateState { it.copy(isSubmittingAction = true) }
+            runCatching { host.container.cloakClient.setEarnServing(device, token, provider, start) }
+                .onSuccess { status ->
+                    applyControlStatus(device, status)
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar(if (start) "Started $provider idle earn" else "Stopped $provider idle earn")
+                }
+                .onFailure { err ->
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Idle earn update failed: ${err.message}")
+                }
+        }
+    }
+
+    fun lockCloakDesktopToLocalOnly() {
+        val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            host.updateState { it.copy(isSubmittingAction = true) }
+            runCatching { host.container.cloakClient.lockDesktopToLocalOnly(device, token) }
+                .onSuccess { status ->
+                    applyControlStatus(device, status)
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Locked ${device.deviceName} strictly to Local Only")
+                }
+                .onFailure { err ->
+                    host.updateState { it.copy(isSubmittingAction = false) }
+                    host.postSnackbar("Emergency lock failed: ${err.message}")
+                }
         }
     }
 
@@ -207,7 +273,12 @@ class CloakCompanionStore(
             host.container.secureVaultStore.removeSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
             host.container.preferencesRepository.setPairedCloakDevice(null)
             host.updateState {
-                it.copy(cloakWallets = null, cloakApprovals = emptyList(), incomingCloakTranscripts = emptyList())
+                it.copy(
+                    cloakWallets = null,
+                    cloakControlStatus = null,
+                    cloakApprovals = emptyList(),
+                    incomingCloakTranscripts = emptyList(),
+                )
             }
             host.postSnackbar("Unpaired Cloak Desktop")
         }

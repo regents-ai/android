@@ -12,7 +12,29 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
-// MARK: - Bonjour / NSD TXT Record & Paired Endpoint
+// MARK: - Cross-Platform Cloak Desktop Identity & Bonjour / NSD TXT Record
+
+@Serializable
+enum class CloakDesktopPlatform(
+    val wire: String,
+    val label: String,
+    val shortLabel: String,
+) {
+    MACOS("macos", "macOS", "Mac"),
+    WINDOWS("windows", "Windows", "Win"),
+    LINUX("linux", "Linux", "Linux"),
+    UNKNOWN("unknown", "Desktop", "Desktop");
+
+    companion object {
+        fun parse(raw: String?): CloakDesktopPlatform? = when (raw?.trim()?.lowercase(Locale.US)) {
+            "macos", "darwin", "mac" -> MACOS
+            "windows", "win", "win32" -> WINDOWS
+            "linux" -> LINUX
+            "unknown" -> UNKNOWN
+            else -> null
+        }
+    }
+}
 
 @Serializable
 data class CloakBonjourTxtRecord(
@@ -22,6 +44,7 @@ data class CloakBonjourTxtRecord(
     val fingerprint: String,
     val tailscaleOrigin: String? = null,
     val capabilities: Set<String> = emptySet(),
+    val platform: CloakDesktopPlatform? = null,
 ) {
     companion object {
         private val FP_REGEX = Regex("^[0-9a-fA-F]{16}$")
@@ -41,7 +64,8 @@ data class CloakBonjourTxtRecord(
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .toSet()
-            return CloakBonjourTxtRecord(version, proto, device, fp, ts, caps)
+            val platform = CloakDesktopPlatform.parse(attributes["os"] ?: attributes["platform"])
+            return CloakBonjourTxtRecord(version, proto, device, fp, ts, caps, platform)
         }
     }
 }
@@ -53,7 +77,7 @@ data class CloakPairedDevice(
     val endpointUrl: String,
     val tailscaleUrl: String? = null,
     val bonjourServiceName: String? = null,
-    val platform: String = "macOS",
+    val platform: String = "unknown",
     val cloakVersion: String? = null,
     val fingerprint: String? = null,
     val confirmed: Boolean = true,
@@ -61,7 +85,10 @@ data class CloakPairedDevice(
     val pairedAtEpochMs: Long,
     val lastSeenEpochMs: Long = pairedAtEpochMs,
     val activeTransport: String = "lan",
-)
+) {
+    val resolvedPlatform: CloakDesktopPlatform
+        get() = CloakDesktopPlatform.parse(platform) ?: CloakDesktopPlatform.UNKNOWN
+}
 
 // MARK: - Cloak Local Wallets Summary (`GET /v1/wallets/summary`, HMAC-SHA256 Verified)
 
@@ -571,4 +598,98 @@ data class CloakScreenshotSearchSession(
     val query: String,
     val status: String = "completed",
     val results: List<CloakScreenshotResult> = emptyList(),
+)
+
+// MARK: - Cloak Companion v3: Remote Desktop Controls & Idle Earn (CloakDoor, Darkbloom/Antseed, Emergency Lock)
+
+@Serializable
+data class CloakEarnProviderStatus(
+    val id: String,
+    val name: String,
+    val status: String,
+    val canControl: Boolean = false,
+    val activeModel: String? = null,
+    val pausedByQoS: Boolean = false,
+    val requestsServed: Int = 0,
+    val formattedEarnedUSD: String? = null,
+    val settlement: String = "",
+    val detail: String = "",
+) {
+    val isServing: Boolean
+        get() = status == "serving" || status == "starting"
+
+    val statusLabel: String
+        get() = when (status) {
+            "serving" -> "Serving"
+            "starting" -> "Starting"
+            "stopping" -> "Stopping"
+            "stopped" -> "Stopped"
+            "paused_qos" -> "QoS Paused"
+            "not_set_up" -> "Setup Needed"
+            "coming_soon" -> "Coming Soon"
+            "unavailable" -> "Unavailable"
+            "error" -> "Attention"
+            else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+}
+
+@Serializable
+data class CloakEarnStatus(
+    val providers: List<CloakEarnProviderStatus> = emptyList(),
+)
+
+@Serializable
+data class CloakRemoteControlStatus(
+    val version: Int = 1,
+    val platform: String = "unknown",
+    val deviceName: String = "Cloak Desktop",
+    val securityProfile: String = "localOnly",
+    val appsPaused: Boolean = false,
+    val connectedAppCount: Int = 0,
+    val earn: CloakEarnStatus = CloakEarnStatus(),
+    val updatedAt: String = "",
+) {
+    val resolvedPlatform: CloakDesktopPlatform
+        get() = CloakDesktopPlatform.parse(platform) ?: CloakDesktopPlatform.UNKNOWN
+
+    val isLocalOnly: Boolean
+        get() = securityProfile.equals("localOnly", ignoreCase = true)
+
+    val securityProfileLabel: String
+        get() = when (securityProfile) {
+            "localOnly" -> "Local Only"
+            "privateCloud" -> "Private Cloud"
+            "maxCapability" -> "Max Capability"
+            else -> securityProfile
+        }
+
+    fun redactionViolations(): List<String> {
+        val fields = buildList {
+            add(deviceName)
+            earn.providers.forEach { p ->
+                add(p.name)
+                p.activeModel?.let { add(it) }
+                p.formattedEarnedUSD?.let { add(it) }
+                add(p.settlement)
+                add(p.detail)
+            }
+        }
+        return fields.flatMap { CloakRedactionGuard.findViolations(it) }
+    }
+}
+
+@Serializable
+data class CloakControlAppsRequest(
+    val paused: Boolean,
+)
+
+@Serializable
+data class CloakControlEarnRequest(
+    val provider: String,
+    val action: String, // "start" | "stop"
+)
+
+@Serializable
+data class CloakControlSecurityProfileRequest(
+    val securityProfile: String,
 )

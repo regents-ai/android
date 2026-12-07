@@ -147,12 +147,17 @@ class RegentsAppViewModel(
                 val paired = _uiState.value.preferences.pairedCloakDevice
                 if (paired != null && !paired.fingerprint.isNullOrBlank()) {
                     val matched = svcs.firstOrNull { it.txt?.fingerprint.equals(paired.fingerprint, ignoreCase = true) }
-                    if (matched != null && (matched.endpointUrl != paired.endpointUrl || matched.txt?.tailscaleOrigin != paired.tailscaleUrl)) {
+                    val matchedPlatformWire = matched?.txt?.platform?.wire
+                    if (matched != null && (matched.endpointUrl != paired.endpointUrl ||
+                            matched.txt?.tailscaleOrigin != paired.tailscaleUrl ||
+                            (matchedPlatformWire != null && matchedPlatformWire != paired.platform))
+                    ) {
                         container.preferencesRepository.setPairedCloakDevice(
                             paired.copy(
                                 endpointUrl = matched.endpointUrl,
                                 tailscaleUrl = matched.txt?.tailscaleOrigin ?: paired.tailscaleUrl,
                                 bonjourServiceName = matched.serviceName,
+                                platform = matchedPlatformWire ?: paired.platform,
                             )
                         )
                     }
@@ -279,6 +284,9 @@ class RegentsAppViewModel(
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
+    fun setCloakAppsPaused(paused: Boolean) = cloakStore.setCloakAppsPaused(paused)
+    fun setCloakEarnServing(provider: String, start: Boolean) = cloakStore.setCloakEarnServing(provider, start)
+    fun lockCloakDesktopToLocalOnly() = cloakStore.lockCloakDesktopToLocalOnly()
     fun syncCloakGuardianVault() = cloakStore.syncCloakGuardianVault()
     fun verifyGuardianBiometric(activity: FragmentActivity?) = cloakStore.verifyGuardianBiometric(activity)
     fun deleteGuardianBackup() = cloakStore.deleteGuardianBackup()

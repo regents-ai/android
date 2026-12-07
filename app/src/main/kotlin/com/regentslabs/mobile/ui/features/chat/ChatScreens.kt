@@ -70,6 +70,7 @@ import com.regentslabs.mobile.core.model.ChatMessage
 import com.regentslabs.mobile.core.model.ChatRole
 import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
@@ -704,14 +705,19 @@ fun ModelPickerSheet(
 @Composable
 fun CloakControlDeckSheet(
     pairedDevice: CloakPairedDevice?,
+    controlStatus: CloakRemoteControlStatus?,
     discoveredServices: List<DiscoveredCloakService>,
     isScanningLan: Boolean,
+    isBusy: Boolean,
     incomingTranscripts: List<CloakTranscript>,
     canPushActiveThread: Boolean,
     onStartScanLan: () -> Unit,
     onPairViaQr: () -> Unit,
     onSyncWallets: () -> Unit,
     onSyncGuardian: () -> Unit,
+    onToggleAppsPaused: (Boolean) -> Unit,
+    onToggleEarnServing: (provider: String, start: Boolean) -> Unit,
+    onLockLocalOnly: () -> Unit,
     onPushActiveThread: () -> Unit,
     onPullTranscript: (CloakTranscript) -> Unit,
     onOpenScreenshotSearch: () -> Unit,
@@ -735,16 +741,109 @@ fun CloakControlDeckSheet(
                 .padding(bottom = 28.dp),
         ) {
             item {
-                RegentSectionEyebrow(text = "Cloak Desktop Companion v2", accent = chapter.key)
+                RegentSectionEyebrow(text = "Cloak Desktop Companion v3", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
-                Text(text = "LAN-first & Tailscale private desktop bridge", style = RegentType.Title)
+                Text(text = "Cross-platform LAN & Tailscale desktop controls", style = RegentType.Title)
+            }
+
+            if (pairedDevice?.confirmed == true && controlStatus != null) {
+                item {
+                    RegentCard(
+                        containerColor = RegentColors.Bg,
+                        borderColor = (if (controlStatus.appsPaused) RegentColors.Warning else RegentColors.Success).copy(alpha = 0.4f),
+                    ) {
+                        RegentSectionEyebrow(text = "Remote Controls & Idle Earn", accent = chapter.key)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("CloakDoor Connected Apps", style = RegentType.SemiBold)
+                                Text(
+                                    text = if (controlStatus.appsPaused) {
+                                        "Paused · ${controlStatus.connectedAppCount} apps blocked"
+                                    } else {
+                                        "Running · ${controlStatus.connectedAppCount} apps · ${controlStatus.securityProfileLabel}"
+                                    },
+                                    style = RegentType.Caption,
+                                    color = if (controlStatus.appsPaused) RegentColors.Warning else RegentColors.TextMuted,
+                                )
+                            }
+                            RegentStatusPill(
+                                label = if (controlStatus.appsPaused) "Start Apps" else "Stop Apps",
+                                color = if (controlStatus.appsPaused) RegentColors.Success else RegentColors.Warning,
+                                onClick = if (!isBusy) ({ onToggleAppsPaused(!controlStatus.appsPaused) }) else null,
+                            )
+                        }
+
+                        controlStatus.earn.providers.forEach { provider ->
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(provider.name, style = RegentType.SemiBold)
+                                        RegentStatusPill(
+                                            label = provider.statusLabel,
+                                            color = if (provider.isServing) RegentColors.Success else RegentColors.TextMuted,
+                                        )
+                                    }
+                                    val sub = listOfNotNull(
+                                        provider.activeModel,
+                                        provider.formattedEarnedUSD,
+                                        provider.settlement.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(sub, style = RegentType.Caption, color = RegentColors.TextMuted)
+                                    }
+                                }
+                                if (provider.canControl || provider.isServing) {
+                                    RegentStatusPill(
+                                        label = if (provider.isServing) "Stop" else "Start",
+                                        color = if (provider.isServing) RegentColors.Error else RegentColors.Success,
+                                        onClick = if (!isBusy) ({ onToggleEarnServing(provider.id, !provider.isServing) }) else null,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        if (controlStatus.isLocalOnly) {
+                            RegentStatusPill(label = "Desktop locked to Local Only", color = RegentColors.Success)
+                        } else {
+                            RegentSecondaryButton(
+                                text = "Lock Desktop to Local Only",
+                                enabled = !isBusy,
+                                onClick = onLockLocalOnly,
+                                borderColor = RegentColors.Error.copy(alpha = 0.45f),
+                                textColor = RegentColors.Error,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Pause CloakDoor apps, start or stop idle compute earning (Darkbloom & Antseed), or lock strictly to Local Only. Mobile can never weaken desktop security.",
+                            style = RegentType.Caption,
+                            color = RegentColors.TextSubtle,
+                        )
+                    }
+                }
             }
 
             item {
                 if (pairedDevice != null) {
+                    val platformShort = (controlStatus?.resolvedPlatform ?: pairedDevice.resolvedPlatform).shortLabel
                     RegentCard(containerColor = RegentColors.Bg, borderColor = RegentColors.Success.copy(alpha = 0.35f)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.Computer, contentDescription = null, tint = RegentColors.Success)
                                 Column {
                                     Text(text = pairedDevice.deviceName, style = RegentType.SemiBold)
@@ -752,7 +851,7 @@ fun CloakControlDeckSheet(
                                 }
                             }
                             RegentStatusPill(
-                                label = if (pairedDevice.confirmed) pairedDevice.activeTransport.uppercase() else "PENDING",
+                                label = if (pairedDevice.confirmed) "$platformShort · ${pairedDevice.activeTransport.uppercase()}" else "PENDING",
                                 color = if (pairedDevice.confirmed) RegentColors.Success else RegentColors.Warning,
                             )
                         }

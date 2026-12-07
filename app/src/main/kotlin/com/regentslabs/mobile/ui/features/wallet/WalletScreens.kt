@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.CloakRefillTarget
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
@@ -385,8 +386,10 @@ fun ConnectedVaultsSheet(
     smartAccountUsdc: BaseUSDC,
     connectedVaults: List<WalletSummaryItem>,
     cloakWallets: CloakWalletsSummaryResponse?,
+    cloakControlStatus: CloakRemoteControlStatus? = null,
     hideBalances: Boolean,
     onRefreshCloakWallets: () -> Unit,
+    onToggleCloakAppsPaused: (Boolean) -> Unit = {},
     onRefillCloakTarget: (CloakRefillTarget) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -425,6 +428,45 @@ fun ConnectedVaultsSheet(
                             Text(EvmAddress.parse(vault.address)?.shortened ?: vault.address, style = RegentType.Mono, color = RegentColors.TextMuted)
                         }
                         Text(if (hideBalances) "••••" else vault.usdc.formattedDollars(), style = RegentType.SemiBold)
+                    }
+                }
+            }
+
+            if (cloakControlStatus != null) {
+                item {
+                    val serving = cloakControlStatus.earn.providers.firstOrNull { it.isServing }
+                    val statusText = when {
+                        serving != null -> "${if (cloakControlStatus.appsPaused) "Apps Paused" else "CloakDoor On"} · ${serving.name} Serving"
+                        cloakControlStatus.appsPaused -> "CloakDoor Paused"
+                        else -> "CloakDoor Running"
+                    }
+                    RegentCard(
+                        containerColor = RegentColors.Bg,
+                        borderColor = (if (cloakControlStatus.appsPaused) RegentColors.Warning else RegentColors.Success).copy(alpha = 0.35f),
+                        contentPadding = PaddingValues(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${cloakControlStatus.deviceName} · ${cloakControlStatus.resolvedPlatform.shortLabel}",
+                                    style = RegentType.SemiBold,
+                                )
+                                Text(
+                                    text = statusText,
+                                    style = RegentType.Caption,
+                                    color = if (cloakControlStatus.appsPaused) RegentColors.Warning else RegentColors.Success,
+                                )
+                            }
+                            RegentStatusPill(
+                                label = if (cloakControlStatus.appsPaused) "Start Apps" else "Stop Apps",
+                                color = if (cloakControlStatus.appsPaused) RegentColors.Success else RegentColors.Warning,
+                                onClick = { onToggleCloakAppsPaused(!cloakControlStatus.appsPaused) },
+                            )
+                        }
                     }
                 }
             }
