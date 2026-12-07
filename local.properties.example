@@ -1,0 +1,10 @@
+# Copy to local.properties (gitignored) — NEVER commit backend secrets here!
+# Only public client identifiers belong in the Android app bundle.
+
+sdk.dir=/opt/homebrew/share/android-commandlinetools
+
+regents.apiBaseUrl=https://regents-mobile-server.fly.dev
+regents.privyAppId=
+regents.privyClientId=
+regents.cdpProjectId=
+regents.writingOrderHost=regents.sh

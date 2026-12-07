@@ -1,0 +1,500 @@
+package com.regentslabs.mobile.core.qr
+
+import com.regentslabs.mobile.core.model.BaseChain
+import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.EvmAddress
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+
+/**
+ * Shared LAN / Tailscale host allowlist enforced identically across Universal QR parsing,
+ * Cloak Companion HTTP client, and StrictTransportInterceptor.
+ */
+object LanHostValidator {
+
+    private val IPV4_REGEX = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+
+    fun isTailscaleHttpsUrl(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return host.endsWith(".ts.net") && host.length > ".ts.net".length
+    }
+
+    fun isPrivateLanHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase(Locale.US)?.removeSurrounding("[", "]") ?: return false
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
+        if (host.endsWith(".local") && !host.contains('/')) return true
+
+        val ipv4 = IPV4_REGEX.matchEntire(host)
+        if (ipv4 != null) {
+            val a = ipv4.groupValues[1].toIntOrNull() ?: return false
+            val b = ipv4.groupValues[2].toIntOrNull() ?: return false
+            val c = ipv4.groupValues[3].toIntOrNull() ?: return false
+            val d = ipv4.groupValues[4].toIntOrNull() ?: return false
+            if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+            return when {
+                a == 10 -> true                           // RFC 1918 10.0.0.0/8
+                a == 172 && b in 16..31 -> true           // RFC 1918 172.16.0.0/12
+                a == 192 && b == 168 -> true              // RFC 1918 192.168.0.0/16
+                a == 169 && b == 254 -> true              // Link-local 169.254.0.0/16
+                a == 100 && b in 64..127 -> true          // CGNAT / Tailscale 100.64.0.0/10
+                else -> false
+            }
+        }
+        // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+        return host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")
+    }
+
+    fun isAllowedCloakEndpoint(url: String): Boolean {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        val host = uri.host ?: return false
+        return when (scheme) {
+            "https" -> isTailscaleHttpsUrl(url) || isPrivateLanHost(host)
+            "http" -> isPrivateLanHost(host)
+            else -> false
+        }
+    }
+}
+
+/**
+ * Universal QR & deep-link parser covering all 4 Regents QR families:
+ * 1. RegentsAuth (regents.sh web sign-in + Cloak Desktop `/link?id=...` device link)
+ * 2. CloakPairing (v1 & v2 LAN / Tailscale Cloak Desktop Companion pairing)
+ * 3. AgentPairing (SIWA agent pairing codes in JSON, URL, scheme, or bare `ABCD-EFGH`)
+ * 4. BasePayment (bare 0x, regentsmobile://pay|send, base:, EIP-681 ethereum: with uint256)
+ */
+object RegentUniversalQR {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val BARE_AGENT_CODE_REGEX = Regex("^[A-Z0-9]{4}-[A-Z0-9]{4}$")
+    private val VALID_AUTH_HOSTS = setOf("regents.sh", "www.regents.sh", "app.regents.sh", "cloak.regents.sh")
+
+    @Serializable
+    sealed interface Payload {
+
+        @Serializable
+        data class RegentsAuth(
+            val challengeId: String,
+            val sourceHost: String? = null,
+            val isCloakDeviceLink: Boolean = false,
+            val rawPayload: String,
+        ) : Payload
+
+        @Serializable
+        data class CloakPairing(
+            val pairingCode: String,
+            val host: String,
+            val port: Int = 17654,
+            val endpointUrl: String,
+            val tailscaleUrl: String? = null,
+            val deviceName: String? = null,
+            val fingerprint: String? = null,
+            val protocolVersion: Int = 2,
+            val rawPayload: String,
+        ) : Payload
+
+        @Serializable
+        data class AgentPairing(
+            val code: String,
+            val label: String? = null,
+            val rawPayload: String,
+        ) : Payload
+
+        @Serializable
+        data class BasePayment(
+            val recipient: EvmAddress,
+            val amount: BaseUSDC? = null,
+            val memo: String? = null,
+            val chainId: Long = BaseChain.CHAIN_ID,
+            val rawPayload: String,
+        ) : Payload
+
+        @Serializable
+        data class Unsupported(
+            val reason: String,
+            val rawPayload: String,
+        ) : Payload
+    }
+
+    fun parse(rawInput: String): Payload {
+        val raw = rawInput.trim()
+        if (raw.isEmpty()) {
+            return Payload.Unsupported("Empty QR payload.", raw)
+        }
+
+        // 1. JSON payloads (Cloak pairing, Agent pairing, Regents Auth)
+        if (raw.startsWith("{") && raw.endsWith("}")) {
+            parseJson(raw)?.let { return it }
+        }
+
+        // 2. Bare EVM 0x address
+        EvmAddress.parse(raw)?.let { address ->
+            return Payload.BasePayment(recipient = address, rawPayload = raw)
+        }
+
+        // 3. Bare 8-char SIWA agent code (e.g. ABCD-EFGH)
+        val upper = raw.uppercase(Locale.US)
+        if (BARE_AGENT_CODE_REGEX.matches(upper)) {
+            return Payload.AgentPairing(code = upper, rawPayload = raw)
+        }
+
+        // 4. EIP-681 (`ethereum:[pay-]0x...[@chainId][/transfer?address=...&uint256=...]`)
+        if (raw.startsWith("ethereum:", ignoreCase = true)) {
+            return parseEip681(raw)
+        }
+
+        // 5. `base:` payment URI
+        if (raw.startsWith("base:", ignoreCase = true)) {
+            return parseBaseScheme(raw)
+        }
+
+        // 6. `siwa:` or `regent-pair:` agent pairing schemes
+        if (raw.startsWith("siwa:", ignoreCase = true) || raw.startsWith("regent-pair:", ignoreCase = true)) {
+            return parseAgentScheme(raw)
+        }
+
+        // 7. URI-based payloads (`regentsmobile://`, `cloak://`, `https://regents.sh/...`)
+        val uri = runCatching { URI(raw) }.getOrNull()
+        if (uri != null && uri.scheme != null) {
+            return parseUri(uri, raw)
+        }
+
+        return Payload.Unsupported("Unrecognized QR format.", raw)
+    }
+
+    private fun parseJson(raw: String): Payload? {
+        val obj = runCatching { json.decodeFromString<JsonObject>(raw) }.getOrNull() ?: return null
+        val type = obj.str("type")?.lowercase(Locale.US)
+
+        // Cloak pairing JSON
+        val pairingCode = obj.str("pairingCode") ?: obj.str("pairing_code") ?: obj.str("token")
+        val endpoint = obj.str("endpoint") ?: obj.str("endpointUrl") ?: obj.str("url")
+        val host = obj.str("host")
+        if (type == "cloak-pair" || type == "cloak_pair" || (pairingCode != null && (endpoint != null || host != null))) {
+            return buildCloakPairing(
+                code = pairingCode,
+                endpoint = endpoint,
+                host = host,
+                port = obj["port"]?.jsonPrimitive?.intOrNull ?: 17654,
+                tailscale = obj.str("tailscaleUrl") ?: obj.str("tailscale") ?: obj.str("ts"),
+                deviceName = obj.str("deviceName") ?: obj.str("name") ?: obj.str("hostName"),
+                fingerprint = obj.str("fingerprint") ?: obj.str("fp"),
+                version = obj["v"]?.jsonPrimitive?.intOrNull ?: obj["version"]?.jsonPrimitive?.intOrNull ?: 2,
+                raw = raw,
+            )
+        }
+
+        // Regents QR Auth JSON
+        val challengeId = obj.str("challengeId") ?: obj.str("challenge_id") ?: obj.str("challenge")
+        if (type == "qr-auth" || type == "regents-auth" || challengeId != null) {
+            if (challengeId.isNullOrBlank()) {
+                return Payload.Unsupported("Missing Regents sign-in challenge ID.", raw)
+            }
+            return Payload.RegentsAuth(
+                challengeId = challengeId,
+                sourceHost = obj.str("host") ?: "regents.sh",
+                isCloakDeviceLink = obj.str("product")?.equals("cloak", ignoreCase = true) == true,
+                rawPayload = raw,
+            )
+        }
+
+        // SIWA Agent Pairing JSON
+        val code = obj.str("code") ?: obj.str("pairingCode")
+        if (type == "agent-pair" || type == "siwa" || code != null) {
+            val normalized = normalizeAgentCode(code)
+            if (normalized != null) {
+                return Payload.AgentPairing(
+                    code = normalized,
+                    label = obj.str("label") ?: obj.str("name"),
+                    rawPayload = raw,
+                )
+            }
+        }
+        return null
+    }
+
+    private fun parseUri(uri: URI, raw: String): Payload {
+        val scheme = uri.scheme.lowercase(Locale.US)
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
+        val path = uri.path.orEmpty().lowercase(Locale.US)
+        val params = parseQueryParams(uri.rawQuery)
+
+        // Cloak pairing via `cloak://pair?...` or `regentsmobile://cloak-pair?...`
+        if ((scheme == "cloak" && (host == "pair" || path.startsWith("/pair"))) ||
+            (scheme == "regentsmobile" && (host == "cloak-pair" || path.startsWith("/cloak-pair")))
+        ) {
+            return buildCloakPairing(
+                code = params["code"] ?: params["pairingCode"] ?: params["token"],
+                endpoint = params["endpoint"] ?: params["url"],
+                host = params["host"] ?: params["ip"],
+                port = params["port"]?.toIntOrNull() ?: 17654,
+                tailscale = params["ts"] ?: params["tailscale"] ?: params["tailscaleUrl"],
+                deviceName = params["name"] ?: params["deviceName"] ?: params["device"],
+                fingerprint = params["fp"] ?: params["fingerprint"],
+                version = params["v"]?.toIntOrNull() ?: 2,
+                raw = raw,
+            )
+        }
+
+        // Agent pairing via `regentsmobile://pair-agent` or `https://regents.sh/mobile/pair-agent`
+        if ((scheme == "regentsmobile" && (host == "pair-agent" || path.startsWith("/pair-agent"))) ||
+            (scheme == "https" && host in VALID_AUTH_HOSTS && path.startsWith("/mobile/pair-agent"))
+        ) {
+            val code = normalizeAgentCode(params["code"] ?: uri.path?.substringAfterLast('/'))
+                ?: return Payload.Unsupported("Invalid agent pairing code.", raw)
+            return Payload.AgentPairing(
+                code = code,
+                label = params["label"] ?: params["name"],
+                rawPayload = raw,
+            )
+        }
+
+        // Base USDC payment via `regentsmobile://pay?...` or `regentsmobile://send?...`
+        if (scheme == "regentsmobile" && (host == "pay" || host == "send")) {
+            val toRaw = params["to"] ?: params["address"] ?: params["recipient"] ?: uri.path?.trim('/')
+            val recipient = EvmAddress.parse(toRaw)
+                ?: return Payload.Unsupported("Invalid Base recipient address.", raw)
+            val amount = params["amount"]?.let { BaseUSDC.parse(it) }
+                ?: params["microUnits"]?.let { BaseUSDC.fromAtomicString(it) }
+            if ((params["amount"] != null || params["microUnits"] != null) && amount == null) {
+                return Payload.Unsupported("Invalid USDC amount in payment link.", raw)
+            }
+            val chainId = params["chainId"]?.toLongOrNull() ?: BaseChain.CHAIN_ID
+            if (chainId != BaseChain.CHAIN_ID) {
+                return Payload.Unsupported("Only Base mainnet (${BaseChain.CHAIN_ID}) payments are supported.", raw)
+            }
+            return Payload.BasePayment(
+                recipient = recipient,
+                amount = amount,
+                memo = params["memo"] ?: params["note"],
+                chainId = chainId,
+                rawPayload = raw,
+            )
+        }
+
+        // Regents web sign-in & Cloak desktop device link:
+        // Supports `challengeId`, `challenge_id`, `challenge`, AND Cloak Desktop's `/link?id=...`
+        if (scheme == "regentsmobile" && (host == "qr-auth" || host == "auth" || host == "link")) {
+            val challenge = params["challengeId"] ?: params["challenge_id"] ?: params["challenge"] ?: params["id"]
+                ?: uri.path?.trim('/')?.takeIf { it.isNotEmpty() }
+            if (challenge.isNullOrBlank()) {
+                return Payload.Unsupported("Missing sign-in challenge ID.", raw)
+            }
+            return Payload.RegentsAuth(
+                challengeId = challenge,
+                sourceHost = params["host"] ?: "regents.sh",
+                isCloakDeviceLink = host == "link" || params["product"].equals("cloak", ignoreCase = true),
+                rawPayload = raw,
+            )
+        }
+
+        if (scheme == "https" && host in VALID_AUTH_HOSTS) {
+            val isLinkPath = path == "/link" || path.startsWith("/link/")
+            val isAuthPath = path.contains("qr-auth") || path.contains("mobile/auth") || isLinkPath
+            val challenge = params["challengeId"]
+                ?: params["challenge_id"]
+                ?: params["challenge"]
+                ?: (if (isLinkPath) params["id"] else null)
+                ?: path.substringAfter("/qr-auth/", "").substringBefore('/').takeIf { it.isNotBlank() }
+                ?: path.substringAfter("/link/", "").substringBefore('/').takeIf { it.isNotBlank() }
+
+            if (isAuthPath && !challenge.isNullOrBlank()) {
+                return Payload.RegentsAuth(
+                    challengeId = challenge,
+                    sourceHost = host,
+                    isCloakDeviceLink = isLinkPath || host.startsWith("cloak."),
+                    rawPayload = raw,
+                )
+            }
+        }
+
+        return Payload.Unsupported("Unsupported URI: ${uri.scheme}://${uri.host.orEmpty()}", raw)
+    }
+
+    private fun parseBaseScheme(raw: String): Payload {
+        val body = raw.substringAfter(':').removePrefix("//")
+        val targetPart = body.substringBefore('?').trim('/')
+        val queryPart = body.substringAfter('?', "")
+        val params = parseQueryParams(queryPart)
+
+        val recipient = EvmAddress.parse(targetPart) ?: EvmAddress.parse(params["address"] ?: params["to"])
+            ?: return Payload.Unsupported("Invalid Base address in base: QR.", raw)
+        val amount = params["amount"]?.let { BaseUSDC.parse(it) }
+            ?: params["uint256"]?.let { BaseUSDC.fromAtomicString(it) }
+        if ((params["amount"] != null || params["uint256"] != null) && amount == null) {
+            return Payload.Unsupported("Invalid amount in base: QR.", raw)
+        }
+        return Payload.BasePayment(
+            recipient = recipient,
+            amount = amount,
+            memo = params["memo"],
+            chainId = BaseChain.CHAIN_ID,
+            rawPayload = raw,
+        )
+    }
+
+    private fun parseAgentScheme(raw: String): Payload {
+        val body = raw.substringAfter(':').removePrefix("//")
+        val targetPart = body.substringBefore('?').trim('/')
+        val params = parseQueryParams(body.substringAfter('?', ""))
+        val code = normalizeAgentCode(params["code"] ?: targetPart)
+            ?: return Payload.Unsupported("Invalid SIWA agent pairing code.", raw)
+        return Payload.AgentPairing(
+            code = code,
+            label = params["label"] ?: params["name"],
+            rawPayload = raw,
+        )
+    }
+
+    /**
+     * Parses EIP-681 `ethereum:[pay-]target[@chainId][/functionName][?params]`.
+     * Supports direct address transfers AND Base USDC `/transfer?address=<to>&uint256=<microUnits>`.
+     */
+    private fun parseEip681(raw: String): Payload {
+        val body = raw.substringAfter(':').removePrefix("pay-").removePrefix("PAY-")
+        val pathAndTarget = body.substringBefore('?')
+        val query = body.substringAfter('?', "")
+        val params = parseQueryParams(query)
+
+        val functionPart = pathAndTarget.substringAfter('/', "")
+        val targetAndChain = pathAndTarget.substringBefore('/')
+        val targetRaw = targetAndChain.substringBefore('@')
+        val chainRaw = targetAndChain.substringAfter('@', "")
+
+        val chainId = if (chainRaw.isNotEmpty()) {
+            chainRaw.toLongOrNull() ?: return Payload.Unsupported("Invalid EIP-681 chainId '$chainRaw'.", raw)
+        } else {
+            BaseChain.CHAIN_ID
+        }
+        if (chainId != BaseChain.CHAIN_ID) {
+            return Payload.Unsupported("Unsupported chainId $chainId; Regents supports Base mainnet (8453).", raw)
+        }
+
+        val targetAddress = EvmAddress.parse(targetRaw)
+            ?: return Payload.Unsupported("Invalid EIP-681 target address.", raw)
+
+        return if (functionPart.equals("transfer", ignoreCase = true)) {
+            if (!targetAddress.equalsIgnoreCase(BaseChain.USDC_CONTRACT)) {
+                return Payload.Unsupported(
+                    "Unsupported ERC-20 contract ${targetAddress.shortened}; only Base USDC is supported.",
+                    raw,
+                )
+            }
+            val recipient = EvmAddress.parse(params["address"])
+                ?: return Payload.Unsupported("Missing recipient address in EIP-681 USDC transfer.", raw)
+            val amount = params["uint256"]?.let { BaseUSDC.fromAtomicString(it) }
+            if (params["uint256"] != null && amount == null) {
+                return Payload.Unsupported("Invalid uint256 amount in EIP-681 USDC transfer.", raw)
+            }
+            Payload.BasePayment(
+                recipient = recipient,
+                amount = amount,
+                memo = params["memo"],
+                chainId = chainId,
+                rawPayload = raw,
+            )
+        } else {
+            val amount = params["amount"]?.let { BaseUSDC.parse(it) }
+                ?: params["value"]?.let { BaseUSDC.fromAtomicString(it) }
+            Payload.BasePayment(
+                recipient = targetAddress,
+                amount = amount,
+                memo = params["memo"],
+                chainId = chainId,
+                rawPayload = raw,
+            )
+        }
+    }
+
+    private fun buildCloakPairing(
+        code: String?,
+        endpoint: String?,
+        host: String?,
+        port: Int,
+        tailscale: String?,
+        deviceName: String?,
+        fingerprint: String?,
+        version: Int,
+        raw: String,
+    ): Payload {
+        val cleanCode = code?.trim().orEmpty()
+        if (cleanCode.length < 4) {
+            return Payload.Unsupported("Missing or malformed Cloak pairing code.", raw)
+        }
+        val cleanPort = if (port in 1..65535) port else 17654
+        val resolvedEndpoint = endpoint?.trim()?.takeIf { it.isNotEmpty() }
+            ?: host?.trim()?.takeIf { it.isNotEmpty() }?.let { "http://$it:$cleanPort" }
+            ?: tailscale?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return Payload.Unsupported("Cloak pairing QR is missing a LAN or Tailscale endpoint.", raw)
+
+        if (!LanHostValidator.isAllowedCloakEndpoint(resolvedEndpoint)) {
+            return Payload.Unsupported(
+                "Blocked non-private Cloak endpoint. Only local LAN or HTTPS Tailscale (*.ts.net) endpoints are allowed.",
+                raw,
+            )
+        }
+
+        val validTailscale = tailscale?.trim()?.takeIf { it.isNotEmpty() }?.also { tsUrl ->
+            if (!LanHostValidator.isTailscaleHttpsUrl(tsUrl)) {
+                return Payload.Unsupported("Tailscale endpoint must use HTTPS on *.ts.net.", raw)
+            }
+        }
+
+        val uri = URI(resolvedEndpoint)
+        return Payload.CloakPairing(
+            pairingCode = cleanCode,
+            host = uri.host ?: host.orEmpty(),
+            port = if (uri.port > 0) uri.port else cleanPort,
+            endpointUrl = resolvedEndpoint.trimEnd('/'),
+            tailscaleUrl = validTailscale?.trimEnd('/'),
+            deviceName = deviceName?.trim()?.takeIf { it.isNotEmpty() },
+            fingerprint = fingerprint?.trim()?.takeIf { it.isNotEmpty() },
+            protocolVersion = version,
+            rawPayload = raw,
+        )
+    }
+
+    private fun normalizeAgentCode(raw: String?): String? {
+        val cleaned = raw?.trim()?.uppercase(Locale.US)?.replace(" ", "") ?: return null
+        if (BARE_AGENT_CODE_REGEX.matches(cleaned)) return cleaned
+        val stripped = cleaned.replace("-", "")
+        if (stripped.length == 8 && stripped.all { it in 'A'..'Z' || it in '0'..'9' }) {
+            return "${stripped.substring(0, 4)}-${stripped.substring(4, 8)}"
+        }
+        return null
+    }
+
+    private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isBlank()) continue
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            val value = if (idx >= 0) pair.substring(idx + 1) else ""
+            val decodedKey = urlDecode(key)
+            val decodedValue = urlDecode(value)
+            if (decodedKey.isNotEmpty()) {
+                result[decodedKey] = decodedValue
+            }
+        }
+        return result
+    }
+
+    private fun urlDecode(s: String): String =
+        runCatching { URLDecoder.decode(s, StandardCharsets.UTF_8.name()) }.getOrDefault(s)
+
+    private fun JsonObject.str(key: String): String? =
+        this[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+}

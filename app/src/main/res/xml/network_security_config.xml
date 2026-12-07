@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Network Security Policy for Regents Mobile.
+  - Trusts ONLY system root CAs (blocks user-installed MITM proxy CAs in release builds).
+  - Android XML cannot express RFC1918/link-local CIDRs for Cloak Desktop LAN companion
+    (`http://192.168.x.x:17654`), so all outbound OkHttp clients enforce HTTPS-only in Kotlin
+    code (`StrictTransportInterceptor`) and permit HTTP exclusively for strictly validated
+    RFC1918 / link-local / .local Cloak LAN endpoints.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">regents.sh</domain>
+        <domain includeSubdomains="true">regents-mobile-server.fly.dev</domain>
+        <domain includeSubdomains="true">api.venice.ai</domain>
+        <domain includeSubdomains="true">api.inference.boundless.network</domain>
+        <domain includeSubdomains="true">api.privy.io</domain>
+        <domain includeSubdomains="true">api.cdp.coinbase.com</domain>
+        <domain includeSubdomains="true">pay.coinbase.com</domain>
+        <domain includeSubdomains="true">basescan.org</domain>
+        <domain includeSubdomains="true">ts.net</domain>
+    </domain-config>
+</network-security-config>
