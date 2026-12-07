@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Regents</string>
+    <string name="widget_header">REGENTS · BASE USDC</string>
+    <string name="widget_balance_placeholder">$0.00</string>
+    <string name="widget_status_default">Base Mainnet · USDC</string>
+    <string name="widget_action_chat">Chat</string>
+    <string name="widget_action_scan">Scan QR</string>
+    <string name="widget_action_send">Send</string>
 </resources>

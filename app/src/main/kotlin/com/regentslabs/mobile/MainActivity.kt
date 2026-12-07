@@ -72,7 +72,7 @@ class MainActivity : FragmentActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     viewModel.uiState.collect { state ->
-                        val secureRequired = state.preferences.privacyMode.requiresSecureWindow ||
+                        val secureRequired = state.preferences.privacyState.appSwitcherCurtain ||
                             state.preferences.biometricAppLockEnabled ||
                             state.isAppLocked
                         if (secureRequired) {
@@ -122,7 +122,7 @@ class MainActivity : FragmentActivity() {
                         viewModel.openModal(ActiveModalSheet.SendUsdc())
                     }
                     SHORTCUT_REQUESTS -> viewModel.setSelectedTab(3)
-                    else -> viewModel.handleQrOrDeepLink(raw)
+                    else -> viewModel.handleAppDeepLink(raw)
                 }
             }
         }

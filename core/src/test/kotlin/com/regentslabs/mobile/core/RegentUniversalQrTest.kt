@@ -28,15 +28,16 @@ class RegentUniversalQrTest {
 
     @Test
     fun `parses Cloak LAN and Tailscale pairing and blocks public HTTP endpoints`() {
-        val lan = RegentUniversalQR.parse(
-            "cloak://pair?code=PAIR9988&host=192.168.1.24&port=17654&ts=https%3A%2F%2Fmac.tail9a.ts.net&name=Sean%20Mac"
+        val v2Url = RegentUniversalQR.parse(
+            "regentsmobile://cloak-pair?v=2&invite=INV_9988&lan=http%3A%2F%2F192.168.1.24%3A17654&server=https%3A%2F%2Fmac.tail9a.ts.net&name=Sean%20Mac&fp=a1b2c3d4e5f60718"
         )
-        assertTrue(lan is RegentUniversalQR.Payload.CloakPairing)
-        val pairing = lan as RegentUniversalQR.Payload.CloakPairing
-        assertEquals("PAIR9988", pairing.pairingCode)
+        assertTrue(v2Url is RegentUniversalQR.Payload.CloakPairing)
+        val pairing = v2Url as RegentUniversalQR.Payload.CloakPairing
+        assertEquals("INV_9988", pairing.pairingCode)
         assertEquals("http://192.168.1.24:17654", pairing.endpointUrl)
         assertEquals("https://mac.tail9a.ts.net", pairing.tailscaleUrl)
         assertEquals("Sean Mac", pairing.deviceName)
+        assertEquals("a1b2c3d4e5f60718", pairing.fingerprint)
 
         val rejectedPublic = RegentUniversalQR.parse(
             "cloak://pair?code=PAIR9988&endpoint=http://evil.example.com:17654"

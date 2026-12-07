@@ -1,24 +1,159 @@
 package com.regentslabs.mobile.core.model
 
 import com.regentslabs.mobile.core.security.CloakRedactionGuard
+import com.regentslabs.mobile.core.security.SecretTripwire
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.Base64
 import java.util.Locale
+import java.util.UUID
+
+// MARK: - Bonjour / NSD TXT Record & Paired Endpoint
+
+@Serializable
+data class CloakBonjourTxtRecord(
+    val version: Int = 2,
+    val protocolName: String = "cloak-handoff",
+    val deviceName: String,
+    val fingerprint: String,
+    val tailscaleOrigin: String? = null,
+    val capabilities: Set<String> = emptySet(),
+) {
+    companion object {
+        private val FP_REGEX = Regex("^[0-9a-fA-F]{16}$")
+
+        fun isValidFingerprint(fp: String?): Boolean = fp != null && FP_REGEX.matches(fp.trim())
+
+        fun parse(attributes: Map<String, String>): CloakBonjourTxtRecord? {
+            val proto = attributes["proto"]?.trim() ?: return null
+            if (proto != "cloak-handoff") return null
+            val device = attributes["device"]?.trim().orEmpty()
+            val fp = attributes["fp"]?.trim()?.lowercase(Locale.US).orEmpty()
+            if (device.isEmpty() || !isValidFingerprint(fp)) return null
+            val version = attributes["v"]?.trim()?.toIntOrNull() ?: 2
+            val ts = attributes["ts"]?.trim()?.takeIf { it.startsWith("https://") && it.contains(".ts.net") }
+            val caps = attributes["caps"].orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            return CloakBonjourTxtRecord(version, proto, device, fp, ts, caps)
+        }
+    }
+}
 
 @Serializable
 data class CloakPairedDevice(
-    val deviceId: String,
+    val deviceId: String = UUID.randomUUID().toString(),
     val deviceName: String,
     val endpointUrl: String,
     val tailscaleUrl: String? = null,
+    val bonjourServiceName: String? = null,
     val platform: String = "macOS",
     val cloakVersion: String? = null,
     val fingerprint: String? = null,
+    val confirmed: Boolean = true,
+    val capabilities: List<String> = emptyList(),
     val pairedAtEpochMs: Long,
     val lastSeenEpochMs: Long = pairedAtEpochMs,
     val activeTransport: String = "lan",
 )
+
+// MARK: - Cloak Local Wallets Summary (`GET /v1/wallets/summary`, HMAC-SHA256 Verified)
+
+@Serializable
+data class CloakBoundlessWalletSummary(
+    val status: String = "not_created",
+    val chainID: Int = 4217,
+    val network: String = "Tempo",
+    val asset: String = "USDC.e",
+    val depositAddress: String? = null,
+    val walletBalanceMicroUSD: Long = 0L,
+    val activeDepositMicroUSD: Long = 0L,
+    val totalMicroUSD: Long = 0L,
+    val canRefill: Boolean = false,
+) {
+    val totalUsdc: BaseUSDC get() = BaseUSDC.fromMicroUnits(totalMicroUSD) ?: BaseUSDC.ZERO
+}
+
+@Serializable
+data class CloakSurplusWalletSummary(
+    val status: String = "not_created",
+    val billingMode: String = "wallet",
+    val chainID: Int = 8453,
+    val network: String = "Base",
+    val asset: String = "USDC",
+    val depositAddress: String? = null,
+    val walletBalanceMicroUSD: Long = 0L,
+    val apiCreditMicroUSD: Long = 0L,
+    val totalMicroUSD: Long = 0L,
+    val canRefill: Boolean = false,
+) {
+    val totalUsdc: BaseUSDC get() = BaseUSDC.fromMicroUnits(totalMicroUSD) ?: BaseUSDC.ZERO
+}
+
+@Serializable
+data class CloakVeniceWalletSummary(
+    val status: String = "not_created",
+    val billingMode: String = "wallet",
+    val chainID: Int = 8453,
+    val network: String = "Base",
+    val asset: String = "USDC",
+    val depositAddress: String? = null,
+    val walletBalanceMicroUSD: Long = 0L,
+    val usdCreditMicroUSD: Long = 0L,
+    val diemCreditMicroUSD: Long = 0L,
+    val totalMicroUSD: Long = 0L,
+    val canRefill: Boolean = false,
+) {
+    val totalUsdc: BaseUSDC get() = BaseUSDC.fromMicroUnits(totalMicroUSD) ?: BaseUSDC.ZERO
+}
+
+@Serializable
+data class CloakArcWalletSummary(
+    val status: String = "not_created",
+    val chainID: Int = 5042,
+    val network: String = "Arc",
+    val asset: String = "USDC",
+    val depositAddress: String? = null,
+    val erc20BalanceMicroUSD: Long = 0L,
+    val gatewayBalanceMicroUSD: Long = 0L,
+    val totalMicroUSD: Long = 0L,
+    val pendingCCTPBurns: Int = 0,
+    val bridgeAvailable: Boolean = true,
+    val canRefill: Boolean = true,
+) {
+    val totalUsdc: BaseUSDC get() = BaseUSDC.fromMicroUnits(totalMicroUSD) ?: BaseUSDC.ZERO
+}
+
+@Serializable
+data class CloakShieldedWalletSummary(
+    val status: String = "not_configured",
+    val network: String = "Ethereum",
+    val chainID: Int = 1,
+    val torPosture: String = "offline",
+    val noteCount: Int = 0,
+    val shieldedBalanceText: String? = null,
+    val isAvailable: Boolean = false,
+)
+
+@Serializable
+data class CloakRefillTarget(
+    val rail: String, // "surplus" | "venice" | "boundless" | "arc"
+    val title: String,
+    val network: String,
+    val asset: String,
+    val chainId: Int,
+    val depositAddress: EvmAddress,
+    val currentBalance: BaseUSDC,
+    val deviceName: String,
+) {
+    val supportsDirectBaseUsdcRefill: Boolean
+        get() = chainId == BaseChain.CHAIN_ID.toInt()
+}
 
 @Serializable
 data class CloakWalletSummaryItem(
@@ -36,29 +171,100 @@ data class CloakWalletSummaryItem(
             ?: BaseUSDC.ZERO
 }
 
+/**
+ * Exact wire-compatible Cloak v2 `GET /v1/wallets/summary` payload matching `CloakLocalWalletsSummary`
+ * in `CloakCompanionModels.swift` (with all 5 rails + backward compatibility for flat `wallets` arrays).
+ */
 @Serializable
 data class CloakWalletsSummaryResponse(
+    val version: Int = 1,
+    val generatedAt: String = "",
     val deviceName: String = "Cloak Desktop",
+    val securityProfile: String = "localOnly",
+    val totalSpendableMicroUSD: Long = 0L,
+    val formattedTotalUSD: String = "$0.00",
+    val isLowBalance: Boolean = false,
+    val boundless: CloakBoundlessWalletSummary? = null,
+    val surplus: CloakSurplusWalletSummary? = null,
+    val venice: CloakVeniceWalletSummary? = null,
+    val arc: CloakArcWalletSummary? = null,
+    val shielded: CloakShieldedWalletSummary? = null,
     val wallets: List<CloakWalletSummaryItem> = emptyList(),
     val signatureVerified: Boolean = false,
     val fetchedAtEpochMs: Long = 0L,
-)
+) {
+    val totalSpendableUsdc: BaseUSDC
+        get() = if (totalSpendableMicroUSD > 0L) {
+            BaseUSDC(totalSpendableMicroUSD)
+        } else {
+            wallets.fold(BaseUSDC.ZERO) { acc, w -> acc + w.usdc }
+        }
+
+    val refillTargets: List<CloakRefillTarget>
+        get() = buildList {
+            surplus?.takeIf { it.canRefill }?.depositAddress?.let { EvmAddress.parse(it) }?.let { addr ->
+                add(CloakRefillTarget("surplus", "Cloak Surplus", surplus.network, surplus.asset, surplus.chainID, addr, surplus.totalUsdc, deviceName))
+            }
+            venice?.takeIf { it.canRefill }?.depositAddress?.let { EvmAddress.parse(it) }?.let { addr ->
+                add(CloakRefillTarget("venice", "Cloak Venice", venice.network, venice.asset, venice.chainID, addr, venice.totalUsdc, deviceName))
+            }
+            boundless?.takeIf { it.canRefill }?.depositAddress?.let { EvmAddress.parse(it) }?.let { addr ->
+                add(CloakRefillTarget("boundless", "Cloak Boundless", boundless.network, boundless.asset, boundless.chainID, addr, boundless.totalUsdc, deviceName))
+            }
+            arc?.takeIf { it.canRefill }?.depositAddress?.let { EvmAddress.parse(it) }?.let { addr ->
+                add(CloakRefillTarget("arc", "Cloak Arc Bridge", arc.network, arc.asset, arc.chainID, addr, arc.totalUsdc, deviceName))
+            }
+        }
+
+    val primaryBaseRefillTarget: CloakRefillTarget?
+        get() = refillTargets.firstOrNull { it.supportsDirectBaseUsdcRefill }
+
+    fun redactionViolations(): List<String> {
+        val fields = listOf(
+            deviceName,
+            formattedTotalUSD,
+            boundless?.depositAddress.orEmpty(),
+            surplus?.depositAddress.orEmpty(),
+            venice?.depositAddress.orEmpty(),
+            arc?.depositAddress.orEmpty(),
+            shielded?.shieldedBalanceText.orEmpty(),
+        ) + wallets.flatMap { listOf(it.label, it.address) }
+        return fields.flatMap { CloakRedactionGuard.findViolations(it) }
+    }
+}
+
+// MARK: - Remote Biometric Approvals (`GET /v1/approvals/pending`, `POST /v1/approvals/:id/decision`)
 
 @Serializable
 data class CloakPendingApproval(
     val id: String,
-    val kind: String, // "spend", "sign", "tool", "export", "cloud_escalation"
+    val kind: String = "wallet_transfer", // arc_bridge | shielded_withdrawal | spend_cap_override | wallet_transfer
     val title: String,
+    val summary: String = "",
     val detail: String = "",
-    val appName: String? = null,
-    val amountMicroUnits: Long? = null,
-    val recipient: String? = null,
-    val riskLevel: String = "medium",
+    val amountMicroUSD: Long = 0L,
+    val formattedAmount: String? = null,
+    val sourceRail: String = "",
+    val destinationRail: String? = null,
+    val destinationAddress: String? = null,
+    val reason: String = "",
+    val deviceName: String = "Cloak Desktop",
+    val status: String = "pending",
     val createdAt: String? = null,
     val expiresAt: String? = null,
+    val challengeNonce: String = "",
 ) {
+    val effectiveDetail: String
+        get() = summary.ifBlank { detail.ifBlank { reason } }
+
     val amount: BaseUSDC?
-        get() = amountMicroUnits?.let { BaseUSDC.fromMicroUnits(it) }
+        get() = if (amountMicroUSD > 0L) BaseUSDC(amountMicroUSD) else formattedAmount?.let { BaseUSDC.parse(it) }
+
+    fun isExpired(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        if (status.equals("expired", ignoreCase = true)) return true
+        val exp = expiresAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: return false
+        return exp <= nowEpochMs
+    }
 }
 
 @Serializable
@@ -66,25 +272,96 @@ data class CloakPendingApprovalsResponse(
     val approvals: List<CloakPendingApproval> = emptyList(),
 )
 
+@Serializable
+data class CloakRemoteApprovalDecisionRequest(
+    val decision: String, // "approved" | "rejected"
+    val challengeNonce: String,
+    val biometricVerified: Boolean,
+    val decidedByDevice: String,
+    val signature: String? = null,
+    val note: String? = null,
+) {
+    init {
+        require(!(decision == "approved" && !biometricVerified)) {
+            "Biometric verification is required before approving a Cloak Desktop action."
+        }
+        require(challengeNonce.isNotBlank()) { "Missing approval challenge nonce." }
+    }
+}
+
+@Serializable
+data class CloakRemoteApprovalDecisionResponse(
+    val id: String,
+    val status: String,
+    val decidedAt: String = "",
+    val biometricVerified: Boolean = false,
+)
+
+// MARK: - `.cloakvault` Recovery Guardian (`GET /v1/vault/guardian-bundle`)
+
+@Serializable
+data class CloakVaultGuardianEnvelope(
+    val format: String = CloakVaultGuardianBundle.EXPECTED_FORMAT,
+    val version: Int = 1,
+    val kdf: String = "pbkdf2-hmac-sha512",
+    val rounds: Int = 600_000,
+    val saltBase64: String,
+    val ciphertextBase64: String,
+) {
+    fun canonicalChecksumInput(): String =
+        "$format|$version|$kdf|$rounds|$saltBase64|$ciphertextBase64"
+
+    fun computeCanonicalSha256(): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(canonicalChecksumInput().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(Locale.US, it) }
+
+    fun validate(expectedSha256: String): CloakVaultGuardianBundle.VerificationResult {
+        if (format != CloakVaultGuardianBundle.EXPECTED_FORMAT) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Unsupported vault format '$format'.")
+        }
+        if (version < 1) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Unsupported vault version $version.")
+        }
+        if (kdf.isBlank() || rounds < CloakVaultGuardianBundle.MIN_KDF_ROUNDS) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Weak KDF parameters (rounds=$rounds).")
+        }
+        val salt = runCatching { Base64.getDecoder().decode(saltBase64) }.getOrNull()
+            ?: return CloakVaultGuardianBundle.VerificationResult.Invalid("Invalid Base64 KDF salt.")
+        if (salt.size < CloakVaultGuardianBundle.MIN_SALT_BYTES) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("KDF salt shorter than 16 bytes.")
+        }
+        val cipher = runCatching { Base64.getDecoder().decode(ciphertextBase64) }.getOrNull()
+            ?: return CloakVaultGuardianBundle.VerificationResult.Invalid("Invalid Base64 ciphertext.")
+        if (cipher.size < CloakVaultGuardianBundle.MIN_CIPHERTEXT_BYTES) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Ciphertext shorter than 28 bytes.")
+        }
+        val asUtf8 = runCatching { cipher.toString(Charsets.UTF_8) }.getOrNull()
+        if (asUtf8 != null && SecretTripwire.hasSecrets(asUtf8)) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Plaintext secret material detected inside ciphertext.")
+        }
+        val expected = computeCanonicalSha256()
+        if (!CloakVaultGuardianBundle.constantTimeEquals(expected, expectedSha256.trim().lowercase(Locale.US))) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Canonical SHA-256 checksum mismatch.")
+        }
+        return CloakVaultGuardianBundle.VerificationResult.Valid
+    }
+}
+
 /**
- * Encrypted `.cloakvault` Guardian bundle synchronized from Cloak Desktop and stored
- * under a biometric-gated Android Keystore AES-GCM key.
- *
- * Canonical checksum formula matching Cloak Desktop & Regents iOS 3.0:
- * `SHA256("$format|$version|$kdf|$rounds|$saltBase64|$ciphertextBase64")`
+ * Exact `.cloakvault` Recovery Guardian payload matching `CloakVaultGuardianBundle` in `CloakCompanionModels.swift`.
+ * Supports offline QR restore export (`qrRestorePayloadString()`) and 90-day staleness health check.
  */
 @Serializable
 data class CloakVaultGuardianBundle(
-    val format: String,
-    val version: Int,
-    val kdf: String,
-    val rounds: Int,
-    val saltBase64: String,
-    val ciphertextBase64: String,
-    val checksumSha256: String,
-    val walletCount: Int = 0,
+    val schemaVersion: Int = 1,
+    val bundleID: String = UUID.randomUUID().toString(),
     val deviceName: String = "Cloak Desktop",
-    val createdAt: String? = null,
+    val createdAt: String = "",
+    val walletKinds: List<String> = emptyList(),
+    val walletAddresses: Map<String, String> = emptyMap(),
+    val envelopeSHA256: String,
+    val envelope: CloakVaultGuardianEnvelope,
     val signatureVerified: Boolean = false,
 ) {
     sealed interface VerificationResult {
@@ -92,49 +369,41 @@ data class CloakVaultGuardianBundle(
         data class Invalid(val reason: String) : VerificationResult
     }
 
-    fun canonicalChecksumInput(): String =
-        "$format|$version|$kdf|$rounds|$saltBase64|$ciphertextBase64"
+    val walletCount: Int
+        get() = maxOf(walletKinds.size, walletAddresses.size)
 
-    fun computeCanonicalSha256(): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(canonicalChecksumInput().toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(Locale.US, it) }
-    }
+    val shortChecksum: String
+        get() = envelopeSHA256.lowercase(Locale.US).let { h ->
+            if (h.length < 16) h else "${h.take(8)}…${h.takeLast(8)}"
+        }
 
     fun verify(): VerificationResult {
-        if (format != EXPECTED_FORMAT) {
-            return VerificationResult.Invalid("Unsupported vault format '$format'.")
+        if (schemaVersion < 1) {
+            return VerificationResult.Invalid("Unsupported guardian schema version $schemaVersion.")
         }
-        if (version < 1) {
-            return VerificationResult.Invalid("Invalid vault version $version.")
+        val metaViolations = CloakRedactionGuard.findViolations("$deviceName $createdAt")
+        if (metaViolations.isNotEmpty()) {
+            return VerificationResult.Invalid(metaViolations.first())
         }
-        if (kdf.isBlank()) {
-            return VerificationResult.Invalid("Missing vault KDF identifier.")
+        return envelope.validate(envelopeSHA256)
+    }
+
+    fun healthLabel(nowEpochMs: Long = System.currentTimeMillis(), staleAfterDays: Int = 90): String {
+        val check = verify()
+        if (check is VerificationResult.Invalid) return "Integrity check failed: ${check.reason}"
+        val createdMs = runCatching { Instant.parse(createdAt).toEpochMilli() }.getOrNull() ?: return "Verified today"
+        val days = ((nowEpochMs - createdMs) / 86_400_000L).coerceAtLeast(0L).toInt()
+        return when {
+            days > staleAfterDays -> "Refresh recommended (${days}d old)"
+            days == 0 -> "Verified today"
+            else -> "Verified · ${days}d ago"
         }
-        if (rounds < MIN_KDF_ROUNDS) {
-            return VerificationResult.Invalid("KDF rounds $rounds is below minimum $MIN_KDF_ROUNDS.")
-        }
-        val saltBytes = runCatching { Base64.getDecoder().decode(saltBase64) }.getOrNull()
-            ?: return VerificationResult.Invalid("Salt is not valid Base64.")
-        if (saltBytes.size < MIN_SALT_BYTES) {
-            return VerificationResult.Invalid("Salt length ${saltBytes.size}B is below minimum ${MIN_SALT_BYTES}B.")
-        }
-        val cipherBytes = runCatching { Base64.getDecoder().decode(ciphertextBase64) }.getOrNull()
-            ?: return VerificationResult.Invalid("Ciphertext is not valid Base64.")
-        if (cipherBytes.size < MIN_CIPHERTEXT_BYTES) {
-            return VerificationResult.Invalid(
-                "Ciphertext length ${cipherBytes.size}B is below minimum ${MIN_CIPHERTEXT_BYTES}B.",
-            )
-        }
-        val metadataViolations = CloakRedactionGuard.findViolations("$deviceName ${createdAt.orEmpty()}")
-        if (metadataViolations.isNotEmpty()) {
-            return VerificationResult.Invalid(metadataViolations.first())
-        }
-        val expected = computeCanonicalSha256()
-        if (!constantTimeEquals(expected, checksumSha256.trim().lowercase(Locale.US))) {
-            return VerificationResult.Invalid("Canonical SHA-256 checksum mismatch.")
-        }
-        return VerificationResult.Valid
+    }
+
+    fun qrRestorePayloadString(): String {
+        val check = verify()
+        require(check is VerificationResult.Valid) { "Cannot export unverified Guardian bundle." }
+        return compactJson.encodeToString(this.copy(signatureVerified = false))
     }
 
     companion object {
@@ -142,6 +411,8 @@ data class CloakVaultGuardianBundle(
         const val MIN_KDF_ROUNDS = 100_000
         const val MIN_SALT_BYTES = 16
         const val MIN_CIPHERTEXT_BYTES = 28
+
+        private val compactJson = Json { encodeDefaults = true }
 
         fun constantTimeEquals(a: String, b: String): Boolean {
             if (a.length != b.length) return false
@@ -154,20 +425,120 @@ data class CloakVaultGuardianBundle(
     }
 }
 
+// MARK: - Cloak Transcript Handoff (`GET/POST/DELETE /v1/transfers`) & Chat Turn (`POST /v1/chat/turn`)
+
 @Serializable
-data class CloakTransferItem(
-    val id: String,
-    val kind: String = "note", // "note", "url", "text", "file"
-    val title: String = "",
-    val content: String = "",
-    val direction: String = "from_desktop",
-    val createdAt: String? = null,
+data class CloakTranscript(
+    val id: String = UUID.randomUUID().toString(),
+    val threadID: String,
+    val title: String,
+    val messages: List<Message>,
+) {
+    @Serializable
+    data class Message(
+        val id: String,
+        val parentID: String? = null,
+        val role: String, // "user" | "assistant"
+        val text: String,
+        val model: String? = null,
+    )
+
+    fun validate(): Boolean {
+        if (messages.isEmpty() || messages.size > 512) return false
+        if (title.isBlank() || title.toByteArray(Charsets.UTF_8).size > 512) return false
+        if (messages.map { it.id }.toSet().size != messages.size) return false
+        val encoded = Json.encodeToString(this)
+        if (encoded.toByteArray(Charsets.UTF_8).size > 1_048_576) return false
+        messages.forEachIndexed { idx, msg ->
+            val expectedParent = if (idx == 0) null else messages[idx - 1].id
+            if (msg.parentID != expectedParent || msg.text.isBlank()) return false
+            if (msg.role != "user" && msg.role != "assistant") return false
+        }
+        return true
+    }
+
+    fun toLocalChatThread(): ChatThread {
+        val now = System.currentTimeMillis()
+        return ChatThread(
+            id = "cloak_$threadID",
+            cloakThreadId = threadID,
+            title = title,
+            route = InferenceRoute.CLOAK_DESKTOP,
+            modelId = DefaultModels.CLOAK_DESKTOP_DEFAULT_ID,
+            messages = messages.mapIndexed { idx, m ->
+                ChatMessage(
+                    id = m.id,
+                    role = if (m.role == "user") ChatRole.USER else ChatRole.ASSISTANT,
+                    content = m.text,
+                    route = InferenceRoute.CLOAK_DESKTOP,
+                    modelId = m.model,
+                    createdAtEpochMs = now + idx,
+                )
+            },
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+        )
+    }
+
+    companion object {
+        fun fromChatThread(thread: ChatThread): CloakTranscript {
+            val clean = mutableListOf<Message>()
+            for (m in thread.messages) {
+                if (m.wasStopped || m.isStreaming || m.content.isBlank()) continue
+                val roleStr = when (m.role) {
+                    ChatRole.USER -> "user"
+                    ChatRole.ASSISTANT -> "assistant"
+                    ChatRole.SYSTEM -> continue
+                }
+                clean += Message(
+                    id = m.id,
+                    parentID = clean.lastOrNull()?.id,
+                    role = roleStr,
+                    text = m.content.trim(),
+                    model = if (roleStr == "assistant") m.modelId else null,
+                )
+            }
+            return CloakTranscript(
+                id = UUID.randomUUID().toString(),
+                threadID = thread.cloakThreadId ?: UUID.randomUUID().toString(),
+                title = thread.title.ifBlank { "Cloak Handoff" }.take(200),
+                messages = clean,
+            )
+        }
+    }
+}
+
+@Serializable
+data class CloakChatHistoryEntry(
+    val role: String, // "user" | "assistant"
+    val text: String,
 )
 
 @Serializable
-data class CloakTransfersResponse(
-    val transfers: List<CloakTransferItem> = emptyList(),
+data class CloakChatTurnRequest(
+    val turnID: String = UUID.randomUUID().toString(),
+    val threadID: String? = null,
+    val prompt: String,
+    val history: List<CloakChatHistoryEntry> = emptyList(),
+    val model: String? = null,
+    val sharedFolderIDs: List<String> = emptyList(),
+    val maxTokens: Int = 1024,
 )
+
+@Serializable
+data class CloakChatTurnResponse(
+    val turnID: String = "",
+    val threadID: String = "",
+    val answer: String,
+    val model: String = "cloak-desktop",
+    val route: String = "cloak_mac_local",
+    val securityProfile: String = "localOnly",
+    val groundedFolderNames: List<String> = emptyList(),
+    val latencyMs: Long = 0L,
+    val completedAt: String = "",
+)
+
+// MARK: - Screenshot Search (`GET /v1/screenshots/folders`, `POST /v1/screenshots/search`)
 
 @Serializable
 data class CloakScreenshotFolder(

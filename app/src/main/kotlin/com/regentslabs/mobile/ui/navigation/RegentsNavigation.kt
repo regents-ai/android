@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -28,6 +27,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,7 +54,9 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
-import com.regentslabs.mobile.core.model.RegentUniversalPrivacyMode
+import com.regentslabs.mobile.BuildConfig
+import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
@@ -73,6 +75,9 @@ import com.regentslabs.mobile.ui.features.chat.ChatTabScreen
 import com.regentslabs.mobile.ui.features.chat.CloakControlDeckSheet
 import com.regentslabs.mobile.ui.features.chat.InferenceInspectorSheet
 import com.regentslabs.mobile.ui.features.chat.ModelPickerSheet
+import com.regentslabs.mobile.ui.features.chat.PreSendCloudReviewSheet
+import com.regentslabs.mobile.ui.features.chat.SamplingControlsSheet
+import com.regentslabs.mobile.ui.features.chat.SentCloudReceiptSheet
 import com.regentslabs.mobile.ui.features.cloak.CloakRemoteApprovalSheet
 import com.regentslabs.mobile.ui.features.cloak.CloakVaultGuardianScreen
 import com.regentslabs.mobile.ui.features.requests.PaymentRequestDetailSheet
@@ -95,9 +100,6 @@ import com.regentslabs.mobile.viewmodel.RegentsAppViewModel
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.serialization.Serializable
 
-/**
- * Type-safe Jetpack Navigation 3 destination keys (`NavKey`).
- */
 sealed interface RegentsNavKey : NavKey {
     @Serializable data object MainTabs : RegentsNavKey
     @Serializable data object Settings : RegentsNavKey
@@ -162,9 +164,7 @@ fun RegentsRootApp(
                         "guardian" -> RegentsNavKey.GuardianVault
                         else -> null
                     }
-                    if (dest != null && backStack.lastOrNull() != dest) {
-                        backStack.add(dest)
-                    }
+                    if (dest != null && backStack.lastOrNull() != dest) backStack.add(dest)
                 }
                 else -> Unit
             }
@@ -212,7 +212,7 @@ fun RegentsRootApp(
                             if (currentKey == RegentsNavKey.MainTabs) {
                                 RegentsMainTopBar(
                                     title = PrimaryTabs[selectedTabIndex].title,
-                                    privacyMode = state.preferences.privacyMode,
+                                    privacyState = state.preferences.privacyState,
                                     isOnline = state.networkStatus.isOnline,
                                     accent = activeChapter.key,
                                     onOpenCommandPalette = { viewModel.openModal(ActiveModalSheet.CommandPalette) },
@@ -231,18 +231,10 @@ fun RegentsRootApp(
                             }
                         },
                     ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding),
-                        ) {
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                             NavDisplay(
                                 backStack = backStack,
-                                onBack = {
-                                    if (backStack.size > 1) {
-                                        backStack.removeAt(backStack.lastIndex)
-                                    }
-                                },
+                                onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 entryProvider = entryProvider {
                                     entry<RegentsNavKey.MainTabs> {
                                         when (selectedTabIndex) {
@@ -256,7 +248,8 @@ fun RegentsRootApp(
                                                     .firstOrNull { it.id == state.preferences.activeModelId }?.displayName
                                                     ?: state.preferences.activeModelId,
                                                 privacyShieldEnabled = state.preferences.privacyShieldEnabled,
-                                                strictModeForcesShield = state.preferences.privacyMode.forcesPrivacyShield,
+                                                strictModeForcesShield = state.preferences.privacyState.isMasterEnabled,
+                                                reviewBeforeCloudSend = state.preferences.reviewBeforeCloudSend,
                                                 isStreaming = state.isStreamingChat,
                                                 speakingMessageId = state.speakingMessageId,
                                                 pairedCloak = state.preferences.pairedCloakDevice,
@@ -275,6 +268,10 @@ fun RegentsRootApp(
                                                 onOpenModelPicker = { viewModel.openModal(ActiveModalSheet.ModelPicker) },
                                                 onOpenCloakDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
                                                 onOpenInspector = { viewModel.openModal(ActiveModalSheet.InferenceInspector) },
+                                                onOpenSamplingControls = { viewModel.openModal(ActiveModalSheet.SamplingControls) },
+                                                onOpenSentReceipt = { receipt ->
+                                                    viewModel.openModal(ActiveModalSheet.SentCloudReceiptDetail(receipt))
+                                                },
                                                 onTogglePrivacyShield = viewModel::setPrivacyShieldEnabled,
                                             )
 
@@ -283,30 +280,32 @@ fun RegentsRootApp(
                                                 smartAccountUsdc = state.smartAccountUsdc,
                                                 connectedVaults = state.connectedVaults,
                                                 cloakWallets = state.cloakWallets,
-                                                veniceX402Balance = state.veniceX402Balance,
+                                                veniceBalance = state.veniceBalance,
                                                 recentActivity = state.activityFeed,
-                                                hideBalances = state.preferences.privacyMode.hidesBalances,
+                                                hideBalances = state.preferences.privacyState.hideBalances,
                                                 showExpressFundingBanner = !state.preferences.expressFundingDismissed,
                                                 isRefreshing = state.isRefreshing,
                                                 settlementBurstKey = state.settlementBurstKey,
                                                 onRefresh = viewModel::refreshAllLiveData,
                                                 onOpenSend = { viewModel.openModal(ActiveModalSheet.SendUsdc()) },
                                                 onOpenReceive = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
-                                                onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Ramp("onramp")) },
-                                                onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Ramp("offramp")) },
+                                                onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.BUY)) },
+                                                onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.SELL)) },
                                                 onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                                                 onOpenConnectedVaults = { viewModel.openModal(ActiveModalSheet.ConnectedVaults) },
                                                 onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.VeniceX402TopUp) },
                                                 onOpenFullActivity = { backStack.add(RegentsNavKey.UnifiedActivity) },
+                                                onOpenBaseScanUrl = viewModel::openExternalUrl,
                                                 onDismissExpressFunding = viewModel::dismissExpressFundingBanner,
                                             )
 
                                             2 -> AgentsTabScreen(
                                                 agents = state.agents,
                                                 globalSpendPolicy = state.globalSpendPolicy,
+                                                agentPolicies = state.agentPolicies,
                                                 pairedCloak = state.preferences.pairedCloakDevice,
                                                 writingOrdersCount = state.writingOrders.size,
-                                                hideBalances = state.preferences.privacyMode.hidesBalances,
+                                                hideBalances = state.preferences.privacyState.hideBalances,
                                                 onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
                                                 onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                                                 onOpenSpendPolicy = { agent -> viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(agent)) },
@@ -325,7 +324,7 @@ fun RegentsRootApp(
                                             else -> RequestsTabScreen(
                                                 paymentRequests = state.paymentRequests,
                                                 cloakApprovals = state.cloakApprovals,
-                                                hideBalances = state.preferences.privacyMode.hidesBalances,
+                                                hideBalances = state.preferences.privacyState.hideBalances,
                                                 onRefresh = viewModel::refreshAllLiveData,
                                                 onSelectPaymentRequest = { req ->
                                                     viewModel.openModal(ActiveModalSheet.PaymentRequestDetail(req))
@@ -351,14 +350,18 @@ fun RegentsRootApp(
                                             veniceKeySaved = state.veniceKeySaved,
                                             boundlessKeySaved = state.boundlessKeySaved,
                                             exitDiagnostics = state.exitDiagnostics,
-                                            onPrivacyModeChange = viewModel::setPrivacyMode,
+                                            onMasterPrivacyChange = viewModel::setMasterPrivacyEnabled,
+                                            onPrivacySubsystemChange = viewModel::setPrivacySubsystem,
                                             onPrivacyShieldChange = viewModel::setPrivacyShieldEnabled,
+                                            onReviewCloudChange = viewModel::setReviewBeforeCloudSend,
                                             onBiometricLockChange = viewModel::setBiometricAppLock,
                                             onReduceMotionChange = viewModel::setReduceMotionOverride,
                                             onSaveCustomEntities = viewModel::saveCustomPrivateEntities,
                                             onSaveLocalMemory = viewModel::saveLocalMemoryDoc,
                                             onSaveVeniceKey = viewModel::saveVeniceApiKey,
                                             onSaveBoundlessConfig = viewModel::saveBoundlessConfig,
+                                            onDownloadLocalModel = viewModel::downloadLocalModel,
+                                            onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
                                             onDeleteLocalModel = viewModel::deleteLocalModel,
                                             onClearDiagnostics = viewModel::clearExitDiagnostics,
                                             onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
@@ -373,8 +376,10 @@ fun RegentsRootApp(
                                     entry<RegentsNavKey.UnifiedActivity> {
                                         UnifiedActivityScreen(
                                             items = state.activityFeed,
-                                            hideBalances = state.preferences.privacyMode.hidesBalances,
+                                            hideBalances = state.preferences.privacyState.hideBalances,
                                             onExportCsv = viewModel::exportActivityCsv,
+                                            onExportJson = viewModel::exportActivityJson,
+                                            onOpenBaseScanUrl = viewModel::openExternalUrl,
                                             onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                         )
                                     }
@@ -397,9 +402,11 @@ fun RegentsRootApp(
                                     entry<RegentsNavKey.WritingTraining> {
                                         WritingModelTrainingScreen(
                                             orders = state.writingOrders,
+                                            siteHost = BuildConfig.REGENTS_WRITING_ORDER_HOST,
                                             isBusy = state.isSubmittingAction,
                                             onRefresh = viewModel::refreshWritingOrders,
-                                            onCreateOrder = viewModel::createWritingOrder,
+                                            onCreateDraftOrder = viewModel::createWritingModelDraft,
+                                            onOpenOrderUrl = viewModel::openExternalUrl,
                                             onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                         )
                                     }
@@ -438,21 +445,24 @@ fun RegentsRootApp(
                         add(CommandPaletteAction("send", "Send Base USDC", "Slide-to-Sign ERC-20 transfer on Base 8453", "Wallet", Icons.Rounded.Payments) {
                             viewModel.openModal(ActiveModalSheet.SendUsdc())
                         })
-                        add(CommandPaletteAction("cloak", "Cloak Control Deck", "Pair desktop, sync vaults, transfers & LAN scan", "Cloak", Icons.Rounded.Computer) {
+                        add(CommandPaletteAction("sampling", "Sampling & Security Rail", "Temperature, presets, system prompt & guarantees", "Chat", Icons.Rounded.Tune) {
+                            viewModel.openModal(ActiveModalSheet.SamplingControls)
+                        })
+                        add(CommandPaletteAction("cloak", "Cloak Control Deck", "Pair desktop, push/pull threads & LAN scan", "Cloak", Icons.Rounded.Computer) {
                             viewModel.openModal(ActiveModalSheet.CloakControlDeck)
                         })
                         add(CommandPaletteAction("screenshots", "Cloak Screenshot Search", "Search local desktop screenshots privately", "Cloak", Icons.Rounded.ImageSearch) {
                             viewModel.refreshScreenshotFolders()
                             backStack.add(RegentsNavKey.ScreenshotSearch)
                         })
-                        add(CommandPaletteAction("guardian", "Cloak Vault Guardian", "Verify & sync encrypted .cloakvault backup", "Security", Icons.Rounded.Shield) {
+                        add(CommandPaletteAction("guardian", "Cloak Vault Guardian", "Verify, sync & export .cloakvault QR offline", "Security", Icons.Rounded.Shield) {
                             backStack.add(RegentsNavKey.GuardianVault)
                         })
-                        add(CommandPaletteAction("writing", "Writing Model Training", "Techtree first-party LoRA fine-tuning", "Agents", Icons.Rounded.EditNote) {
+                        add(CommandPaletteAction("writing", "Writing Model Training", "Techtree tweet-writer-v5 orders", "Agents", Icons.Rounded.EditNote) {
                             viewModel.refreshWritingOrders()
                             backStack.add(RegentsNavKey.WritingTraining)
                         })
-                        add(CommandPaletteAction("settings", "Settings & Privacy", "Universal Privacy Mode, Keystore keys & memory", "System", Icons.Rounded.Settings) {
+                        add(CommandPaletteAction("settings", "Settings & Privacy", "4-shield Privacy Mode, Keystore keys & memory", "System", Icons.Rounded.Settings) {
                             backStack.add(RegentsNavKey.Settings)
                         })
                     },
@@ -472,17 +482,38 @@ fun RegentsRootApp(
                     )
                 }
 
+                ActiveModalSheet.SamplingControls -> SamplingControlsSheet(
+                    parameters = state.preferences.inferenceParameters,
+                    selectedPresetId = state.preferences.systemPromptPresetId,
+                    guarantees = state.activeGuarantees,
+                    onUpdateParameters = viewModel::updateInferenceParameters,
+                    onSelectSystemPreset = viewModel::selectSystemPromptPreset,
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                is ActiveModalSheet.PreSendCloudReview -> PreSendCloudReviewSheet(
+                    prepared = modal.prepared,
+                    onApproveAndSend = viewModel::approveReviewedCloudSend,
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                is ActiveModalSheet.SentCloudReceiptDetail -> SentCloudReceiptSheet(
+                    receipt = modal.receipt,
+                    onDismiss = viewModel::dismissModal,
+                )
+
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
                     pairedDevice = state.preferences.pairedCloakDevice,
                     discoveredServices = state.discoveredCloakServices,
                     isScanningLan = state.isScanningLan,
-                    transfers = state.cloakTransfers,
+                    incomingTranscripts = state.incomingCloakTranscripts,
+                    canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onStartScanLan = viewModel::startLanDiscovery,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = viewModel::syncCloakGuardianVault,
-                    onSendTransferNote = viewModel::sendCloakTransfer,
-                    onDeleteTransfer = viewModel::deleteCloakTransfer,
+                    onPushActiveThread = viewModel::pushActiveThreadToCloakDesktop,
+                    onPullTranscript = viewModel::pullCloakTranscript,
                     onOpenScreenshotSearch = {
                         viewModel.refreshScreenshotFolders()
                         backStack.add(RegentsNavKey.ScreenshotSearch)
@@ -497,8 +528,7 @@ fun RegentsRootApp(
                         modelId = state.preferences.activeModelId,
                         telemetry = tel,
                         redactionEntries = state.redactionSnapshot,
-                        veniceRateLimits = state.veniceRateLimits,
-                        veniceX402Balance = state.veniceX402Balance,
+                        veniceBalance = state.veniceBalance,
                         boundlessGatewayUrl = state.preferences.boundlessGatewayUrl,
                         onRefreshCloudStatus = viewModel::refreshCloudStatus,
                         onDismiss = viewModel::dismissModal,
@@ -514,7 +544,7 @@ fun RegentsRootApp(
                     isSubmitting = state.isSubmittingAction,
                     onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onOpenOnrampForShortfall = { amt ->
-                        viewModel.openModal(ActiveModalSheet.Ramp("onramp", amt.formattedDollars(includeSymbol = false)))
+                        viewModel.openModal(ActiveModalSheet.Ramp(RampDirection.BUY, amt.formattedDollars(includeSymbol = false)))
                     },
                     onSend = { to, amt, memo -> viewModel.sendBaseUsdc(activity, to, amt, memo) },
                     onDismiss = viewModel::dismissModal,
@@ -533,26 +563,25 @@ fun RegentsRootApp(
                     smartAccountUsdc = state.smartAccountUsdc,
                     connectedVaults = state.connectedVaults,
                     cloakWallets = state.cloakWallets,
-                    hideBalances = state.preferences.privacyMode.hidesBalances,
+                    hideBalances = state.preferences.privacyState.hideBalances,
                     onRefreshCloakWallets = viewModel::syncCloakWallets,
+                    onRefillCloakTarget = viewModel::openCloakRefill,
                     onDismiss = viewModel::dismissModal,
                 )
 
                 is ActiveModalSheet.Ramp -> RampSheet(
                     direction = modal.direction,
                     initialAmountDollars = modal.initialAmountDollars,
-                    options = state.rampOptions,
+                    options = if (modal.direction == RampDirection.BUY) state.buyRampOptions else state.sellRampOptions,
                     recentSessions = state.rampSessions,
                     isSubmitting = state.isSubmittingAction,
-                    onStartHostedCheckout = { amt, method ->
-                        viewModel.startHostedRamp(modal.direction, amt, method)
-                    },
+                    onStartHostedCheckout = { amt, method -> viewModel.startHostedRamp(modal.direction, amt, method) },
                     onOpenCoinbaseApp = viewModel::openCoinbaseApp,
                     onDismiss = viewModel::dismissModal,
                 )
 
                 ActiveModalSheet.VeniceX402TopUp -> VeniceX402TopUpSheet(
-                    currentBalance = state.veniceX402Balance,
+                    currentBalance = state.veniceBalance,
                     smartAccountUsdc = state.smartAccountUsdc,
                     isSubmitting = state.isSubmittingAction,
                     onTopUp = { amt -> viewModel.topUpVeniceX402(activity, amt) },
@@ -581,6 +610,7 @@ fun RegentsRootApp(
 
                 is ActiveModalSheet.PaymentRequestDetail -> PaymentRequestDetailSheet(
                     request = modal.request,
+                    applicablePolicy = state.agentPolicies[modal.request.agentId] ?: state.globalSpendPolicy,
                     isSubmitting = state.isSubmittingAction,
                     settlementBurstKey = state.settlementBurstKey,
                     onApproveAndSign = { req -> viewModel.approvePaymentRequest(activity, req) },
@@ -591,26 +621,22 @@ fun RegentsRootApp(
                 is ActiveModalSheet.CloakRemoteApproval -> CloakRemoteApprovalSheet(
                     approval = modal.approval,
                     isSubmitting = state.isSubmittingAction,
-                    onDecision = { id, approved -> viewModel.submitCloakApprovalDecision(activity, id, approved) },
+                    onDecision = { app, approved -> viewModel.submitCloakApprovalDecision(activity, app, approved) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 is ActiveModalSheet.QrAuthApproval -> QrSignInApprovalSheet(
                     challenge = modal.challenge,
-                    isCloakDeviceLink = modal.isCloakDeviceLink,
                     isSubmitting = state.isSubmittingAction,
-                    onApprove = { viewModel.approveQrAuth(activity, modal.challenge.challengeId) },
+                    onDecision = { approved -> viewModel.submitQrAuthDecision(activity, modal.challenge.challengeId, approved) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 null -> Unit
             }
 
-            // Full-screen Biometric Privacy Curtain
             if (state.isAppLocked) {
-                RegentPrivacyCurtain(
-                    onUnlock = { viewModel.unlockAppWithBiometrics(activity) },
-                )
+                RegentPrivacyCurtain(onUnlock = { viewModel.unlockAppWithBiometrics(activity) })
             }
         }
     }
@@ -619,7 +645,7 @@ fun RegentsRootApp(
 @Composable
 private fun RegentsMainTopBar(
     title: String,
-    privacyMode: RegentUniversalPrivacyMode,
+    privacyState: RegentUniversalPrivacyState,
     isOnline: Boolean,
     accent: Color,
     onOpenCommandPalette: () -> Unit,
@@ -636,8 +662,11 @@ private fun RegentsMainTopBar(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(text = title, style = RegentType.Display, color = accent)
-            if (privacyMode != RegentUniversalPrivacyMode.STANDARD) {
-                RegentStatusPill(label = privacyMode.title.uppercase(), color = RegentColors.Success)
+            if (privacyState.activeCount > 0) {
+                RegentStatusPill(
+                    label = if (privacyState.isMasterEnabled) "PRIVACY" else "${privacyState.activeCount}/4",
+                    color = RegentColors.Success,
+                )
             }
             if (!isOnline) {
                 RegentStatusPill(label = "OFFLINE", color = RegentColors.Warning)
@@ -696,11 +725,7 @@ private fun RegentsBottomTabBar(
                 ) {
                     Icon(imageVector = tab.icon, contentDescription = tab.title, tint = tint, modifier = Modifier.size(22.dp))
                 }
-                Text(
-                    text = tab.title,
-                    style = RegentType.Caption,
-                    color = tint,
-                )
+                Text(text = tab.title, style = RegentType.Caption, color = tint)
             }
         }
     }

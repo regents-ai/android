@@ -4,7 +4,10 @@ import android.app.Activity
 import android.content.Context
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.BaseChain
+import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.RegentsLinkedWallet
+import com.regentslabs.mobile.core.network.VeniceWalletSigner
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import io.privy.auth.AuthState
 import io.privy.auth.LinkedAccount
@@ -23,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
 
 sealed interface RegentsAuthStatus {
     data object Loading : RegentsAuthStatus
@@ -34,9 +38,11 @@ sealed interface RegentsAuthStatus {
 }
 
 /**
- * Wraps the native Privy Android SDK (`io.privy:privy-core:0.20.1`) for Passkey, Google OAuth,
- * Email OTP, SMS OTP, and embedded Ethereum/Base transaction signing, while gracefully supporting
- * a local-first workspace session when Privy credentials are not configured in `local.properties`.
+ * Native Privy Android SDK (`io.privy:privy-core:0.20.1`) manager providing:
+ * - Passkey, Google OAuth, Email OTP, and SMS OTP authentication
+ * - Embedded Ethereum/Base transaction execution (`eth_sendTransaction`)
+ * - Real `personal_sign` (EIP-191 SIWX) and `eth_signTypedData_v4` (EIP-3009 Base USDC x402)
+ * - Graceful local-first workspace mode when Privy credentials aren't configured in `local.properties`
  */
 class PrivyAuthManager(
     context: Context,
@@ -149,16 +155,12 @@ class PrivyAuthManager(
     }
 
     suspend fun sendEmailOtp(email: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties.")
-        )
+        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
         return sdk.email.sendCode(email = email)
     }
 
     suspend fun verifyEmailOtp(email: String, code: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties.")
-        )
+        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
         return sdk.email.loginWithCode(code = code, email = email)
             .map { user ->
                 ensureEthereumWallet(user)
@@ -167,16 +169,12 @@ class PrivyAuthManager(
     }
 
     suspend fun sendSmsOtp(phoneNumber: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties.")
-        )
+        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
         return sdk.sms.sendCode(phoneNumber = phoneNumber)
     }
 
     suspend fun verifySmsOtp(phoneNumber: String, code: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties.")
-        )
+        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
         return sdk.sms.loginWithCode(code = code, phoneNumber = phoneNumber)
             .map { user ->
                 ensureEthereumWallet(user)
@@ -184,46 +182,76 @@ class PrivyAuthManager(
             }
     }
 
-    /**
-     * Launches a persistent local-first workspace session when Privy credentials are not bundled yet,
-     * keeping Cloak Desktop LAN/Tailscale, On-Device AI, Venice/Boundless, and QR tools 100% usable.
-     */
     suspend fun startLocalWorkspaceSession() {
         val localAccount = RegentsAccountSummary(
-            userId = "local_android_workspace",
             handle = "regent",
+            displayName = "Local Workspace",
+            privyUserId = "local_android_workspace",
             email = "local@regents.sh",
-            smartAccountAddress = LOCAL_PREVIEW_SMART_ACCOUNT,
-            embeddedWalletAddress = LOCAL_PREVIEW_SMART_ACCOUNT,
-            passkeyCount = 1,
+            primarySmartAccount = LOCAL_PREVIEW_SMART_ACCOUNT,
+            linkedWallets = listOf(
+                RegentsLinkedWallet(
+                    address = LOCAL_PREVIEW_SMART_ACCOUNT,
+                    label = "Smart Account",
+                    kind = "smart_account",
+                    isPrimary = true,
+                )
+            ),
+            source = "local_fallback",
         )
         vaultStore.putSecret(SecureVaultStore.KEY_DEMO_SESSION_USER, json.encodeToString(localAccount))
         _authStatus.value = RegentsAuthStatus.Authenticated(localAccount, isPreviewSession = true)
     }
 
-    /**
-     * Executes a validated Base Mainnet ERC-20 USDC transaction via Privy's embedded Ethereum wallet provider.
-     */
     suspend fun sendEthereumTransaction(
         to: String,
         data: String,
         valueHex: String = "0x0",
     ): Result<String> {
-        val user = privy?.getUser()
-            ?: return Result.failure(IllegalStateException("Live Privy wallet session required to sign on-chain Base transactions."))
-        val wallet = user.embeddedEthereumWallets.firstOrNull()
-            ?: user.createEthereumWallet(allowAdditional = false).getOrNull()
-            ?: return Result.failure(IllegalStateException("No Privy embedded wallet available."))
-
+        val wallet = requireEmbeddedWallet().getOrElse { return Result.failure(it) }
         val txParamsJson = """{"from":"${wallet.address}","to":"$to","value":"$valueHex","data":"$data","chainId":"0x${BaseChain.CHAIN_ID.toString(16)}"}"""
         val rpc = EthereumRpcRequest(method = "eth_sendTransaction", params = listOf(txParamsJson))
         return wallet.provider.request(rpc).map { it.data }
+    }
+
+    suspend fun signPersonalMessage(message: String): Result<String> {
+        val wallet = requireEmbeddedWallet().getOrElse { return Result.failure(it) }
+        val hexMsg = "0x" + message.toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(Locale.US, it) }
+        val rpc = EthereumRpcRequest(method = "personal_sign", params = listOf(hexMsg, wallet.address))
+        return wallet.provider.request(rpc).map { it.data }
+    }
+
+    suspend fun signTypedDataV4(typedDataJson: String): Result<String> {
+        val wallet = requireEmbeddedWallet().getOrElse { return Result.failure(it) }
+        val rpc = EthereumRpcRequest(method = "eth_signTypedData_v4", params = listOf(wallet.address, typedDataJson))
+        return wallet.provider.request(rpc).map { it.data }
+    }
+
+    /**
+     * Constructs a real cryptographic [VeniceWalletSigner] backed by Privy's embedded Ethereum wallet
+     * for accountless SIWX Venice chat and EIP-3009 Base USDC x402 top-ups.
+     */
+    suspend fun buildVeniceWalletSigner(): VeniceWalletSigner? {
+        val wallet = requireEmbeddedWallet().getOrNull() ?: return null
+        val address = EvmAddress.parse(wallet.address) ?: return null
+        return VeniceWalletSigner(
+            address = address,
+            signPersonalMessage = { msg -> signPersonalMessage(msg).getOrThrow() },
+            signTypedData = { typed -> signTypedDataV4(typed).getOrThrow() },
+        )
     }
 
     suspend fun signOut() {
         runCatching { privy?.logout() }
         vaultStore.removeSecret(SecureVaultStore.KEY_DEMO_SESSION_USER)
         _authStatus.value = RegentsAuthStatus.SignedOut
+    }
+
+    private suspend fun requireEmbeddedWallet() = runCatching {
+        val user = privy?.getUser()
+            ?: throw IllegalStateException("Live Privy wallet session required to sign on-chain Base requests.")
+        user.embeddedEthereumWallets.firstOrNull()
+            ?: user.createEthereumWallet(allowAdditional = false).getOrThrow()
     }
 
     private suspend fun ensureEthereumWallet(user: PrivyUser) {
@@ -235,23 +263,27 @@ class PrivyAuthManager(
     private fun mapUserToAccount(user: PrivyUser): RegentsAccountSummary {
         var email: String? = null
         var phone: String? = null
-        var passkeyCount = 0
         for (linked in user.linkedAccounts) {
             when (linked) {
                 is LinkedAccount.EmailAccount -> email = linked.emailAddress
                 is LinkedAccount.PhoneAccount -> phone = linked.phoneNumber
-                is LinkedAccount.PasskeyAccount -> passkeyCount++
                 else -> Unit
             }
         }
         val evmAddress = user.embeddedEthereumWallets.firstOrNull()?.address
         return RegentsAccountSummary(
-            userId = user.id,
+            handle = email?.substringBefore('@') ?: "regent",
+            displayName = email ?: phone,
+            privyUserId = user.id,
             email = email,
             phone = phone,
-            smartAccountAddress = evmAddress,
-            embeddedWalletAddress = evmAddress,
-            passkeyCount = passkeyCount,
+            primarySmartAccount = evmAddress,
+            linkedWallets = listOfNotNull(
+                evmAddress?.let {
+                    RegentsLinkedWallet(address = it, label = "Embedded Wallet", kind = "embedded", isPrimary = true)
+                }
+            ),
+            source = "local_fallback",
         )
     }
 

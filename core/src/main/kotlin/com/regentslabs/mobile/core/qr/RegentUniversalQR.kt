@@ -78,7 +78,7 @@ object RegentUniversalQR {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val BARE_AGENT_CODE_REGEX = Regex("^[A-Z0-9]{4}-[A-Z0-9]{4}$")
-    private val VALID_AUTH_HOSTS = setOf("regents.sh", "www.regents.sh", "app.regents.sh", "cloak.regents.sh")
+    private val VALID_AUTH_HOSTS = setOf("regents.sh", "www.regents.sh", "app.regents.sh", "cloak.regents.sh", "siwa.regents.sh")
 
     @Serializable
     sealed interface Payload {
@@ -177,17 +177,18 @@ object RegentUniversalQR {
         val obj = runCatching { json.decodeFromString<JsonObject>(raw) }.getOrNull() ?: return null
         val type = obj.str("type")?.lowercase(Locale.US)
 
-        // Cloak pairing JSON
-        val pairingCode = obj.str("pairingCode") ?: obj.str("pairing_code") ?: obj.str("token")
-        val endpoint = obj.str("endpoint") ?: obj.str("endpointUrl") ?: obj.str("url")
+        // Cloak pairing JSON (supports exact iOS v2 keys `invite`, `lan`, `server`, `bonjour`, `fp` + aliases)
+        val pairingCode = obj.str("invite") ?: obj.str("pairingCode") ?: obj.str("pairing_code") ?: obj.str("token")
+        val endpoint = obj.str("lan") ?: obj.str("endpoint") ?: obj.str("endpointUrl") ?: obj.str("url")
+        val tailscale = obj.str("server") ?: obj.str("tailscaleUrl") ?: obj.str("tailscale") ?: obj.str("ts")
         val host = obj.str("host")
-        if (type == "cloak-pair" || type == "cloak_pair" || (pairingCode != null && (endpoint != null || host != null))) {
+        if (type == "cloak-pair" || type == "cloak_pair" || (pairingCode != null && (endpoint != null || tailscale != null || host != null))) {
             return buildCloakPairing(
                 code = pairingCode,
                 endpoint = endpoint,
                 host = host,
                 port = obj["port"]?.jsonPrimitive?.intOrNull ?: 17654,
-                tailscale = obj.str("tailscaleUrl") ?: obj.str("tailscale") ?: obj.str("ts"),
+                tailscale = tailscale,
                 deviceName = obj.str("deviceName") ?: obj.str("name") ?: obj.str("hostName"),
                 fingerprint = obj.str("fingerprint") ?: obj.str("fp"),
                 version = obj["v"]?.jsonPrimitive?.intOrNull ?: obj["version"]?.jsonPrimitive?.intOrNull ?: 2,
@@ -230,16 +231,16 @@ object RegentUniversalQR {
         val path = uri.path.orEmpty().lowercase(Locale.US)
         val params = parseQueryParams(uri.rawQuery)
 
-        // Cloak pairing via `cloak://pair?...` or `regentsmobile://cloak-pair?...`
+        // Cloak pairing via `regentsmobile://cloak-pair?invite=...&lan=...&server=...` or `cloak://pair?...`
         if ((scheme == "cloak" && (host == "pair" || path.startsWith("/pair"))) ||
             (scheme == "regentsmobile" && (host == "cloak-pair" || path.startsWith("/cloak-pair")))
         ) {
             return buildCloakPairing(
-                code = params["code"] ?: params["pairingCode"] ?: params["token"],
-                endpoint = params["endpoint"] ?: params["url"],
+                code = params["invite"] ?: params["code"] ?: params["pairingCode"] ?: params["token"],
+                endpoint = params["lan"] ?: params["endpoint"] ?: params["url"],
                 host = params["host"] ?: params["ip"],
                 port = params["port"]?.toIntOrNull() ?: 17654,
-                tailscale = params["ts"] ?: params["tailscale"] ?: params["tailscaleUrl"],
+                tailscale = params["server"] ?: params["ts"] ?: params["tailscale"] ?: params["tailscaleUrl"],
                 deviceName = params["name"] ?: params["deviceName"] ?: params["device"],
                 fingerprint = params["fp"] ?: params["fingerprint"],
                 version = params["v"]?.toIntOrNull() ?: 2,
@@ -247,9 +248,9 @@ object RegentUniversalQR {
             )
         }
 
-        // Agent pairing via `regentsmobile://pair-agent` or `https://regents.sh/mobile/pair-agent`
+        // Agent pairing via `regentsmobile://pair-agent`, `https://regents.sh/mobile/pair-agent`, or `https://siwa.regents.sh/pair`
         if ((scheme == "regentsmobile" && (host == "pair-agent" || path.startsWith("/pair-agent"))) ||
-            (scheme == "https" && host in VALID_AUTH_HOSTS && path.startsWith("/mobile/pair-agent"))
+            (scheme == "https" && host in VALID_AUTH_HOSTS && (path.startsWith("/mobile/pair-agent") || (host == "siwa.regents.sh" && path.startsWith("/pair"))))
         ) {
             val code = normalizeAgentCode(params["code"] ?: uri.path?.substringAfterLast('/'))
                 ?: return Payload.Unsupported("Invalid agent pairing code.", raw)
@@ -300,13 +301,14 @@ object RegentUniversalQR {
         }
 
         if (scheme == "https" && host in VALID_AUTH_HOSTS) {
-            val isLinkPath = path == "/link" || path.startsWith("/link/")
-            val isAuthPath = path.contains("qr-auth") || path.contains("mobile/auth") || isLinkPath
+            val isLinkPath = path == "/link" || path.startsWith("/link/") || path.startsWith("/device-link") || path.startsWith("/mobile/device-link")
+            val isAuthPath = path.contains("qr-auth") || path.contains("mobile/auth") || path.startsWith("/auth/qr") || isLinkPath
             val challenge = params["challengeId"]
                 ?: params["challenge_id"]
                 ?: params["challenge"]
                 ?: (if (isLinkPath) params["id"] else null)
                 ?: path.substringAfter("/qr-auth/", "").substringBefore('/').takeIf { it.isNotBlank() }
+                ?: path.substringAfter("/device-link/", "").substringBefore('/').takeIf { it.isNotBlank() }
                 ?: path.substringAfter("/link/", "").substringBefore('/').takeIf { it.isNotBlank() }
 
             if (isAuthPath && !challenge.isNullOrBlank()) {

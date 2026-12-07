@@ -64,22 +64,25 @@ object RegentMarkdownParser {
                 continue
             }
 
-            // 2. Display math $$ ... $$
-            if (trimmed.startsWith("$$")) {
-                if (trimmed.length > 4 && trimmed.endsWith("$$")) {
-                    blocks += MarkdownBlock.DisplayMath(trimmed.removeSurrounding("$$").trim())
+            // 2. Display math $$ ... $$ or \[ ... \]
+            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+                val isBracket = trimmed.startsWith("\\[")
+                val openDelim = if (isBracket) "\\[" else "$$"
+                val closeDelim = if (isBracket) "\\]" else "$$"
+                if (trimmed.length > 4 && trimmed.endsWith(closeDelim)) {
+                    blocks += MarkdownBlock.DisplayMath(trimmed.removePrefix(openDelim).removeSuffix(closeDelim).trim())
                     i++
                 } else {
                     val mathLines = mutableListOf<String>()
-                    val firstBody = trimmed.removePrefix("$$").trim()
+                    val firstBody = trimmed.removePrefix(openDelim).trim()
                     if (firstBody.isNotEmpty()) mathLines += firstBody
                     i++
-                    while (i < lines.size && !lines[i].trim().endsWith("$$")) {
+                    while (i < lines.size && !lines[i].trim().endsWith(closeDelim)) {
                         mathLines += lines[i]
                         i++
                     }
                     if (i < lines.size) {
-                        val lastBody = lines[i].trim().removeSuffix("$$").trim()
+                        val lastBody = lines[i].trim().removeSuffix(closeDelim).trim()
                         if (lastBody.isNotEmpty()) mathLines += lastBody
                         i++
                     }
@@ -162,6 +165,7 @@ object RegentMarkdownParser {
                 if (curTrim.isEmpty() ||
                     curTrim.startsWith("```") ||
                     curTrim.startsWith("$$") ||
+                    curTrim.startsWith("\\[") ||
                     curTrim.startsWith(">") ||
                     HEADING_REGEX.matches(curTrim) ||
                     BULLET_ITEM_REGEX.matches(cur) ||
@@ -189,7 +193,7 @@ object RegentMarkdownParser {
             .map { it.trim() }
 
     private val INLINE_TOKEN_REGEX = Regex(
-        """(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\]]+\]\(https?://[^)\s]+\))|(\$(?!\s)[^$\n]+?(?<!\s)\$)"""
+        """(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\]]+\]\(https?://[^)\s]+\))|(\\\([^)\n]+?\\\))|(\$(?!\s)[^$\n]+?(?<!\s)\$)"""
     )
 
     fun parseInline(text: String): List<InlineSpan> {
@@ -221,6 +225,11 @@ object RegentMarkdownParser {
                     } else {
                         InlineSpan.Text(token)
                     }
+                }
+
+                token.startsWith("\\(") && token.endsWith("\\)") -> {
+                    val inner = token.removePrefix("\\(").removeSuffix("\\)").trim()
+                    if (inner.isNotEmpty()) InlineSpan.Math(inner) else InlineSpan.Text(token)
                 }
 
                 token.startsWith("$") && token.endsWith("$") -> {

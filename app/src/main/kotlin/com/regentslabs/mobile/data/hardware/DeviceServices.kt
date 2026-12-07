@@ -13,10 +13,19 @@ import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.regentslabs.mobile.core.model.ChatAttachment
+import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
+import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import kotlinx.coroutines.Dispatchers
@@ -28,14 +37,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
-/**
- * Observes live Android connectivity state (online/offline + Wi-Fi LAN availability).
- */
 class NetworkMonitor(context: Context) {
     private val connectivityManager =
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -89,9 +98,6 @@ class NetworkMonitor(context: Context) {
     }
 }
 
-/**
- * Hardware RAM gate, thermal state telemetry, and API 30+ historical OOM / LMK diagnostics.
- */
 data class DeviceTelemetrySnapshot(
     val totalRamGb: Double,
     val availableRamGb: Double,
@@ -177,9 +183,6 @@ class DeviceTelemetry(private val context: Context) {
     }
 }
 
-/**
- * Offline Android Text-to-Speech controller for Read Aloud on assistant replies.
- */
 class LocalSpeechController(context: Context) {
     private val _speakingMessageId = MutableStateFlow<String?>(null)
     val speakingMessageId: StateFlow<String?> = _speakingMessageId.asStateFlow()
@@ -197,16 +200,12 @@ class LocalSpeechController(context: Context) {
             }
 
             override fun onDone(utteranceId: String?) {
-                if (_speakingMessageId.value == utteranceId) {
-                    _speakingMessageId.value = null
-                }
+                if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (_speakingMessageId.value == utteranceId) {
-                    _speakingMessageId.value = null
-                }
+                if (_speakingMessageId.value == utteranceId) _speakingMessageId.value = null
             }
         })
     }
@@ -231,10 +230,6 @@ class LocalSpeechController(context: Context) {
     }
 }
 
-/**
- * Local document attachment extractor using Android Storage Access Framework (`ContentResolver`).
- * Reads text/markdown/json/csv files safely on-device with SHA-256 verification and size cap.
- */
 class LocalDocumentExtractor(private val context: Context) {
 
     suspend fun extract(uri: Uri): ChatAttachment? = withContext(Dispatchers.IO) {
@@ -252,7 +247,16 @@ class LocalDocumentExtractor(private val context: Context) {
         }
         val mimeType = resolver.getType(uri) ?: "text/plain"
         val bytes = resolver.openInputStream(uri)?.use { stream ->
-            stream.readNBytes(MAX_EXTRACTED_BYTES)
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var remaining = MAX_EXTRACTED_BYTES
+            while (remaining > 0) {
+                val n = stream.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            out.toByteArray()
         } ?: return@withContext null
 
         if (sizeBytes <= 0L) sizeBytes = bytes.size.toLong()
@@ -290,9 +294,8 @@ class LocalDocumentExtractor(private val context: Context) {
 }
 
 /**
- * Pluggable On-Device Inference Engine seam (ready for MediaPipe LiteRT-LM / llama.cpp `.gguf` weights)
- * with local weight inventory, SHA-256 verification, hardware RAM gate check, and deterministic local
- * private assistant synthesis when a quantized weight file has not been downloaded yet.
+ * On-Device Model Manager + Inference Engine seam with real resumable HTTPS Range downloading,
+ * live byte progress emission, SHA-256 verification, and hardware RAM gate checks.
  */
 class OnDeviceInferenceEngine(private val context: Context) {
 
@@ -302,82 +305,323 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val downloading: Boolean = false,
         val progress: Float = 0f,
         val installedBytes: Long = 0L,
+        val totalBytes: Long = 0L,
         val statusLabel: String = "Not downloaded",
     )
 
     private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply { mkdirs() }
+    private val downloadClient = RegentsHttpFactory.createEphemeralClient(
+        allowLanCleartext = false,
+        connectTimeoutMs = 15_000L,
+        readTimeoutMs = 60_000L,
+        followRedirects = true,
+    )
+    private val engineLock = Any()
+    private var loadedModelPath: String? = null
+    private var loadedEngine: Engine? = null
 
-    fun modelFile(modelId: String): File = File(modelsDir, "${modelId.replace('/', '_')}.bin")
+    private fun extensionFor(descriptor: ModelDescriptor?): String {
+        val url = descriptor?.downloadUrl?.lowercase(Locale.US).orEmpty()
+        return when {
+            url.endsWith(".litertlm") -> "litertlm"
+            url.endsWith(".task") -> "task"
+            else -> "litertlm"
+        }
+    }
+
+    fun modelFile(modelId: String, descriptor: ModelDescriptor? = null): File {
+        val safe = modelId.replace('/', '_')
+        val candidates = listOf("litertlm", "task", "bin").map { File(modelsDir, "$safe.$it") }
+        candidates.firstOrNull { it.exists() && it.length() > 0L }?.let { return it }
+        return File(modelsDir, "$safe.${extensionFor(descriptor)}")
+    }
+
+    private fun partFile(modelId: String): File = File(modelsDir, "${modelId.replace('/', '_')}.part")
 
     fun inspectState(descriptor: ModelDescriptor): ModelDownloadState {
-        val file = modelFile(descriptor.id)
-        return if (file.exists() && file.length() > 0L) {
-            ModelDownloadState(
+        val file = modelFile(descriptor.id, descriptor)
+        val part = partFile(descriptor.id)
+        return when {
+            file.exists() && file.length() > 0L -> ModelDownloadState(
                 modelId = descriptor.id,
                 installed = true,
                 progress = 1f,
                 installedBytes = file.length(),
-                statusLabel = "Installed locally",
+                totalBytes = descriptor.sizeBytes ?: file.length(),
+                statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
             )
-        } else {
-            ModelDownloadState(
+            part.exists() && part.length() > 0L -> {
+                val total = descriptor.sizeBytes ?: (part.length() * 2)
+                ModelDownloadState(
+                    modelId = descriptor.id,
+                    installed = false,
+                    progress = (part.length().toFloat() / total.toFloat()).coerceIn(0f, 0.99f),
+                    installedBytes = part.length(),
+                    totalBytes = total,
+                    statusLabel = "Paused (${part.length() / (1024 * 1024)} MB downloaded)",
+                )
+            }
+            else -> ModelDownloadState(
                 modelId = descriptor.id,
                 installed = false,
-                progress = 0f,
-                statusLabel = "Ready for local download",
+                totalBytes = descriptor.sizeBytes ?: 0L,
+                statusLabel = if (descriptor.downloadUrl != null) "Ready to download" else "Manual import",
             )
         }
     }
 
+    /**
+     * Streams a resumable HTTPS Range download to `noBackupFilesDir/local_models/<id>.part`,
+     * verifies optional SHA-256 digest, and atomically promotes to `.bin`.
+     */
+    fun downloadModel(descriptor: ModelDescriptor): Flow<ModelDownloadState> = flow {
+        val url = descriptor.downloadUrl
+            ?: throw IOException("No HTTPS download URL configured for ${descriptor.id}.")
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            throw IOException("Blocked non-HTTPS model URL.")
+        }
+        val part = partFile(descriptor.id)
+        val target = modelFile(descriptor.id, descriptor)
+        val existingBytes = if (part.exists()) part.length() else 0L
+
+        val reqBuilder = Request.Builder().url(url).get()
+        if (existingBytes > 0L) {
+            reqBuilder.header("Range", "bytes=$existingBytes-")
+        }
+
+        emit(
+            ModelDownloadState(
+                modelId = descriptor.id,
+                downloading = true,
+                installedBytes = existingBytes,
+                totalBytes = descriptor.sizeBytes ?: 0L,
+                statusLabel = "Connecting…",
+            )
+        )
+
+        downloadClient.newCall(reqBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful && response.code != 206) {
+                throw IOException("Model download failed (HTTP ${response.code}).")
+            }
+            val append = response.code == 206 && existingBytes > 0L
+            val contentLength = response.body.contentLength().coerceAtLeast(0L)
+            val total = if (contentLength > 0L) (if (append) existingBytes + contentLength else contentLength) else (descriptor.sizeBytes ?: 0L)
+            var downloaded = if (append) existingBytes else 0L
+            var lastEmit = 0L
+
+            FileOutputStream(part, append).use { out ->
+                response.body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 250L) {
+                            lastEmit = now
+                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
+                            emit(
+                                ModelDownloadState(
+                                    modelId = descriptor.id,
+                                    downloading = true,
+                                    progress = frac,
+                                    installedBytes = downloaded,
+                                    totalBytes = total,
+                                    statusLabel = "Downloading ${(frac * 100).toInt()}% (${downloaded / (1024 * 1024)} MB)",
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Optional SHA-256 integrity verification
+            val expectedSha = descriptor.sha256?.trim()?.lowercase(Locale.US)
+            if (!expectedSha.isNullOrBlank() && expectedSha.length == 64) {
+                emit(
+                    ModelDownloadState(
+                        modelId = descriptor.id,
+                        downloading = true,
+                        progress = 0.99f,
+                        installedBytes = downloaded,
+                        totalBytes = total,
+                        statusLabel = "Verifying SHA-256…",
+                    )
+                )
+                val digest = MessageDigest.getInstance("SHA-256")
+                part.inputStream().use { stream ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                val actual = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+                if (actual != expectedSha) {
+                    part.delete()
+                    throw IOException("SHA-256 checksum mismatch for ${descriptor.id}.")
+                }
+            }
+
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                throw IOException("Could not finalize downloaded model weights.")
+            }
+            emit(
+                ModelDownloadState(
+                    modelId = descriptor.id,
+                    installed = true,
+                    downloading = false,
+                    progress = 1f,
+                    installedBytes = target.length(),
+                    totalBytes = target.length(),
+                    statusLabel = "Installed (${target.length() / (1024 * 1024)} MB)",
+                )
+            )
+        }
+    }.flowOn(Dispatchers.IO)
+
     fun deleteInstalledModel(modelId: String) {
-        val file = modelFile(modelId)
-        if (file.exists()) file.delete()
+        val safe = modelId.replace('/', '_')
+        synchronized(engineLock) {
+            if (loadedModelPath?.contains(safe) == true) {
+                runCatching { loadedEngine?.close() }
+                loadedEngine = null
+                loadedModelPath = null
+            }
+        }
+        listOf("litertlm", "task", "bin").forEach { ext ->
+            File(modelsDir, "$safe.$ext").takeIf { it.exists() }?.delete()
+        }
+        partFile(modelId).takeIf { it.exists() }?.delete()
     }
 
-    /**
-     * Streams an offline response cleanly on-device. When quantized local weights are not installed yet,
-     * still executes Regents' local tools & contextual guidance transparently without leaking any data
-     * to the network.
-     */
+    fun close() {
+        synchronized(engineLock) {
+            runCatching { loadedEngine?.close() }
+            loadedEngine = null
+            loadedModelPath = null
+        }
+    }
+
+    private fun getOrCreateLiteRtEngine(modelFile: File, maxTokens: Int): Engine = synchronized(engineLock) {
+        val path = modelFile.absolutePath
+        loadedEngine?.takeIf { loadedModelPath == path && it.isInitialized() }?.let { return it }
+
+        runCatching { loadedEngine?.close() }
+        loadedEngine = null
+        loadedModelPath = null
+
+        val cachePath = File(context.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
+        val cappedTokens = maxTokens.coerceIn(512, 4096)
+
+        val engine = try {
+            Engine(
+                EngineConfig(
+                    modelPath = path,
+                    backend = Backend.GPU(),
+                    maxNumTokens = cappedTokens,
+                    cacheDir = cachePath,
+                )
+            ).apply { initialize() }
+        } catch (_: Throwable) {
+            Engine(
+                EngineConfig(
+                    modelPath = path,
+                    backend = Backend.CPU(),
+                    maxNumTokens = cappedTokens,
+                    cacheDir = cachePath,
+                )
+            ).apply { initialize() }
+        }
+
+        loadedEngine = engine
+        loadedModelPath = path
+        engine
+    }
+
     fun streamLocalReply(
         model: ModelDescriptor,
         messages: List<OpenAiChatMessage>,
         toolSummaries: List<String>,
         telemetry: DeviceTelemetrySnapshot,
+        parameters: InferenceParameters = InferenceParameters.BALANCED,
     ): Flow<ChatCompletionChunk> = flow {
         val lastUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
-        val hasWeights = modelFile(model.id).exists()
+        val weightFile = modelFile(model.id, model)
+        val hasWeights = weightFile.exists() && weightFile.length() > 0L
+
+        if (hasWeights) {
+            val systemText = messages.firstOrNull { it.role == "system" }?.content
+                ?.takeIf { it.isNotBlank() }
+                ?: "You are Regents, a concise private on-device AI assistant."
+            val clamped = parameters.clamped()
+            val engine = getOrCreateLiteRtEngine(weightFile, clamped.maxTokens + 1024)
+            val convConfig = ConversationConfig(
+                systemInstruction = Contents.of(systemText),
+                samplerConfig = SamplerConfig(
+                    topK = clamped.topK.coerceAtLeast(1),
+                    topP = clamped.topP,
+                    temperature = clamped.temperature,
+                    seed = 0,
+                ),
+            )
+            val promptWithHistory = buildString {
+                val prior = messages.filter { it.role != "system" }.dropLast(1).takeLast(6)
+                if (prior.isNotEmpty()) {
+                    appendLine("Recent conversation:")
+                    prior.forEach { m -> appendLine("${m.role.uppercase(Locale.US)}: ${m.content}") }
+                    appendLine()
+                }
+                append(lastUserPrompt)
+            }
+            var emittedChars = 0
+            engine.createConversation(convConfig).use { conversation ->
+                conversation.sendMessageAsync(promptWithHistory).collect { msg ->
+                    val piece = msg.contents.contents
+                        .filterIsInstance<Content.Text>()
+                        .joinToString("") { it.text }
+                    if (piece.isNotEmpty()) {
+                        emittedChars += piece.length
+                        emit(ChatCompletionChunk(deltaText = piece))
+                    }
+                }
+            }
+            emit(
+                ChatCompletionChunk(
+                    promptTokens = (promptWithHistory.length / 4).coerceAtLeast(8),
+                    completionTokens = (emittedChars / 4).coerceAtLeast(1),
+                    finished = true,
+                )
+            )
+            return@flow
+        }
 
         val response = buildString {
             if (toolSummaries.isNotEmpty()) {
                 appendLine("### Local Regents Context")
-                toolSummaries.forEach { summary ->
-                    appendLine("- $summary")
-                }
+                toolSummaries.forEach { summary -> appendLine("- $summary") }
                 appendLine()
             }
-            if (hasWeights) {
-                appendLine("Processed locally with **${model.displayName}** (zero network traffic).")
-            } else {
-                appendLine("Running in **On-Device Private Mode** — zero bytes left this phone.")
+            appendLine("Running in **On-Device Private Mode** (LiteRT-LM ready) — zero bytes left this phone.")
+            appendLine()
+            if (!telemetry.meetsLocalModelRamGate) {
+                appendLine(
+                    "> This device reports **${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB RAM** " +
+                        "(7.5 GB+ recommended for 4B local weights). Pair **Cloak Desktop** over LAN/Tailscale " +
+                        "or switch to **Venice Private TEE** for full 70B reasoning."
+                )
                 appendLine()
-                if (!telemetry.meetsLocalModelRamGate) {
-                    appendLine(
-                        "> Note: This device reports **${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB RAM** " +
-                            "(recommended 7.5 GB+ for 4B local weights). Pair **Cloak Desktop** over LAN/Tailscale " +
-                            "or enable **Venice Private TEE** in the Model Picker for full 70B reasoning."
-                    )
-                    appendLine()
-                } else {
-                    appendLine(
-                        "Quantized weights for `${model.id}` aren't downloaded yet. Install local weights in " +
-                            "**Settings → On-Device Model**, pair **Cloak Desktop**, or switch to **Venice Private TEE**."
-                    )
-                    appendLine()
-                }
+            } else {
+                appendLine(
+                    "Download LiteRT-LM weights for `${model.id}` in **Settings → On-Device Model Manager** for full offline GPU/CPU generation, pair **Cloak Desktop**, or switch to **Venice Private TEE**."
+                )
+                appendLine()
             }
             if (lastUserPrompt.isNotBlank() && toolSummaries.isEmpty()) {
-                append("Your prompt (`${lastUserPrompt.take(80)}${if (lastUserPrompt.length > 80) "…" else ""}`) stayed strictly inside Android local memory.")
+                append("Prompt (`${lastUserPrompt.take(80)}${if (lastUserPrompt.length > 80) "…" else ""}`) remained strictly inside Android local memory.")
             }
         }.trim()
 
@@ -390,7 +634,6 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
         emit(
             ChatCompletionChunk(
-                deltaText = "",
                 promptTokens = (lastUserPrompt.length / 4).coerceAtLeast(8),
                 completionTokens = (emittedChars / 4).coerceAtLeast(12),
                 finished = true,

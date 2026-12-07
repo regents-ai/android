@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import com.regentslabs.mobile.core.model.CloakBonjourTxtRecord
 import com.regentslabs.mobile.core.qr.LanHostValidator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,11 +18,13 @@ data class DiscoveredCloakService(
     val host: String,
     val port: Int,
     val endpointUrl: String,
+    val txt: CloakBonjourTxtRecord? = null,
     val discoveredAtEpochMs: Long = System.currentTimeMillis(),
 )
 
 /**
- * mDNS / DNS-SD local LAN browser for `_cloak-handoff._tcp.` matching Regents iOS Bonjour discovery.
+ * mDNS / DNS-SD local LAN browser for `_cloak-handoff._tcp.` with TXT record parsing
+ * (`v`, `proto`, `device`, `fp`, `ts`, `caps`) matching iOS Bonjour `NWBrowser` discovery.
  */
 class CloakNsdDiscovery(context: Context) {
 
@@ -111,8 +114,8 @@ class CloakNsdDiscovery(context: Context) {
 
                         override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
                             val host = serviceInfo.hostAddresses.firstOrNull()?.hostAddress ?: return
-                            val port = serviceInfo.port
-                            recordResolved(serviceInfo.serviceName, host, port)
+                            val txt = parseTxtAttributes(serviceInfo.attributes)
+                            recordResolved(serviceInfo.serviceName, host, serviceInfo.port, txt)
                             runCatching { manager.unregisterServiceInfoCallback(this) }
                         }
 
@@ -131,7 +134,8 @@ class CloakNsdDiscovery(context: Context) {
 
                         override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                             val host = serviceInfo.host?.hostAddress ?: return
-                            recordResolved(serviceInfo.serviceName, host, serviceInfo.port)
+                            val txt = parseTxtAttributes(serviceInfo.attributes)
+                            recordResolved(serviceInfo.serviceName, host, serviceInfo.port, txt)
                         }
                     },
                 )
@@ -139,7 +143,15 @@ class CloakNsdDiscovery(context: Context) {
         }
     }
 
-    private fun recordResolved(name: String, host: String, port: Int) {
+    private fun parseTxtAttributes(raw: Map<String, ByteArray?>?): CloakBonjourTxtRecord? {
+        if (raw.isNullOrEmpty()) return null
+        val mapped = raw.entries.mapNotNull { (k, v) ->
+            v?.let { k to it.toString(Charsets.UTF_8) }
+        }.toMap()
+        return CloakBonjourTxtRecord.parse(mapped)
+    }
+
+    private fun recordResolved(name: String, host: String, port: Int, txt: CloakBonjourTxtRecord?) {
         if (!LanHostValidator.isPrivateLanHost(host)) return
         val effectivePort = if (port in 1..65535) port else 17654
         val endpoint = "http://$host:$effectivePort"
@@ -148,6 +160,7 @@ class CloakNsdDiscovery(context: Context) {
             host = host,
             port = effectivePort,
             endpointUrl = endpoint,
+            txt = txt,
         )
         _services.update { current ->
             (current.filterNot { it.serviceName == name || it.endpointUrl == endpoint } + item)

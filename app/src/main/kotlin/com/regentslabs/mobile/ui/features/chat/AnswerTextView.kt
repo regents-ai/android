@@ -43,6 +43,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.core.markdown.InlineSpan
+import com.regentslabs.mobile.core.markdown.LatexMathFormatter
 import com.regentslabs.mobile.core.markdown.MarkdownBlock
 import com.regentslabs.mobile.core.markdown.RegentMarkdownParser
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
@@ -338,22 +339,4 @@ private fun buildInlineAnnotated(
     }
 }
 
-private fun formatPrettyMath(latex: String): String = latex
-    .replace("\\sum", "∑")
-    .replace("\\prod", "∏")
-    .replace("\\int", "∫")
-    .replace("\\sqrt", "√")
-    .replace("\\pm", "±")
-    .replace("\\times", "×")
-    .replace("\\cdot", "·")
-    .replace("\\leq", "≤")
-    .replace("\\geq", "≥")
-    .replace("\\neq", "≠")
-    .replace("\\approx", "≈")
-    .replace("\\infty", "∞")
-    .replace("\\alpha", "α")
-    .replace("\\beta", "β")
-    .replace("\\gamma", "γ")
-    .replace("\\delta", "δ")
-    .replace("\\pi", "π")
-    .replace("\\rightarrow", "→")
+private fun formatPrettyMath(latex: String): String = LatexMathFormatter.format(latex)

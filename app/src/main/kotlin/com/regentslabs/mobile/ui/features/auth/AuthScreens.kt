@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,7 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.EvmAddress
-import com.regentslabs.mobile.core.model.QrAuthChallengeDetails
+import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentCard
@@ -106,8 +107,6 @@ fun SignInScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Spacer(Modifier.height(16.dp))
-
-            // Brand emblem & hero
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
@@ -117,20 +116,12 @@ fun SignInScreen(
                         .border(1.dp, chapter.key.copy(alpha = 0.45f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = chapter.key,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = chapter.key, modifier = Modifier.size(22.dp))
                 }
                 RegentStatusPill(label = "REGENTS 3.0", color = chapter.key)
             }
 
-            Text(
-                text = "Private AI & Base USDC for your agents.",
-                style = RegentType.Display,
-            )
+            Text(text = "Private AI & Base USDC for your agents.", style = RegentType.Display)
             Text(
                 text = "Run private chat on-device or over Cloak Desktop, manage Base USDC vaults, and approve SIWA agent spending with biometrics.",
                 style = RegentType.Body,
@@ -151,7 +142,6 @@ fun SignInScreen(
                     RegentCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             RegentSectionEyebrow(text = "Sign In", accent = chapter.key)
-
                             RegentPrimaryButton(
                                 text = "Sign in with Passkey",
                                 icon = Icons.Rounded.Fingerprint,
@@ -161,7 +151,6 @@ fun SignInScreen(
                                 contentColor = RegentColors.OnAccent,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-
                             RegentSecondaryButton(
                                 text = "Continue with Google",
                                 icon = Icons.Rounded.AccountCircle,
@@ -169,20 +158,13 @@ fun SignInScreen(
                                 onClick = onGoogleSignIn,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 RegentSecondaryButton(
                                     text = "Email",
                                     icon = Icons.Rounded.Email,
                                     enabled = !isBusy,
                                     onClick = {
-                                        onResetOtp()
-                                        contactInput = ""
-                                        otpCode = ""
-                                        mode = AuthInputMode.EMAIL
+                                        onResetOtp(); contactInput = ""; otpCode = ""; mode = AuthInputMode.EMAIL
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
@@ -191,15 +173,11 @@ fun SignInScreen(
                                     icon = Icons.Rounded.Phone,
                                     enabled = !isBusy,
                                     onClick = {
-                                        onResetOtp()
-                                        contactInput = ""
-                                        otpCode = ""
-                                        mode = AuthInputMode.SMS
+                                        onResetOtp(); contactInput = ""; otpCode = ""; mode = AuthInputMode.SMS
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-
                             RegentSecondaryButton(
                                 text = "Scan QR Code",
                                 icon = Icons.Rounded.QrCodeScanner,
@@ -218,7 +196,7 @@ fun SignInScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 RegentSectionEyebrow(text = "Local Build Configuration", accent = RegentColors.Warning)
                                 Text(
-                                    text = "Add regents.privyAppId and regents.privyClientId in local.properties to enable live Privy passkey, Google, and OTP sessions. You can still launch the full local-first workspace now.",
+                                    text = "Add regents.privyAppId and regents.privyClientId in local.properties to enable live Privy sessions. You can still launch the full local-first workspace now.",
                                     style = RegentType.Caption,
                                     color = RegentColors.TextMuted,
                                 )
@@ -246,14 +224,10 @@ fun SignInScreen(
                                     accent = chapter.key,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = {
-                                    onResetOtp()
-                                    mode = AuthInputMode.OVERVIEW
-                                }) {
+                                TextButton(onClick = { onResetOtp(); mode = AuthInputMode.OVERVIEW }) {
                                     Text("Back", color = RegentColors.TextMuted)
                                 }
                             }
-
                             OutlinedTextField(
                                 value = contactInput,
                                 onValueChange = { contactInput = it },
@@ -272,13 +246,8 @@ fun SignInScreen(
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-
                             if (otpSentTarget != null) {
-                                Text(
-                                    text = "Enter the 6-digit code sent to $otpSentTarget",
-                                    style = RegentType.Caption,
-                                    color = RegentColors.Success,
-                                )
+                                Text("Enter the 6-digit code sent to $otpSentTarget", style = RegentType.Caption, color = RegentColors.Success)
                                 OutlinedTextField(
                                     value = otpCode,
                                     onValueChange = { otpCode = it.filter { c -> c.isDigit() }.take(6) },
@@ -339,13 +308,14 @@ fun SignInScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrSignInApprovalSheet(
-    challenge: QrAuthChallengeDetails,
-    isCloakDeviceLink: Boolean,
+    challenge: RegentQrSignInChallenge,
     isSubmitting: Boolean,
-    onApprove: () -> Unit,
+    onDecision: (approved: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    val canRespond = challenge.canRespond()
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -361,40 +331,43 @@ fun QrSignInApprovalSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             RegentSectionEyebrow(
-                text = if (isCloakDeviceLink) "Cloak Desktop Link" else "Web Sign-In Approval",
+                text = if (challenge.isCloakTarget) "Cloak Desktop Link" else "Web Sign-In Approval",
                 accent = chapter.key,
             )
+            Text(text = challenge.displayTitle, style = RegentType.Title)
             Text(
-                text = if (isCloakDeviceLink) "Link Cloak Desktop to Regents" else "Approve sign-in on ${challenge.product}",
-                style = RegentType.Title,
-            )
-            Text(
-                text = "Confirm this device requested access. Biometric verification is required before approval.",
+                text = if (canRespond) {
+                    "Confirm this device requested access. Biometric verification is required before approval."
+                } else {
+                    "This sign-in challenge is ${challenge.status} or expired."
+                },
                 style = RegentType.Body,
-                color = RegentColors.TextMuted,
+                color = if (canRespond) RegentColors.TextMuted else RegentColors.Warning,
             )
 
             RegentCard(containerColor = RegentColors.Bg) {
                 RegentMetricRow(label = "Origin", value = challenge.origin, mono = true)
                 RegentMetricRow(label = "Challenge", value = challenge.challengeId.take(16), mono = true)
-                challenge.deviceLabel?.let { RegentMetricRow(label = "Device", value = it) }
-                challenge.ipRegion?.let { RegentMetricRow(label = "Region", value = it) }
-                if (challenge.scopes.isNotEmpty()) {
-                    RegentMetricRow(label = "Scopes", value = challenge.scopes.joinToString(", "))
-                }
+                challenge.deviceName?.let { RegentMetricRow(label = "Device", value = it) }
+                challenge.locationHint?.let { RegentMetricRow(label = "Location", value = it) }
+                RegentMetricRow(label = "Status", value = challenge.status.uppercase())
             }
 
-            RegentSlideToSignControl(
-                label = if (isCloakDeviceLink) "Slide to link device" else "Slide to approve sign-in",
-                isLoading = isSubmitting,
-                onCommit = onApprove,
-            )
-
-            RegentSecondaryButton(
-                text = "Decline",
-                onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (canRespond) {
+                RegentSlideToSignControl(
+                    label = if (challenge.isCloakTarget) "Slide to link Cloak Desktop" else "Slide to approve sign-in",
+                    isLoading = isSubmitting,
+                    onCommit = { onDecision(true) },
+                )
+                RegentSecondaryButton(
+                    text = "Deny Sign-In",
+                    enabled = !isSubmitting,
+                    onClick = { onDecision(false) },
+                    borderColor = RegentColors.Error.copy(alpha = 0.4f),
+                    textColor = RegentColors.Error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -408,7 +381,7 @@ fun RegentsAccountCard(
     val chapter = LocalRegentChapter.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val address = EvmAddress.parse(account.smartAccountAddress)
+    val address = EvmAddress.parse(account.primarySmartAccount)
 
     RegentCard(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -419,18 +392,30 @@ fun RegentsAccountCard(
             Column(modifier = Modifier.weight(1f)) {
                 RegentSectionEyebrow(text = "Regents Account", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = account.handle?.let { "@$it" }
-                        ?: account.email
-                        ?: account.phone
-                        ?: "Local Workspace",
-                    style = RegentType.SemiBold,
-                )
+                Text(text = account.resolvedTitle, style = RegentType.SemiBold)
+                Text(text = account.formattedHandle, style = RegentType.Caption)
             }
             RegentStatusPill(
-                label = if (isPreviewSession) "LOCAL SESSION" else "VERIFIED",
+                label = if (isPreviewSession) "LOCAL WORKSPACE" else "VERIFIED",
                 color = if (isPreviewSession) RegentColors.Warning else RegentColors.Success,
             )
+        }
+
+        account.keyfleetKey?.let { key ->
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    Icons.Rounded.VerifiedUser,
+                    contentDescription = null,
+                    tint = if (key.verified) RegentColors.Success else RegentColors.TextMuted,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = "Keyfleet: ${key.label}${key.shortFingerprint?.let { " · $it" } ?: ""}",
+                    style = RegentType.Caption,
+                    color = if (key.verified) RegentColors.Success else RegentColors.TextMuted,
+                )
+            }
         }
 
         if (address != null) {
@@ -461,6 +446,14 @@ fun RegentsAccountCard(
                     )
                 }
             }
+        }
+
+        if (account.linkedWallets.isNotEmpty() || account.pairedDevices.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "${account.linkedWallets.size} linked wallet(s) · ${account.pairedDevices.size} paired device(s)",
+                style = RegentType.Caption,
+            )
         }
     }
 }

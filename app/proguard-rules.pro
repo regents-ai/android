@@ -16,6 +16,12 @@
 -keep class io.privy.** { *; }
 -dontwarn io.privy.**
 
+# Google LiteRT-LM On-Device Inference JNI
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keep class com.google.ai.edge.litert.** { *; }
+-dontwarn com.google.ai.edge.litertlm.**
+-dontwarn com.google.ai.edge.litert.**
+
 # OkHttp / Okio
 -dontwarn okhttp3.**
 -dontwarn okio.**

@@ -1,13 +1,16 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.CloakChatTurnRequest
+import com.regentslabs.mobile.core.model.CloakChatTurnResponse
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionResponse
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotFoldersResponse
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
-import com.regentslabs.mobile.core.model.CloakTransferItem
-import com.regentslabs.mobile.core.model.CloakTransfersResponse
+import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.qr.LanHostValidator
@@ -22,6 +25,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -29,14 +34,13 @@ import javax.crypto.spec.SecretKeySpec
 class CloakSignatureException(message: String) : IOException(message)
 
 /**
- * Cloak Desktop Companion v2 protocol client.
- *
- * Security invariants matching Regents iOS 3.0 & Cloak Desktop:
- * - LAN-first (3.5s connect timeout) with automatic HTTPS Tailscale (`*.ts.net`, 8s timeout) failover.
- * - Redirects disabled on all requests.
+ * Byte-for-byte wire-compatible Cloak Desktop Companion v2 client matching `CloakCompanionTransport.swift`:
+ * - Mobile generates 256-bit base64url bearer token locally, probes `GET /v1/device`, on 401 calls
+ *   `POST /v1/pair` with `Authorization: Bearer <invite>` and `{ "name", "token" }`, then confirms via `GET /v1/device`.
+ * - LAN-first (3.5s timeout) with automatic HTTPS Tailscale (`*.ts.net`, 8s timeout) failover; redirects disabled.
  * - Constant-time HMAC-SHA256 `X-Cloak-Signature: hmac-sha256=<64-hex>` verification using key
- *   `SHA256("cloak-companion-sig-v1:" + hex(SHA256(bearerToken)))` on wallet summaries and `.cloakvault` Guardian bundles.
- * - 1.48 MB hard ceiling on fetched screenshot search result images.
+ *   `SHA256("cloak-companion-sig-v1:" + hex(SHA256(bearerToken)))` on `/v1/wallets/summary` and `/v1/vault/guardian-bundle`.
+ * - Strict `CloakTranscript` validation on `/v1/transfers` and 1.48 MB cap on `/v1/screenshots/.../results/:id`.
  */
 class CloakCompanionClient(
     private val lanClient: OkHttpClient = RegentsHttpFactory.createEphemeralClient(
@@ -55,65 +59,88 @@ class CloakCompanionClient(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    @Serializable
-    data class PairResponse(
-        val deviceId: String,
-        val deviceName: String,
+    data class PairResult(
+        val device: CloakPairedDevice,
         val bearerToken: String,
-        val platform: String = "macOS",
-        val cloakVersion: String? = null,
-        val tailscaleUrl: String? = null,
-        val fingerprint: String? = null,
     )
 
-    @Serializable
-    data class ChatTurnRequest(
-        val prompt: String,
-        val threadId: String? = null,
-        val modelId: String? = null,
-    )
-
-    @Serializable
-    data class ChatTurnResponse(
-        val reply: String,
-        val modelId: String? = null,
-        val promptTokens: Int? = null,
-        val completionTokens: Int? = null,
-        val latencyMs: Long? = null,
-    )
-
+    /**
+     * Exact Cloak v2 pairing flow matching `CloakCompanionTransport.swift`:
+     * 1. Generate 256-bit base64url bearer token on-device.
+     * 2. POST `/v1/pair` authenticated with `Authorization: Bearer <invite>` and body `{ "name", "token" }`.
+     * 3. GET `/v1/device` authenticated with `Authorization: Bearer <token>` (200 = confirmed, 202 = awaiting desktop confirmation).
+     */
     suspend fun pairDevice(
         endpointUrl: String,
         tailscaleUrl: String?,
-        pairingCode: String,
+        inviteToken: String,
+        fallbackDeviceName: String = "Cloak Desktop",
+        fingerprint: String? = null,
+        bonjourServiceName: String? = null,
         mobileDeviceName: String = "Regents Android",
-    ): PairResponse {
+    ): PairResult {
+        val generatedToken = generateDeviceBearerToken()
         @Serializable
-        data class PairBody(val pairingCode: String, val deviceName: String, val platform: String = "android")
-        val body = json.encodeToString(PairBody(pairingCode, mobileDeviceName))
-        val (raw, _) = executeWithFailover(
+        data class PairBody(val name: String, val token: String)
+        val pairBody = json.encodeToString(PairBody(name = mobileDeviceName, token = generatedToken))
+
+        executeWithFailover(
             lanEndpoint = endpointUrl,
             tailscaleEndpoint = tailscaleUrl,
             path = "/v1/pair",
             method = "POST",
-            bearerToken = null,
-            bodyJson = body,
+            bearerToken = inviteToken,
+            bodyJson = pairBody,
             requireHmacSignature = false,
+            allowAccepted202 = true,
         )
-        return json.decodeFromString(raw)
+
+        val (statusCode, rawDevice, transport) = executeWithFailoverDetailed(
+            lanEndpoint = endpointUrl,
+            tailscaleEndpoint = tailscaleUrl,
+            path = "/v1/device",
+            method = "GET",
+            bearerToken = generatedToken,
+            requireHmacSignature = false,
+            allowAccepted202 = true,
+        )
+
+        @Serializable
+        data class DevicePayload(val name: String? = null)
+        val resolvedName = runCatching { json.decodeFromString<DevicePayload>(rawDevice).name }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackDeviceName
+
+        val now = System.currentTimeMillis()
+        val device = CloakPairedDevice(
+            deviceName = resolvedName,
+            endpointUrl = endpointUrl.trimEnd('/'),
+            tailscaleUrl = tailscaleUrl?.trimEnd('/'),
+            bonjourServiceName = bonjourServiceName,
+            fingerprint = fingerprint,
+            confirmed = (statusCode == 200),
+            pairedAtEpochMs = now,
+            lastSeenEpochMs = now,
+            activeTransport = transport,
+        )
+        return PairResult(device = device, bearerToken = generatedToken)
     }
 
-    suspend fun getDeviceStatus(device: CloakPairedDevice, bearerToken: String): CloakPairedDevice {
-        val (raw, transport) = executeWithFailover(
+    suspend fun confirmDeviceStatus(device: CloakPairedDevice, bearerToken: String): CloakPairedDevice {
+        val (statusCode, raw, transport) = executeWithFailoverDetailed(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
             path = "/v1/device",
             method = "GET",
             bearerToken = bearerToken,
             requireHmacSignature = false,
+            allowAccepted202 = true,
         )
-        val parsed = runCatching { json.decodeFromString<CloakPairedDevice>(raw) }.getOrNull()
-        return (parsed ?: device).copy(
+        @Serializable
+        data class DevicePayload(val name: String? = null)
+        val name = runCatching { json.decodeFromString<DevicePayload>(raw).name }.getOrNull()
+        return device.copy(
+            deviceName = name?.takeIf { it.isNotBlank() } ?: device.deviceName,
+            confirmed = (statusCode == 200),
             activeTransport = transport,
             lastSeenEpochMs = System.currentTimeMillis(),
         )
@@ -139,10 +166,15 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             requireHmacSignature = true,
         )
-        return json.decodeFromString<CloakWalletsSummaryResponse>(raw).copy(
+        val summary = json.decodeFromString<CloakWalletsSummaryResponse>(raw).copy(
             signatureVerified = true,
             fetchedAtEpochMs = System.currentTimeMillis(),
         )
+        val violations = summary.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Cloak wallets summary: ${violations.first()}")
+        }
+        return summary
     }
 
     suspend fun getGuardianBundle(device: CloakPairedDevice, bearerToken: String): CloakVaultGuardianBundle {
@@ -171,36 +203,41 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             requireHmacSignature = false,
         )
-        return runCatching { json.decodeFromString<CloakPendingApprovalsResponse>(raw).approvals }
+        val list = runCatching { json.decodeFromString<CloakPendingApprovalsResponse>(raw).approvals }
             .getOrElse { json.decodeFromString<List<CloakPendingApproval>>(raw) }
+        return list.filter { it.status.equals("pending", ignoreCase = true) && !it.isExpired() }
     }
 
     suspend fun submitApprovalDecision(
         device: CloakPairedDevice,
         bearerToken: String,
         approvalId: String,
-        approved: Boolean,
-        biometricVerified: Boolean = true,
-    ) {
-        @Serializable
-        data class DecisionBody(val decision: String, val biometricVerified: Boolean)
-        val body = json.encodeToString(DecisionBody(if (approved) "approve" else "deny", biometricVerified))
-        executeWithFailover(
+        decision: CloakRemoteApprovalDecisionRequest,
+    ): CloakRemoteApprovalDecisionResponse {
+        val (raw, _) = executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
             path = "/v1/approvals/$approvalId/decision",
             method = "POST",
             bearerToken = bearerToken,
-            bodyJson = body,
+            bodyJson = json.encodeToString(decision),
             requireHmacSignature = false,
         )
+        return runCatching { json.decodeFromString<CloakRemoteApprovalDecisionResponse>(raw) }
+            .getOrElse {
+                CloakRemoteApprovalDecisionResponse(
+                    id = approvalId,
+                    status = decision.decision,
+                    biometricVerified = decision.biometricVerified,
+                )
+            }
     }
 
     suspend fun sendChatTurn(
         device: CloakPairedDevice,
         bearerToken: String,
-        request: ChatTurnRequest,
-    ): ChatTurnResponse {
+        request: CloakChatTurnRequest,
+    ): CloakChatTurnResponse {
         val (raw, _) = executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
@@ -213,7 +250,7 @@ class CloakCompanionClient(
         return json.decodeFromString(raw)
     }
 
-    suspend fun listTransfers(device: CloakPairedDevice, bearerToken: String): List<CloakTransferItem> {
+    suspend fun fetchIncomingTranscripts(device: CloakPairedDevice, bearerToken: String): List<CloakTranscript> {
         val (raw, _) = executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
@@ -222,32 +259,24 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             requireHmacSignature = false,
         )
-        return runCatching { json.decodeFromString<CloakTransfersResponse>(raw).transfers }
-            .getOrElse { json.decodeFromString<List<CloakTransferItem>>(raw) }
+        val batch = json.decodeFromString<List<CloakTranscript>>(raw)
+        return batch.filter { it.validate() }
     }
 
-    suspend fun createTransfer(
-        device: CloakPairedDevice,
-        bearerToken: String,
-        kind: String,
-        title: String,
-        content: String,
-    ): CloakTransferItem {
-        @Serializable
-        data class CreateTransferBody(val kind: String, val title: String, val content: String)
-        val (raw, _) = executeWithFailover(
+    suspend fun sendTranscript(device: CloakPairedDevice, bearerToken: String, transcript: CloakTranscript) {
+        require(transcript.validate()) { "Transcript failed validation (empty, >512 messages, or >1 MB)." }
+        executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
             path = "/v1/transfers",
             method = "POST",
             bearerToken = bearerToken,
-            bodyJson = json.encodeToString(CreateTransferBody(kind, title, content)),
+            bodyJson = json.encodeToString(transcript),
             requireHmacSignature = false,
         )
-        return json.decodeFromString(raw)
     }
 
-    suspend fun deleteTransfer(device: CloakPairedDevice, bearerToken: String, transferId: String) {
+    suspend fun acknowledgeTransfer(device: CloakPairedDevice, bearerToken: String, transferId: String) {
         executeWithFailover(
             lanEndpoint = device.endpointUrl,
             tailscaleEndpoint = device.tailscaleUrl,
@@ -286,22 +315,6 @@ class CloakCompanionClient(
             method = "POST",
             bearerToken = bearerToken,
             bodyJson = json.encodeToString(SearchBody(query, folderId)),
-            requireHmacSignature = false,
-        )
-        return json.decodeFromString(raw)
-    }
-
-    suspend fun getScreenshotSearch(
-        device: CloakPairedDevice,
-        bearerToken: String,
-        searchId: String,
-    ): CloakScreenshotSearchSession {
-        val (raw, _) = executeWithFailover(
-            lanEndpoint = device.endpointUrl,
-            tailscaleEndpoint = device.tailscaleUrl,
-            path = "/v1/screenshots/search/$searchId",
-            method = "GET",
-            bearerToken = bearerToken,
             requireHmacSignature = false,
         )
         return json.decodeFromString(raw)
@@ -359,7 +372,24 @@ class CloakCompanionClient(
         bearerToken: String?,
         bodyJson: String? = null,
         requireHmacSignature: Boolean,
-    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        allowAccepted202: Boolean = false,
+    ): Pair<String, String> {
+        val (_, raw, transport) = executeWithFailoverDetailed(
+            lanEndpoint, tailscaleEndpoint, path, method, bearerToken, bodyJson, requireHmacSignature, allowAccepted202
+        )
+        return raw to transport
+    }
+
+    private suspend fun executeWithFailoverDetailed(
+        lanEndpoint: String,
+        tailscaleEndpoint: String?,
+        path: String,
+        method: String,
+        bearerToken: String?,
+        bodyJson: String? = null,
+        requireHmacSignature: Boolean,
+        allowAccepted202: Boolean = false,
+    ): Triple<Int, String, String> = withContext(Dispatchers.IO) {
         val candidates = buildCandidates(lanEndpoint, tailscaleEndpoint)
         if (candidates.isEmpty()) {
             throw IOException("No valid LAN or Tailscale endpoint configured for Cloak Desktop.")
@@ -386,8 +416,9 @@ class CloakCompanionClient(
                 httpClient.newCall(requestBuilder.build()).execute().use { response ->
                     val rawBytes = response.body.bytes()
                     val rawText = rawBytes.toString(Charsets.UTF_8)
-                    if (!response.isSuccessful) {
-                        throw RegentsApiException(response.code, "Cloak companion error", rawText.take(512))
+                    val ok = response.isSuccessful || (allowAccepted202 && response.code == 202)
+                    if (!ok) {
+                        throw RegentsApiException(response.code, "Cloak companion error", body = rawText.take(512))
                     }
                     if (requireHmacSignature) {
                         val token = bearerToken
@@ -398,10 +429,9 @@ class CloakCompanionClient(
                             throw CloakSignatureException("Invalid X-Cloak-Signature HMAC on $path.")
                         }
                     }
-                    return@withContext rawText to (if (isTailscale) "tailscale" else "lan")
+                    return@withContext Triple(response.code, rawText, if (isTailscale) "tailscale" else "lan")
                 }
             } catch (sig: CloakSignatureException) {
-                // Never failover past an active signature tampering / mismatch failure.
                 throw sig
             } catch (e: Exception) {
                 lastError = e
@@ -431,10 +461,11 @@ class CloakCompanionClient(
         private const val SIG_KEY_DOMAIN = "cloak-companion-sig-v1:"
         private const val SIG_HEADER_PREFIX = "hmac-sha256="
 
-        /**
-         * Derives the 32-byte HMAC signing key:
-         * `SHA256("cloak-companion-sig-v1:" + hex(SHA256(bearerToken)))`
-         */
+        fun generateDeviceBearerToken(): String {
+            val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+
         fun deriveSignatureKey(bearerToken: String): ByteArray {
             val tokenShaHex = sha256Hex(bearerToken.toByteArray(Charsets.UTF_8))
             val material = (SIG_KEY_DOMAIN + tokenShaHex).toByteArray(Charsets.UTF_8)

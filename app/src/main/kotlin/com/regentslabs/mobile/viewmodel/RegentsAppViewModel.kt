@@ -2,13 +2,14 @@ package com.regentslabs.mobile.viewmodel
 
 import android.app.Activity
 import android.net.Uri
+import android.os.Build
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.regentslabs.mobile.RegentsAppContainer
-import com.regentslabs.mobile.core.model.ActivityRecord
-import com.regentslabs.mobile.core.model.AgentPairingCodeRecord
+import com.regentslabs.mobile.core.model.ActiveGuarantee
+import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
@@ -16,37 +17,59 @@ import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatMessage
 import com.regentslabs.mobile.core.model.ChatRole
 import com.regentslabs.mobile.core.model.ChatThread
+import com.regentslabs.mobile.core.model.CloakChatHistoryEntry
+import com.regentslabs.mobile.core.model.CloakChatTurnRequest
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
+import com.regentslabs.mobile.core.model.CloakRefillTarget
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
-import com.regentslabs.mobile.core.model.CloakTransferItem
+import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
+import com.regentslabs.mobile.core.model.CloudWireMessage
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
+import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
+import com.regentslabs.mobile.core.model.PreparedCloudRequest
 import com.regentslabs.mobile.core.model.PreparedUsdcTransfer
-import com.regentslabs.mobile.core.model.QrAuthChallengeDetails
-import com.regentslabs.mobile.core.model.RampOption
-import com.regentslabs.mobile.core.model.RampSession
+import com.regentslabs.mobile.core.model.RampAmountSide
+import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RampMethod
+import com.regentslabs.mobile.core.model.RampOptions
+import com.regentslabs.mobile.core.model.RampTransaction
+import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
+import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
+import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyMode
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.RegentsToolContextSnapshot
 import com.regentslabs.mobile.core.model.RegentsToolExecutor
-import com.regentslabs.mobile.core.model.SpendPolicy
-import com.regentslabs.mobile.core.model.TechtreeWritingOrder
-import com.regentslabs.mobile.core.model.VeniceRateLimitInfo
-import com.regentslabs.mobile.core.model.VeniceX402Balance
+import com.regentslabs.mobile.core.model.RegentsToolKind
+import com.regentslabs.mobile.core.model.SentCloudReceipt
+import com.regentslabs.mobile.core.model.SpendPolicyDecision
+import com.regentslabs.mobile.core.model.SystemPromptPreset
+import com.regentslabs.mobile.core.model.ToolCallTrace
+import com.regentslabs.mobile.core.model.UnifiedActivityExporter
+import com.regentslabs.mobile.core.model.UnifiedActivityItem
+import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
-import com.regentslabs.mobile.core.network.CloakCompanionClient
+import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
+import com.regentslabs.mobile.core.network.OpenAiToolCall
+import com.regentslabs.mobile.core.network.OpenAiToolDefinition
+import com.regentslabs.mobile.core.network.VeniceAuth
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
+import com.regentslabs.mobile.core.qr.RegentsAppLink
 import com.regentslabs.mobile.core.security.PrivacyShieldPolicy
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.SecretTripwire
+import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
@@ -59,6 +82,7 @@ import com.regentslabs.mobile.data.local.RegentsPreferences
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.data.security.SecureVaultStore
+import com.regentslabs.mobile.widget.RegentsWalletWidgetProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,17 +94,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.time.Instant
 import java.util.UUID
 
-/**
- * Single coordinated modal sheet queue preventing stacked bottom-sheet collisions.
- */
 sealed interface ActiveModalSheet {
     data object UniversalScanner : ActiveModalSheet
     data object CommandPalette : ActiveModalSheet
     data object ModelPicker : ActiveModalSheet
     data object CloakControlDeck : ActiveModalSheet
     data object InferenceInspector : ActiveModalSheet
+    data object SamplingControls : ActiveModalSheet
+    data class PreSendCloudReview(val prepared: PreparedCloudRequest) : ActiveModalSheet
+    data class SentCloudReceiptDetail(val receipt: SentCloudReceipt) : ActiveModalSheet
     data class SendUsdc(
         val initialRecipient: String = "",
         val initialAmount: String = "",
@@ -89,7 +114,7 @@ sealed interface ActiveModalSheet {
     data object ReceiveUsdc : ActiveModalSheet
     data object ConnectedVaults : ActiveModalSheet
     data class Ramp(
-        val direction: String,
+        val direction: RampDirection,
         val initialAmountDollars: String = "25.00",
     ) : ActiveModalSheet
     data object VeniceX402TopUp : ActiveModalSheet
@@ -97,10 +122,7 @@ sealed interface ActiveModalSheet {
     data class AgentSpendPolicy(val agent: AgentRecord?) : ActiveModalSheet
     data class PaymentRequestDetail(val request: PaymentRequestRecord) : ActiveModalSheet
     data class CloakRemoteApproval(val approval: CloakPendingApproval) : ActiveModalSheet
-    data class QrAuthApproval(
-        val challenge: QrAuthChallengeDetails,
-        val isCloakDeviceLink: Boolean,
-    ) : ActiveModalSheet
+    data class QrAuthApproval(val challenge: RegentQrSignInChallenge) : ActiveModalSheet
 }
 
 sealed interface RegentsUiEffect {
@@ -110,6 +132,13 @@ sealed interface RegentsUiEffect {
     data class NavigateToSecondary(val routeName: String) : RegentsUiEffect
     data class SwitchTab(val tabIndex: Int) : RegentsUiEffect
 }
+
+private data class PendingCloudTurn(
+    val prepared: PreparedCloudRequest,
+    val rawPrompt: String,
+    val attachments: List<ChatAttachment>,
+    val redactionCount: Int,
+)
 
 data class RegentsUiState(
     val authStatus: RegentsAuthStatus = RegentsAuthStatus.Loading,
@@ -129,25 +158,26 @@ data class RegentsUiState(
     val isSubmittingAction: Boolean = false,
     val settlementBurstKey: Long? = null,
 
-    // Wallet & Ramps
+    // Account, Wallet & Ramps
+    val serverAccount: RegentsAccountSummary? = null,
     val smartAccountAddress: String? = null,
     val smartAccountUsdc: BaseUSDC = BaseUSDC.ZERO,
     val connectedVaults: List<WalletSummaryItem> = emptyList(),
-    val activityFeed: List<ActivityRecord> = emptyList(),
-    val rampOptions: List<RampOption> = emptyList(),
-    val rampSessions: List<RampSession> = emptyList(),
-    val veniceRateLimits: VeniceRateLimitInfo? = null,
-    val veniceX402Balance: VeniceX402Balance? = null,
+    val activityFeed: List<UnifiedActivityItem> = emptyList(),
+    val buyRampOptions: RampOptions? = null,
+    val sellRampOptions: RampOptions? = null,
+    val rampSessions: List<RampTransaction> = emptyList(),
+    val veniceBalance: VeniceAccountBalance? = null,
     val veniceKeySaved: Boolean = false,
     val boundlessKeySaved: Boolean = false,
 
-    // Agents, Policies, Payment Requests & Writing Orders
+    // Agents, Policies, Payment Requests & Techtree Writing Orders
     val agents: List<AgentRecord> = emptyList(),
-    val generatedPairingCode: AgentPairingCodeRecord? = null,
-    val globalSpendPolicy: SpendPolicy = SpendPolicy(),
-    val agentPolicies: Map<String, SpendPolicy> = emptyMap(),
+    val generatedPairingCode: PairingCodeIssued? = null,
+    val globalSpendPolicy: RegentSpendPolicy = RegentSpendPolicy(),
+    val agentPolicies: Map<String, RegentSpendPolicy> = emptyMap(),
     val paymentRequests: List<PaymentRequestRecord> = emptyList(),
-    val writingOrders: List<TechtreeWritingOrder> = emptyList(),
+    val writingOrders: List<WritingModelOrder> = emptyList(),
 
     // Chat, Privacy Shield & Memory
     val threads: List<ChatThread> = emptyList(),
@@ -162,12 +192,12 @@ data class RegentsUiState(
     val userMdContent: String = "",
     val memoryMdContent: String = "",
 
-    // Cloak Desktop Companion
+    // Cloak Desktop Companion v2
     val discoveredCloakServices: List<DiscoveredCloakService> = emptyList(),
     val isScanningLan: Boolean = false,
     val cloakWallets: CloakWalletsSummaryResponse? = null,
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
-    val cloakTransfers: List<CloakTransferItem> = emptyList(),
+    val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,
     val cloakGuardianStatus: String? = null,
     val screenshotFolders: List<CloakScreenshotFolder> = emptyList(),
@@ -178,13 +208,25 @@ data class RegentsUiState(
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
     val pendingApprovalsCount: Int
-        get() = paymentRequests.count { it.isPending } + cloakApprovals.size
+        get() = paymentRequests.count { it.isWaiting } + cloakApprovals.size
 
     val currentAccount: RegentsAccountSummary
-        get() = (authStatus as? RegentsAuthStatus.Authenticated)?.account ?: RegentsAccountSummary()
+        get() = serverAccount
+            ?: (authStatus as? RegentsAuthStatus.Authenticated)?.account
+            ?: RegentsAccountSummary()
 
     val isPreviewSession: Boolean
         get() = (authStatus as? RegentsAuthStatus.Authenticated)?.isPreviewSession ?: true
+
+    val activeGuarantees: List<ActiveGuarantee>
+        get() = ActiveGuarantee.evaluate(
+            route = preferences.activeRoute,
+            policy = preferences.privacyState.allowedConnectionsPolicy,
+            shieldEnabled = preferences.privacyShieldEnabled || preferences.privacyState.isMasterEnabled,
+            reviewBeforeCloudSend = preferences.reviewBeforeCloudSend,
+            hasLocalMemory = userMdContent.isNotBlank() || memoryMdContent.isNotBlank(),
+            toolsEnabled = true,
+        )
 }
 
 class RegentsAppViewModel(
@@ -194,6 +236,8 @@ class RegentsAppViewModel(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val redactionMap = RedactionMap()
     private var streamingJob: Job? = null
+    private var modelDownloadJob: Job? = null
+    private var pendingReviewedCloudTurn: PendingCloudTurn? = null
     private var lastBackgroundTimestampMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
@@ -224,7 +268,7 @@ class RegentsAppViewModel(
                     val acct = (status as? RegentsAuthStatus.Authenticated)?.account
                     state.copy(
                         authStatus = status,
-                        smartAccountAddress = acct?.smartAccountAddress ?: state.smartAccountAddress,
+                        smartAccountAddress = acct?.primarySmartAccount ?: state.smartAccountAddress,
                         authBusy = false,
                         authError = null,
                     )
@@ -235,6 +279,7 @@ class RegentsAppViewModel(
                     } else {
                         refreshAllLiveData()
                     }
+                    syncHomeScreenWidget()
                 }
             }
         }
@@ -244,6 +289,7 @@ class RegentsAppViewModel(
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
                 _uiState.update { it.copy(preferences = prefs) }
+                syncHomeScreenWidget()
                 if (prefs.pairedCloakDevice != null) {
                     refreshCloakCompanionState(prefs.pairedCloakDevice)
                 }
@@ -253,24 +299,32 @@ class RegentsAppViewModel(
 
     private fun observeHardwareAndStorage() {
         viewModelScope.launch {
-            container.networkMonitor.status.collect { net ->
-                _uiState.update { it.copy(networkStatus = net) }
-            }
+            container.networkMonitor.status.collect { net -> _uiState.update { it.copy(networkStatus = net) } }
         }
         viewModelScope.launch {
-            container.speechController.speakingMessageId.collect { id ->
-                _uiState.update { it.copy(speakingMessageId = id) }
-            }
+            container.speechController.speakingMessageId.collect { id -> _uiState.update { it.copy(speakingMessageId = id) } }
         }
         viewModelScope.launch {
             container.cloakNsdDiscovery.services.collect { svcs ->
                 _uiState.update { it.copy(discoveredCloakServices = svcs) }
+                // Auto-attach live LAN IP / Tailscale origin when mDNS TXT fingerprint matches paired desktop
+                val paired = _uiState.value.preferences.pairedCloakDevice
+                if (paired != null && !paired.fingerprint.isNullOrBlank()) {
+                    val matched = svcs.firstOrNull { it.txt?.fingerprint.equals(paired.fingerprint, ignoreCase = true) }
+                    if (matched != null && (matched.endpointUrl != paired.endpointUrl || matched.txt?.tailscaleOrigin != paired.tailscaleUrl)) {
+                        container.preferencesRepository.setPairedCloakDevice(
+                            paired.copy(
+                                endpointUrl = matched.endpointUrl,
+                                tailscaleUrl = matched.txt?.tailscaleOrigin ?: paired.tailscaleUrl,
+                                bonjourServiceName = matched.serviceName,
+                            )
+                        )
+                    }
+                }
             }
         }
         viewModelScope.launch {
-            container.cloakNsdDiscovery.isScanning.collect { scanning ->
-                _uiState.update { it.copy(isScanningLan = scanning) }
-            }
+            container.cloakNsdDiscovery.isScanning.collect { scanning -> _uiState.update { it.copy(isScanningLan = scanning) } }
         }
         viewModelScope.launch {
             container.deviceTelemetry.ingestHistoricalExitReasons(container.database.exitDiagnosticDao())
@@ -322,16 +376,15 @@ class RegentsAppViewModel(
     private fun seedLocalPreviewStateIfEmpty() {
         _uiState.update { state ->
             if (state.agents.isNotEmpty() || state.smartAccountUsdc.isPositive) return@update state
+            val smartAcct = state.smartAccountAddress ?: PrivyAuthManager.LOCAL_PREVIEW_SMART_ACCOUNT
             state.copy(
-                smartAccountAddress = state.smartAccountAddress ?: container.authManager.let {
-                    com.regentslabs.mobile.data.auth.PrivyAuthManager.LOCAL_PREVIEW_SMART_ACCOUNT
-                },
-                smartAccountUsdc = BaseUSDC(125_500_000L), // $125.50 local preview balance
+                smartAccountAddress = smartAcct,
+                smartAccountUsdc = BaseUSDC(125_500_000L),
                 connectedVaults = listOf(
                     WalletSummaryItem(
                         address = "0x24b45721C7E26F539A2A0047a7401B5f6d89A120",
                         label = "Operating Vault",
-                        kind = "eoa",
+                        kind = "external",
                         usdcMicroUnits = 480_000_000L,
                         isConnectedVault = true,
                         source = "external",
@@ -339,52 +392,76 @@ class RegentsAppViewModel(
                 ),
                 agents = listOf(
                     AgentRecord(
-                        id = "agent_research_local",
-                        name = "Research Scout",
-                        description = "Summarizes filings and pays verified x402 API calls within policy.",
+                        id = "agent_muse_local",
+                        name = "Muse Scout",
+                        kind = "muse",
                         walletAddress = "0x9A8f214bC89E11223344556677889900AaBbCcDd",
-                        paired = true,
-                        status = "active",
-                        spendLimitDailyMicroUnits = 50_000_000L,
-                        spentTodayMicroUnits = 6_250_000L,
+                        trust = "paired",
+                        addedAt = Instant.now().toString(),
+                        usdcBalance = "18.75",
                     ),
+                ),
+                agentPolicies = mapOf(
+                    "agent_muse_local" to RegentSpendPolicy(
+                        subjectId = "agent_muse_local",
+                        subjectName = "Muse Scout",
+                        dailyAutoApproveLimitMicroUsdc = 25_000_000L,
+                        biometricThresholdMicroUsdc = 10_000_000L,
+                        spentTodayMicroUsdc = 6_250_000L,
+                    )
                 ),
                 paymentRequests = listOf(
                     PaymentRequestRecord(
                         id = "req_preview_1",
-                        agentId = "agent_research_local",
-                        agentName = "Research Scout",
-                        recipient = "0x4B20993Bc481177ec7E8f571ceCaE8A9e22C02db",
+                        agentId = "agent_muse_local",
+                        agentName = "Muse Scout",
+                        agentWallet = "0x9A8f214bC89E11223344556677889900AaBbCcDd",
+                        to = "0x4B20993Bc481177ec7E8f571ceCaE8A9e22C02db",
                         recipientLabel = "Venice Compute Gateway",
-                        amountMicroUnits = 12_500_000L,
-                        memo = "Top up private TEE batch inference quota",
-                        status = "pending",
+                        amount = "12.50",
+                        amountRaw = "12500000",
+                        note = "Top up private TEE batch inference quota",
+                        createdAt = Instant.now().toString(),
+                        status = "waiting",
                     ),
                 ),
                 activityFeed = listOf(
-                    ActivityRecord(
+                    UnifiedActivityItem(
                         id = "act_1",
                         kind = "onramp",
                         title = "Coinbase Base Deposit",
                         subtitle = "Google Pay · Instant",
+                        status = "complete",
                         direction = "in",
-                        amountMicroUnits = 150_000_000L,
-                        status = "confirmed",
+                        amountUSDC = "150.00",
+                        amountMicroUSDC = 150_000_000L,
+                        timestamp = Instant.now().toString(),
                     ),
-                    ActivityRecord(
+                    UnifiedActivityItem(
                         id = "act_2",
-                        kind = "venice_topup",
+                        kind = "refill",
                         title = "Venice x402 Credits",
-                        subtitle = "Private TEE inference balance",
+                        subtitle = "EIP-3009 Base USDC authorization",
+                        status = "complete",
                         direction = "out",
-                        amountMicroUnits = 10_000_000L,
-                        status = "confirmed",
+                        amountUSDC = "10.00",
+                        amountMicroUSDC = 10_000_000L,
+                        timestamp = Instant.now().minusSeconds(3600).toString(),
                     ),
                 ),
-                veniceX402Balance = VeniceX402Balance(
-                    address = state.smartAccountAddress ?: com.regentslabs.mobile.data.auth.PrivyAuthManager.LOCAL_PREVIEW_SMART_ACCOUNT,
-                    balanceMicroUnits = 9_420_000L,
-                ),
+                veniceBalance = VeniceAccountBalance(usd = 9.42, diem = null, canSpend = true),
+            )
+        }
+    }
+
+    private fun syncHomeScreenWidget() {
+        val state = _uiState.value
+        runCatching {
+            RegentsWalletWidgetProvider.updateSnapshot(
+                context = container.application,
+                formattedBalance = state.smartAccountUsdc.formattedDollars(),
+                maskWidgets = state.preferences.privacyState.maskWidgets,
+                pendingApprovals = state.pendingApprovalsCount,
             )
         }
     }
@@ -397,7 +474,7 @@ class RegentsAppViewModel(
 
     fun onAppForegrounded() {
         val prefs = _uiState.value.preferences
-        val lockRequired = prefs.biometricAppLockEnabled || prefs.privacyMode == RegentUniversalPrivacyMode.STRICT
+        val lockRequired = prefs.biometricAppLockEnabled || prefs.privacyState.appSwitcherCurtain
         if (!lockRequired || lastBackgroundTimestampMs == 0L) return
         val elapsed = System.currentTimeMillis() - lastBackgroundTimestampMs
         if (elapsed >= RegentUniversalPrivacyMode.BACKGROUND_LOCK_GRACE_MS) {
@@ -476,17 +553,16 @@ class RegentsAppViewModel(
     }
 
     fun startLocalWorkspaceSession() {
-        viewModelScope.launch {
-            container.authManager.startLocalWorkspaceSession()
-        }
+        viewModelScope.launch { container.authManager.startLocalWorkspaceSession() }
     }
 
     fun signOut() {
         viewModelScope.launch {
             streamingJob?.cancel()
+            modelDownloadJob?.cancel()
             container.speechController.stop()
             container.authManager.signOut()
-            _uiState.update { it.copy(activeModal = null, isAppLocked = false) }
+            _uiState.update { it.copy(activeModal = null, isAppLocked = false, serverAccount = null) }
         }
     }
 
@@ -495,88 +571,137 @@ class RegentsAppViewModel(
     fun refreshAllLiveData() {
         if (_uiState.value.isPreviewSession) {
             _uiState.update { it.copy(telemetry = container.deviceTelemetry.snapshot()) }
+            syncHomeScreenWidget()
             postSnackbar("Workspace balances refreshed")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, telemetry = container.deviceTelemetry.snapshot()) }
-            runCatching { container.apiClient.getAccount() }.onSuccess { account ->
-                _uiState.update {
-                    it.copy(smartAccountAddress = account.smartAccountAddress ?: it.smartAccountAddress)
-                }
-            }
-            runCatching { container.apiClient.getPortfolio() }.onSuccess { portfolio ->
-                val primary = portfolio.wallets.firstOrNull { it.isPrimary } ?: portfolio.wallets.firstOrNull()
-                val vaults = portfolio.wallets.filter { it.isConnectedVault || (!it.isPrimary && it != primary) }
+            val currentAddr = EvmAddress.parse(_uiState.value.smartAccountAddress)
+            runCatching { container.apiClient.fetchAccountSummary(currentAddr) }.onSuccess { account ->
                 _uiState.update {
                     it.copy(
-                        smartAccountAddress = portfolio.smartAccountAddress ?: primary?.address ?: it.smartAccountAddress,
-                        smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
-                        connectedVaults = vaults,
+                        serverAccount = account,
+                        smartAccountAddress = account.primarySmartAccount ?: it.smartAccountAddress,
                     )
                 }
             }
-            runCatching { container.apiClient.getActivity() }.onSuccess { feed ->
-                _uiState.update { it.copy(activityFeed = feed.items) }
+            val walletsToQuery = buildList {
+                EvmAddress.parse(_uiState.value.smartAccountAddress)?.let { add(it) }
+                _uiState.value.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
+            }.distinctBy { it.canonical }
+
+            if (walletsToQuery.isNotEmpty()) {
+                runCatching { container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
+                    val primaryAddr = _uiState.value.smartAccountAddress
+                    val primary = portfolio.wallets.firstOrNull { it.walletAddress.equals(primaryAddr, ignoreCase = true) }
+                        ?: portfolio.wallets.firstOrNull()
+                    val vaults = portfolio.wallets
+                        .filterNot { it.walletAddress.equals(primary?.walletAddress, ignoreCase = true) }
+                        .map { h ->
+                            WalletSummaryItem(
+                                address = h.walletAddress,
+                                label = "Linked Vault",
+                                kind = "external",
+                                usdcMicroUnits = h.usdc.microUnits,
+                                ethBalance = h.ethBalance,
+                                isConnectedVault = true,
+                            )
+                        }
+                    _uiState.update {
+                        it.copy(
+                            smartAccountAddress = primary?.walletAddress ?: it.smartAccountAddress,
+                            smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
+                            connectedVaults = vaults,
+                        )
+                    }
+                }
             }
-            runCatching { container.apiClient.listAgents() }.onSuccess { agents ->
-                _uiState.update { it.copy(agents = agents) }
+            runCatching { container.apiClient.fetchUnifiedActivity() }.onSuccess { page ->
+                _uiState.update { it.copy(activityFeed = page.items) }
+            }
+            runCatching { container.apiClient.listAgents() }.onSuccess { res ->
+                _uiState.update { it.copy(agents = res.agents) }
             }
             runCatching { container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
                 _uiState.update { it.copy(paymentRequests = reqs) }
             }
-            runCatching { container.apiClient.getSpendPolicies() }.onSuccess { policies ->
+            runCatching { container.apiClient.listSpendPolicies() }.onSuccess { policies ->
                 _uiState.update {
                     it.copy(
-                        globalSpendPolicy = policies.globalPolicy ?: it.globalSpendPolicy,
-                        agentPolicies = policies.policies.mapNotNull { p -> p.agentId?.let { id -> id to p } }.toMap(),
+                        agentPolicies = policies.associateBy { p -> p.subjectId },
+                        globalSpendPolicy = policies.firstOrNull { p -> p.subjectId == "global" } ?: it.globalSpendPolicy,
                     )
                 }
             }
-            runCatching { container.apiClient.getRampOptions() }.onSuccess { opts ->
-                _uiState.update { it.copy(rampOptions = opts.options) }
+            runCatching { container.apiClient.rampOptions(RampDirection.BUY) }.onSuccess { opts ->
+                _uiState.update { it.copy(buyRampOptions = opts) }
             }
-            runCatching { container.apiClient.listRamps() }.onSuccess { ramps ->
-                _uiState.update { it.copy(rampSessions = ramps.ramps) }
+            runCatching { container.apiClient.rampOptions(RampDirection.SELL) }.onSuccess { opts ->
+                _uiState.update { it.copy(sellRampOptions = opts) }
+            }
+            runCatching { container.apiClient.listRampActivity() }.onSuccess { ramps ->
+                _uiState.update { state ->
+                    val merged = if (state.activityFeed.isEmpty()) {
+                        UnifiedActivityItem.mergeLocal(ramps, state.paymentRequests)
+                    } else state.activityFeed
+                    state.copy(rampSessions = ramps, activityFeed = merged)
+                }
             }
             refreshCloudStatus()
             _uiState.value.preferences.pairedCloakDevice?.let { refreshCloakCompanionState(it) }
             _uiState.update { it.copy(isRefreshing = false) }
+            syncHomeScreenWidget()
+            val pending = _uiState.value.pendingApprovalsCount
+            if (pending > 0) {
+                container.notificationCoordinator.notifyPendingApprovals(pending, "Review pending USDC & Cloak actions.")
+            }
         }
     }
 
     fun refreshCloudStatus() {
         viewModelScope.launch {
-            val veniceKey = container.secureVaultStore.getSecret(SecureVaultStore.KEY_VENICE_API_KEY)
-            if (!veniceKey.isNullOrBlank()) {
-                runCatching { container.veniceClient.getRateLimits(veniceKey) }.onSuccess { limits ->
-                    _uiState.update { it.copy(veniceRateLimits = limits) }
+            val veniceAuth = resolveVeniceAuth()
+            if (veniceAuth != null) {
+                runCatching { container.veniceClient.fetchBalance(veniceAuth) }.onSuccess { bal ->
+                    _uiState.update { it.copy(veniceBalance = bal) }
                 }
-                runCatching { container.veniceClient.listModels(veniceKey) }.onSuccess { remoteModels ->
-                    if (remoteModels.isNotEmpty()) {
-                        _uiState.update { state ->
-                            val merged = (state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(12))
-                            state.copy(availableModels = merged)
-                        }
+            }
+            runCatching { container.veniceClient.listModels() }.onSuccess { remoteModels ->
+                if (remoteModels.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14)
+                        state.copy(availableModels = merged)
                     }
                 }
             }
-            val addr = _uiState.value.smartAccountAddress
-            if (!addr.isNullOrBlank() && !_uiState.value.isPreviewSession) {
-                runCatching { container.veniceClient.getX402Balance(addr) }.onSuccess { bal ->
-                    _uiState.update { it.copy(veniceX402Balance = bal) }
+            runCatching { container.boundlessClient.listModels(_uiState.value.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
+                if (boundlessModels.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10)
+                        state.copy(availableModels = merged)
+                    }
                 }
             }
         }
     }
 
-    // --- Modal & Navigation Helpers ---
+    private suspend fun resolveVeniceAuth(): VeniceAuth? {
+        val apiKey = container.secureVaultStore.getSecret(SecureVaultStore.KEY_VENICE_API_KEY)
+        if (!apiKey.isNullOrBlank()) return VeniceAuth.ApiKey(apiKey)
+        val signer = container.authManager.buildVeniceWalletSigner()
+        if (signer != null) return VeniceAuth.Wallet(signer)
+        return null
+    }
+
+    // --- Modal & Navigation ---
 
     fun openModal(modal: ActiveModalSheet) {
         _uiState.update { it.copy(activeModal = modal) }
     }
 
     fun dismissModal() {
+        pendingReviewedCloudTurn = null
         _uiState.update { it.copy(activeModal = null, generatedPairingCode = null) }
     }
 
@@ -589,12 +714,47 @@ class RegentsAppViewModel(
     }
 
     fun setSelectedTab(index: Int) {
-        viewModelScope.launch {
-            container.preferencesRepository.setSelectedTabIndex(index)
-        }
+        viewModelScope.launch { container.preferencesRepository.setSelectedTabIndex(index) }
     }
 
-    // --- Universal QR & Deep-Link Router (All 4 Families) ---
+    fun openExternalUrl(url: String) {
+        _effects.tryEmit(RegentsUiEffect.OpenCustomTab(url))
+    }
+
+    // --- Universal QR & Deep-Link Router ---
+
+    fun handleAppDeepLink(rawUri: String) {
+        when (val link = RegentsAppLink.parse(rawUri)) {
+            RegentsAppLink.OpenChat -> {
+                dismissModal()
+                _effects.tryEmit(RegentsUiEffect.SwitchTab(0))
+            }
+            RegentsAppLink.OpenWallet -> {
+                dismissModal()
+                _effects.tryEmit(RegentsUiEffect.SwitchTab(1))
+            }
+            RegentsAppLink.OpenScanner -> openModal(ActiveModalSheet.UniversalScanner)
+            RegentsAppLink.OpenSendUsdc -> {
+                _effects.tryEmit(RegentsUiEffect.SwitchTab(1))
+                openModal(ActiveModalSheet.SendUsdc())
+            }
+            RegentsAppLink.OpenRequests -> {
+                dismissModal()
+                _effects.tryEmit(RegentsUiEffect.SwitchTab(3))
+            }
+            RegentsAppLink.OpenSettings -> {
+                dismissModal()
+                _effects.tryEmit(RegentsUiEffect.NavigateToSecondary("settings"))
+            }
+            RegentsAppLink.OnrampReturn -> {
+                dismissModal()
+                _effects.tryEmit(RegentsUiEffect.SwitchTab(1))
+                refreshAllLiveData()
+                postSnackbar("Returned from Coinbase — refreshing Base USDC balance")
+            }
+            is RegentsAppLink.ExternalOrQr -> handleQrOrDeepLink(link.raw)
+        }
+    }
 
     fun handleQrOrDeepLink(rawPayload: String) {
         dismissModal()
@@ -615,17 +775,11 @@ class RegentsAppViewModel(
                 openModal(ActiveModalSheet.PairAgent(initialCode = parsed.code))
             }
 
-            is RegentUniversalQR.Payload.CloakPairing -> {
-                pairCloakDesktop(parsed)
-            }
+            is RegentUniversalQR.Payload.CloakPairing -> pairCloakDesktop(parsed)
 
-            is RegentUniversalQR.Payload.RegentsAuth -> {
-                fetchQrAuthChallenge(parsed)
-            }
+            is RegentUniversalQR.Payload.RegentsAuth -> fetchQrAuthChallenge(parsed)
 
-            is RegentUniversalQR.Payload.Unsupported -> {
-                postSnackbar(parsed.reason)
-            }
+            is RegentUniversalQR.Payload.Unsupported -> postSnackbar(parsed.reason)
         }
     }
 
@@ -643,45 +797,65 @@ class RegentsAppViewModel(
     private fun fetchQrAuthChallenge(payload: RegentUniversalQR.Payload.RegentsAuth) {
         viewModelScope.launch {
             val details = if (_uiState.value.isPreviewSession) {
-                QrAuthChallengeDetails(
+                RegentQrSignInChallenge(
                     challengeId = payload.challengeId,
-                    product = if (payload.isCloakDeviceLink) "Cloak Desktop" else "regents.sh",
+                    target = if (payload.isCloakDeviceLink) "cloak_mac" else "regents_web",
                     origin = "https://${payload.sourceHost ?: "regents.sh"}",
-                    deviceLabel = "Desktop Browser / Cloak",
-                    scopes = listOf("session", "wallet:read"),
+                    deviceName = "Desktop Browser / Cloak",
+                    expiresAt = Instant.now().plusSeconds(300).toString(),
+                    status = "pending",
                 )
             } else {
-                runCatching { container.apiClient.getQrAuthChallenge(payload.challengeId) }.getOrElse { err ->
+                runCatching { container.apiClient.fetchQrAuthChallenge(payload.challengeId) }.getOrElse { err ->
                     postSnackbar("Could not load sign-in request: ${err.message}")
                     return@launch
                 }
             }
-            openModal(ActiveModalSheet.QrAuthApproval(details, payload.isCloakDeviceLink))
+            openModal(ActiveModalSheet.QrAuthApproval(details))
         }
     }
 
-    fun approveQrAuth(activity: FragmentActivity?, challengeId: String) {
+    fun submitQrAuthDecision(activity: FragmentActivity?, challengeId: String, approved: Boolean) {
         viewModelScope.launch {
-            val bio = BiometricGate.authenticate(activity, "Approve Sign-In", "Verify identity to authorize this device")
-            if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
-                postSnackbar("Sign-in approval cancelled")
-                return@launch
+            if (approved) {
+                val bio = BiometricGate.authenticate(activity, "Approve Sign-In", "Verify identity to authorize this device")
+                if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
+                    postSnackbar("Sign-in approval cancelled")
+                    return@launch
+                }
             }
             _uiState.update { it.copy(isSubmittingAction = true) }
             if (!_uiState.value.isPreviewSession) {
-                runCatching { container.apiClient.approveQrAuth(challengeId, biometricVerified = true) }
-                    .onFailure { err ->
-                        _uiState.update { it.copy(isSubmittingAction = false) }
-                        postSnackbar("Approval failed: ${err.message}")
-                        return@launch
-                    }
+                runCatching {
+                    container.apiClient.submitQrAuthDecision(
+                        challengeId = challengeId,
+                        decision = if (approved) "approve" else "deny",
+                        deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                        biometricVerified = approved,
+                    )
+                }.onFailure { err ->
+                    _uiState.update { it.copy(isSubmittingAction = false) }
+                    postSnackbar("Sign-in decision failed: ${err.message}")
+                    return@launch
+                }
             }
             _uiState.update { it.copy(isSubmittingAction = false, activeModal = null) }
-            postSnackbar("Device sign-in approved")
+            postSnackbar(if (approved) "Device sign-in approved" else "Device sign-in denied")
         }
     }
 
-    // --- Wallet, Send USDC, Ramps & Venice x402 ---
+    // --- Wallet, Send USDC, Ramps, Cloak Refill & Real Venice x402 EIP-3009 ---
+
+    fun openCloakRefill(target: CloakRefillTarget) {
+        _effects.tryEmit(RegentsUiEffect.SwitchTab(1))
+        openModal(
+            ActiveModalSheet.SendUsdc(
+                initialRecipient = target.depositAddress.value,
+                initialAmount = "10.00",
+                initialMemo = "Refill ${target.title} (${target.deviceName})",
+            )
+        )
+    }
 
     fun sendBaseUsdc(
         activity: FragmentActivity?,
@@ -721,23 +895,22 @@ class RegentsAppViewModel(
             val txResult = if (_uiState.value.isPreviewSession) {
                 Result.success("0x${UUID.randomUUID().toString().replace("-", "").padEnd(64, 'a')}")
             } else {
-                container.authManager.sendEthereumTransaction(
-                    to = BaseChain.USDC_CONTRACT,
-                    data = calldata,
-                )
+                container.authManager.sendEthereumTransaction(to = BaseChain.USDC_CONTRACT, data = calldata)
             }
 
             txResult.onSuccess { txHash ->
-                val newRecord = ActivityRecord(
+                val newRecord = UnifiedActivityItem(
                     id = "tx_${System.currentTimeMillis()}",
-                    kind = "payment",
+                    kind = if (memo.startsWith("Refill", ignoreCase = true)) "refill" else "payment_request",
                     title = "Sent to ${recipient.shortened}",
                     subtitle = memo.ifBlank { "Base Mainnet USDC" },
+                    status = "complete",
                     direction = "out",
-                    amountMicroUnits = amount.microUnits,
-                    status = "confirmed",
-                    counterparty = recipient.value,
+                    amountUSDC = amount.formattedDollars(includeSymbol = false),
+                    amountMicroUSDC = amount.microUnits,
+                    counterparty = recipient.shortened,
                     txHash = txHash,
+                    timestamp = Instant.now().toString(),
                 )
                 _uiState.update { state ->
                     state.copy(
@@ -748,6 +921,7 @@ class RegentsAppViewModel(
                         settlementBurstKey = System.currentTimeMillis(),
                     )
                 }
+                syncHomeScreenWidget()
                 postSnackbar("Sent ${amount.formattedWithTicker()} on Base")
             }.onFailure { err ->
                 _uiState.update { it.copy(isSubmittingAction = false) }
@@ -756,50 +930,71 @@ class RegentsAppViewModel(
         }
     }
 
-    fun startHostedRamp(direction: String, amount: BaseUSDC, paymentMethod: String) {
+    fun startHostedRamp(direction: RampDirection, amount: BaseUSDC, paymentMethod: String) {
         viewModelScope.launch {
-            val wallet = _uiState.value.smartAccountAddress ?: return@launch postSnackbar("Wallet address unavailable.")
+            val walletAddr = EvmAddress.parse(_uiState.value.smartAccountAddress)
+                ?: return@launch postSnackbar("Valid Base wallet address unavailable.")
             _uiState.update { it.copy(isSubmittingAction = true) }
-            val session = if (_uiState.value.isPreviewSession) {
-                RampSession(
-                    id = "ramp_${System.currentTimeMillis()}",
+
+            val checkoutUrl: String?
+            val tx: RampTransaction
+            if (_uiState.value.isPreviewSession) {
+                checkoutUrl = "https://pay.coinbase.com/buy/select-asset?addresses=%7B%22${walletAddr.value}%22%3A%5B%22base%22%5D%7D&assets=%5B%22USDC%22%5D"
+                tx = RampTransaction(
+                    id = UUID.randomUUID().toString().lowercase(),
                     direction = direction,
-                    amountMicroUnits = amount.microUnits,
-                    status = "checkout_opened",
-                    checkoutUrl = "https://pay.coinbase.com/buy/select-asset?addresses=%7B%22$wallet%22%3A%5B%22base%22%5D%7D&assets=%5B%22USDC%22%5D",
-                    walletAddress = wallet,
+                    method = RampMethod.COINBASE,
+                    status = "awaitingCheckout",
+                    amount = amount.formattedDollars(includeSymbol = false),
+                    amountSide = if (direction == RampDirection.BUY) RampAmountSide.FIAT else RampAmountSide.CRYPTO,
+                    paymentMethod = paymentMethod,
+                    walletAddress = walletAddr.value,
+                    createdAt = Instant.now().toString(),
+                    updatedAt = Instant.now().toString(),
+                    checkoutUrl = checkoutUrl,
                 )
             } else {
-                runCatching {
-                    val created = container.apiClient.createRamp(direction, amount.microUnits, paymentMethod, wallet)
-                    if (created.checkoutUrl != null) created else container.apiClient.startRampCheckout(created.id)
+                val res = runCatching {
+                    val token = container.apiClient.createCdpToken()
+                    val quoted = container.apiClient.quoteRamp(
+                        direction = direction,
+                        method = RampMethod.COINBASE,
+                        amount = amount,
+                        amountSide = if (direction == RampDirection.BUY) RampAmountSide.FIAT else RampAmountSide.CRYPTO,
+                        paymentMethod = paymentMethod,
+                        walletAccessToken = token,
+                    )
+                    val started = if (quoted.verifiedCheckoutUrl != null) quoted else container.apiClient.startRampCheckout(quoted.id)
+                    val resolvedUrl = started.verifiedCheckoutUrl ?: if (direction == RampDirection.BUY) {
+                        container.apiClient.createHostedOnrampSession(
+                            partnerUserRef = _uiState.value.currentAccount.privyUserId.ifBlank { walletAddr.canonical },
+                            destinationAddress = walletAddr,
+                        )
+                    } else null
+                    started to resolvedUrl
                 }.getOrElse { err ->
                     _uiState.update { it.copy(isSubmittingAction = false) }
                     postSnackbar("Could not open Coinbase checkout: ${err.message}")
                     return@launch
                 }
+                tx = res.first
+                checkoutUrl = res.second
             }
 
             container.database.rampSubmissionDao().upsert(
                 RampSubmissionEntity(
-                    rampId = session.id,
-                    direction = session.direction,
-                    amountMicroUnits = session.amountMicroUnits,
-                    status = session.status,
-                    txHash = session.txHash,
+                    rampId = tx.id,
+                    direction = tx.direction.wire,
+                    amountMicroUnits = amount.microUnits,
+                    status = tx.status,
+                    txHash = tx.transactionHash,
                     updatedAtEpochMs = System.currentTimeMillis(),
                 )
             )
             _uiState.update { state ->
-                state.copy(
-                    isSubmittingAction = false,
-                    activeModal = null,
-                    rampSessions = listOf(session) + state.rampSessions,
-                )
+                state.copy(isSubmittingAction = false, activeModal = null, rampSessions = listOf(tx) + state.rampSessions)
             }
-            session.checkoutUrl?.let { url ->
-                _effects.tryEmit(RegentsUiEffect.OpenCustomTab(url))
-            }
+            checkoutUrl?.let { _effects.tryEmit(RegentsUiEffect.OpenCustomTab(it)) }
         }
     }
 
@@ -807,68 +1002,106 @@ class RegentsAppViewModel(
         _effects.tryEmit(RegentsUiEffect.OpenCoinbaseApp)
     }
 
+    /**
+     * Real 2-step Venice Base USDC x402 top-up using EIP-3009 `TransferWithAuthorization` EIP-712
+     * signed by the Privy embedded wallet (`eth_signTypedData_v4`).
+     */
     fun topUpVeniceX402(activity: FragmentActivity?, amount: BaseUSDC) {
         viewModelScope.launch {
             val bio = BiometricGate.authenticate(
                 activity,
                 "Fund Venice Private TEE",
-                "Approve ${amount.formattedWithTicker()} x402 top-up",
+                "Sign EIP-3009 authorization for ${amount.formattedWithTicker()}",
             )
             if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) return@launch
 
             _uiState.update { it.copy(isSubmittingAction = true) }
-            val addr = _uiState.value.smartAccountAddress.orEmpty()
-            val updatedBalance = VeniceX402Balance(
-                address = addr,
-                balanceMicroUnits = (_uiState.value.veniceX402Balance?.balanceMicroUnits ?: 0L) + amount.microUnits,
-            )
-            _uiState.update { state ->
-                state.copy(
-                    isSubmittingAction = false,
-                    activeModal = null,
-                    smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
-                    veniceX402Balance = updatedBalance,
-                    settlementBurstKey = System.currentTimeMillis(),
+            if (_uiState.value.isPreviewSession) {
+                val updated = VeniceAccountBalance(
+                    usd = (_uiState.value.veniceBalance?.usd ?: 0.0) + amount.toBigDecimal().toDouble(),
+                    diem = _uiState.value.veniceBalance?.diem,
+                    canSpend = true,
                 )
+                _uiState.update { state ->
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
+                        veniceBalance = updated,
+                        settlementBurstKey = System.currentTimeMillis(),
+                    )
+                }
+                syncHomeScreenWidget()
+                postSnackbar("Added ${amount.formattedDollars()} to Venice x402 credits (workspace preview)")
+                return@launch
             }
-            postSnackbar("Added ${amount.formattedDollars()} to Venice x402 credits")
+
+            val signer = container.authManager.buildVeniceWalletSigner()
+            if (signer == null) {
+                _uiState.update { it.copy(isSubmittingAction = false) }
+                postSnackbar("Embedded Privy Base wallet required to sign EIP-3009 x402 authorization.")
+                return@launch
+            }
+
+            runCatching {
+                val terms = container.veniceClient.fetchTopUpTerms()
+                container.veniceClient.topUpWithBaseUsdc(amount, terms, signer)
+            }.onSuccess { receipt ->
+                _uiState.update { state ->
+                    state.copy(
+                        isSubmittingAction = false,
+                        activeModal = null,
+                        smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
+                        veniceBalance = VeniceAccountBalance(usd = receipt.newBalanceUsd, canSpend = true),
+                        settlementBurstKey = System.currentTimeMillis(),
+                    )
+                }
+                syncHomeScreenWidget()
+                postSnackbar("Credited $${"%.2f".format(receipt.creditedUsd)} to Venice x402")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSubmittingAction = false) }
+                postSnackbar("Venice x402 top-up failed: ${err.message}")
+            }
         }
     }
 
     fun exportActivityCsv() {
         viewModelScope.launch {
             val csv = if (_uiState.value.isPreviewSession) {
-                buildString {
-                    appendLine("id,kind,title,direction,amount_usdc,status")
-                    _uiState.value.activityFeed.forEach { a ->
-                        appendLine("${a.id},${a.kind},\"${a.title}\",${a.direction},${a.amount?.formattedDollars(false) ?: "0.00"},${a.status}")
-                    }
-                }
+                UnifiedActivityExporter.exportCsv(_uiState.value.activityFeed)
             } else {
-                runCatching { container.apiClient.exportActivityCsv() }.getOrElse {
-                    postSnackbar("CSV export failed: ${it.message}")
-                    return@launch
-                }
+                runCatching { container.apiClient.fetchUnifiedActivityCsv() }
+                    .getOrElse { UnifiedActivityExporter.exportCsv(_uiState.value.activityFeed) }
             }
             _effects.tryEmit(RegentsUiEffect.ShareText("Regents Activity CSV", csv))
         }
+    }
+
+    fun exportActivityJson() {
+        val jsonOut = UnifiedActivityExporter.exportJson(_uiState.value.activityFeed)
+        _effects.tryEmit(RegentsUiEffect.ShareText("Regents Activity JSON", jsonOut))
     }
 
     fun shareText(subject: String, text: String) {
         _effects.tryEmit(RegentsUiEffect.ShareText(subject, text))
     }
 
-    // --- Agents, Policies, Requests & Writing Orders ---
+    // --- Agents, Spend Guardrails, Payment Requests & Techtree Writing Orders ---
 
-    fun generateAgentPairingCode(label: String) {
+    fun generateAgentPairingCode(name: String, kind: AgentKind) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingAction = true) }
             val record = if (_uiState.value.isPreviewSession) {
                 val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
                 val code = (1..8).map { chars.random() }.joinToString("")
-                AgentPairingCodeRecord(code = "${code.take(4)}-${code.drop(4)}", label = label.ifBlank { null })
+                PairingCodeIssued(
+                    code = "${code.take(4)}-${code.drop(4)}",
+                    expiresAt = Instant.now().plusSeconds(600).toString(),
+                    name = name.ifBlank { kind.displayName },
+                    kind = kind.wire,
+                )
             } else {
-                runCatching { container.apiClient.createAgentPairingCode(label.ifBlank { null }) }.getOrElse {
+                runCatching { container.apiClient.createPairingCode(name, kind) }.getOrElse {
                     _uiState.update { s -> s.copy(isSubmittingAction = false) }
                     postSnackbar("Could not create pairing code: ${it.message}")
                     return@launch
@@ -885,12 +1118,13 @@ class RegentsAppViewModel(
                 AgentRecord(
                     id = "ag_${System.currentTimeMillis()}",
                     name = "Agent $code",
+                    kind = "muse",
                     walletAddress = "0x5555555555555555555555555555555555555555",
-                    paired = true,
-                    status = "active",
+                    trust = "paired",
+                    addedAt = Instant.now().toString(),
                 )
             } else {
-                runCatching { container.apiClient.confirmAgentPairingCode(code) }.getOrElse {
+                runCatching { container.apiClient.confirmPairing(code) }.getOrElse {
                     _uiState.update { s -> s.copy(isSubmittingAction = false) }
                     postSnackbar("Agent pairing failed: ${it.message}")
                     return@launch
@@ -908,32 +1142,26 @@ class RegentsAppViewModel(
     }
 
     fun toggleAgentPause(agent: AgentRecord) {
-        val nextStatus = if (agent.status.equals("paused", true)) "active" else "paused"
-        viewModelScope.launch {
-            if (!_uiState.value.isPreviewSession) {
-                runCatching { container.apiClient.updateAgent(agent.id, status = nextStatus) }
-            }
-            _uiState.update { state ->
-                state.copy(agents = state.agents.map { if (it.id == agent.id) it.copy(status = nextStatus) else it })
-            }
-        }
+        val current = _uiState.value.agentPolicies[agent.id]
+            ?: _uiState.value.globalSpendPolicy.copy(subjectId = agent.id, subjectName = agent.name)
+        saveSpendPolicy(current.copy(isPaused = !current.isPaused))
     }
 
     fun deleteAgent(agent: AgentRecord) {
         viewModelScope.launch {
             if (!_uiState.value.isPreviewSession) {
-                runCatching { container.apiClient.deleteAgent(agent.id) }
+                runCatching { container.apiClient.removeAgent(agent.id) }
             }
             _uiState.update { state -> state.copy(agents = state.agents.filterNot { it.id == agent.id }) }
             postSnackbar("Removed ${agent.name}")
         }
     }
 
-    fun saveSpendPolicy(policy: SpendPolicy) {
+    fun saveSpendPolicy(policy: RegentSpendPolicy) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingAction = true) }
             val saved = if (_uiState.value.isPreviewSession) {
-                policy
+                policy.copy(updatedAt = Instant.now().toString())
             } else {
                 runCatching { container.apiClient.upsertSpendPolicy(policy) }.getOrElse {
                     _uiState.update { s -> s.copy(isSubmittingAction = false) }
@@ -942,33 +1170,41 @@ class RegentsAppViewModel(
                 }
             }
             _uiState.update { state ->
-                if (saved.agentId == null) {
+                if (saved.subjectId == "global") {
                     state.copy(isSubmittingAction = false, activeModal = null, globalSpendPolicy = saved)
                 } else {
                     state.copy(
                         isSubmittingAction = false,
                         activeModal = null,
-                        agentPolicies = state.agentPolicies + (saved.agentId!! to saved),
+                        agentPolicies = state.agentPolicies + (saved.subjectId to saved),
                     )
                 }
             }
-            postSnackbar("Spend policy saved")
+            postSnackbar("Spend guardrails updated")
         }
     }
 
     fun approvePaymentRequest(activity: FragmentActivity?, request: PaymentRequestRecord) {
         viewModelScope.launch {
-            val bio = BiometricGate.authenticate(
-                activity,
-                "Approve Agent Payment",
-                "${request.agentName} · ${request.amount.formattedWithTicker()}",
-            )
-            if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
-                postSnackbar("Approval cancelled")
+            val policy = _uiState.value.agentPolicies[request.agentId] ?: _uiState.value.globalSpendPolicy
+            val decision = RegentSpendPolicy.evaluateOptional(policy, request.parsedAmount)
+            if (decision is SpendPolicyDecision.Deny) {
+                postSnackbar("Blocked by fail-closed spend guardrail (policy paused or invalid amount).")
                 return@launch
             }
-            val smartAcct = _uiState.value.smartAccountAddress
-                ?: return@launch postSnackbar("No smart account address.")
+            if (decision is SpendPolicyDecision.RequireBiometric) {
+                val bio = BiometricGate.authenticate(
+                    activity,
+                    "Approve Agent Payment",
+                    "${request.agentName} · ${request.parsedAmount.formattedWithTicker()}",
+                )
+                if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) {
+                    postSnackbar("Approval cancelled")
+                    return@launch
+                }
+            }
+            val smartAcct = EvmAddress.parse(_uiState.value.smartAccountAddress)
+                ?: return@launch postSnackbar("No valid smart account address.")
             val expectedRecipient = request.recipientAddress
                 ?: return@launch postSnackbar("Invalid recipient address on request.")
 
@@ -980,18 +1216,18 @@ class RegentsAppViewModel(
                     chainId = BaseChain.CHAIN_ID,
                     to = BaseChain.USDC_CONTRACT,
                     value = "0",
-                    data = request.amount.encodeErc20TransferCalldata(expectedRecipient),
-                    expectedSigner = smartAcct,
+                    data = request.parsedAmount.encodeErc20TransferCalldata(expectedRecipient),
+                    expectedSigner = smartAcct.value,
                 )
             } else {
-                runCatching { container.apiClient.preparePaymentRequest(request.id, smartAcct).prepared }.getOrElse {
+                runCatching { container.apiClient.preparePaymentRequest(request.id, smartAcct) }.getOrElse {
                     _uiState.update { s -> s.copy(isSubmittingAction = false) }
                     postSnackbar("Failed to prepare transfer: ${it.message}")
                     return@launch
                 }
             }
 
-            when (val check = prepared.validate(smartAcct, expectedRecipient, request.amount)) {
+            when (val check = prepared.validate(smartAcct.value, expectedRecipient, request.parsedAmount)) {
                 is PreparedUsdcTransfer.ValidationResult.Invalid -> {
                     _uiState.update { it.copy(isSubmittingAction = false) }
                     postSnackbar("Calldata verification failed: ${check.reason}")
@@ -1003,19 +1239,20 @@ class RegentsAppViewModel(
             val txHash = if (_uiState.value.isPreviewSession) {
                 "0x${UUID.randomUUID().toString().replace("-", "").padEnd(64, 'b')}"
             } else {
-                container.authManager.sendEthereumTransaction(prepared.to, prepared.data).getOrElse { err ->
+                val hash = container.authManager.sendEthereumTransaction(prepared.to, prepared.data).getOrElse { err ->
                     _uiState.update { it.copy(isSubmittingAction = false) }
                     postSnackbar("Signing failed: ${err.message}")
                     return@launch
-                }.also { hash ->
-                    runCatching { container.apiClient.markPaymentRequestPaid(request.id, hash) }
                 }
+                val walletAccessToken = runCatching { container.apiClient.createCdpToken() }.getOrDefault("")
+                runCatching { container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken) }
+                hash
             }
 
             _uiState.update { state ->
                 state.copy(
                     isSubmittingAction = false,
-                    smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(request.amount),
+                    smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(request.parsedAmount),
                     paymentRequests = state.paymentRequests.map {
                         if (it.id == request.id) it.copy(status = "paid", txHash = txHash) else it
                     },
@@ -1023,14 +1260,15 @@ class RegentsAppViewModel(
                     activeModal = null,
                 )
             }
-            postSnackbar("Approved & settled ${request.amount.formattedDollars()}")
+            syncHomeScreenWidget()
+            postSnackbar("Approved & settled ${request.parsedAmount.formattedDollars()}")
         }
     }
 
     fun declinePaymentRequest(request: PaymentRequestRecord) {
         viewModelScope.launch {
             if (!_uiState.value.isPreviewSession) {
-                runCatching { container.apiClient.declinePaymentRequest(request.id, "Declined on Android") }
+                runCatching { container.apiClient.declinePaymentRequest(request.id) }
             }
             _uiState.update { state ->
                 state.copy(
@@ -1040,6 +1278,7 @@ class RegentsAppViewModel(
                     },
                 )
             }
+            syncHomeScreenWidget()
             postSnackbar("Declined request from ${request.agentName}")
         }
     }
@@ -1053,20 +1292,21 @@ class RegentsAppViewModel(
         }
     }
 
-    fun createWritingOrder(title: String, baseModel: String, sampleCount: Int) {
+    fun createWritingModelDraft() {
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingAction = true) }
             val created = if (_uiState.value.isPreviewSession) {
-                TechtreeWritingOrder(
-                    id = "wo_${System.currentTimeMillis()}",
-                    title = title,
-                    status = "queued",
-                    baseModel = baseModel,
-                    sampleCount = sampleCount,
-                    priceMicroUnits = 5_000_000L,
+                val id = UUID.randomUUID().toString()
+                WritingModelOrder(
+                    id = id,
+                    handle = "@regent",
+                    product = WritingModelOrder.TWEET_WRITER_PRODUCT,
+                    stage = "needsExamples",
+                    quote = WritingModelOrder.Quote(totalMinor = 1500, currency = "USD", expiresAt = Instant.now().plusSeconds(3600).toString()),
+                    websiteURL = "https://regents.sh/techtree/account/orders/$id",
                 )
             } else {
-                runCatching { container.apiClient.createWritingOrder(title, baseModel, sampleCount) }.getOrElse {
+                runCatching { container.apiClient.createWritingOrder() }.getOrElse {
                     _uiState.update { s -> s.copy(isSubmittingAction = false) }
                     postSnackbar("Order failed: ${it.message}")
                     return@launch
@@ -1075,11 +1315,11 @@ class RegentsAppViewModel(
             _uiState.update { state ->
                 state.copy(isSubmittingAction = false, writingOrders = listOf(created) + state.writingOrders)
             }
-            postSnackbar("Writing model order queued")
+            postSnackbar("Created Techtree writing model draft")
         }
     }
 
-    // --- Chat, Local Tools, Privacy Shield & Attachments ---
+    // --- Chat, Pre-Send Cloud Review, Immutable Sent Receipts & Local Tools ---
 
     fun updateComposerText(text: String) {
         _uiState.update { it.copy(composerText = text) }
@@ -1100,9 +1340,7 @@ class RegentsAppViewModel(
     }
 
     fun deleteThread(threadId: String) {
-        viewModelScope.launch {
-            container.database.chatThreadDao().deleteById(threadId)
-        }
+        viewModelScope.launch { container.database.chatThreadDao().deleteById(threadId) }
     }
 
     fun attachDocument(uri: Uri) {
@@ -1132,8 +1370,9 @@ class RegentsAppViewModel(
 
         val prefs = state.preferences
         val route = prefs.activeRoute
-        if (prefs.privacyMode.prefersLocalOnly && route.isCloud && !allowTripwireOverride) {
-            postSnackbar("Strict Privacy Mode blocks cloud routes. Switch to On-Device or Cloak Desktop.")
+        val connectionsPolicy = prefs.privacyState.allowedConnectionsPolicy
+        if (route.isCloud && !connectionsPolicy.allowsRemoteAi) {
+            postSnackbar(connectionsPolicy.refusalMessage(route.displayName))
             return
         }
 
@@ -1145,7 +1384,7 @@ class RegentsAppViewModel(
             }
         }
 
-        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyMode.forcesPrivacyShield
+        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
         val decision = PrivacyShieldPolicy.prepareOutbound(
             rawText = combinedForScan,
             redactionMap = redactionMap,
@@ -1161,6 +1400,119 @@ class RegentsAppViewModel(
         }
 
         val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
+        val activeThread = state.activeThread ?: createDefaultThread(prefs)
+
+        // Build exact wire messages for cloud review & transmission:
+        // - NEVER sends USER.md or MEMORY.md to cloud!
+        // - Per-thread local-to-cloud privacy boundary: excludes prior local-only turns
+        //   (On-Device / Cloak Desktop) so private offline context never leaks when switching to cloud.
+        val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
+        var excludedLocalTurnCount = 0
+        val cloudEligibleHistory = if (route.isCloud) {
+            val recent = activeThread.messages.takeLast(12)
+            val kept = mutableListOf<ChatMessage>()
+            var idx = 0
+            while (idx < recent.size) {
+                val msg = recent[idx]
+                if (msg.role == ChatRole.USER && idx + 1 < recent.size && recent[idx + 1].role == ChatRole.ASSISTANT) {
+                    val reply = recent[idx + 1]
+                    val replyRoute = reply.route
+                    if (replyRoute != null && !replyRoute.isCloud) {
+                        excludedLocalTurnCount++
+                        idx += 2
+                        continue
+                    }
+                    kept += msg
+                    kept += reply
+                    idx += 2
+                } else {
+                    val msgRoute = msg.route
+                    if (msgRoute == null || msgRoute.isCloud) kept += msg
+                    idx++
+                }
+            }
+            kept.takeLast(8)
+        } else {
+            activeThread.messages.takeLast(8)
+        }
+
+        val wireMessages = buildList {
+            if (route.isCloud) {
+                val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
+                add(CloudWireMessage("0-system", "system", cloudSystem))
+            }
+            cloudEligibleHistory.forEachIndexed { idx, m ->
+                val redacted = m.redactedOutboundContent
+                val content = if (route.isCloud && redacted != null) redacted else m.content
+                add(CloudWireMessage("${idx + 1}-${m.role.name.lowercase()}", if (m.role == ChatRole.USER) "user" else "assistant", content))
+            }
+            add(CloudWireMessage("final-user", "user", ready.outboundText))
+        }
+
+        val preparedCloud = if (route.isCloud) {
+            PreparedCloudRequest.build(
+                threadId = activeThread.id,
+                route = route,
+                modelName = prefs.activeModelId,
+                wireMessages = wireMessages,
+                outgoingText = ready.outboundText,
+                redactionEntries = redactionMap.snapshot(),
+                priorTurnCount = cloudEligibleHistory.size / 2,
+                excludedLocalTurnCount = excludedLocalTurnCount,
+            )
+        } else null
+
+        if (route.isCloud && prefs.reviewBeforeCloudSend && preparedCloud != null) {
+            pendingReviewedCloudTurn = PendingCloudTurn(
+                prepared = preparedCloud,
+                rawPrompt = rawPrompt,
+                attachments = attachments,
+                redactionCount = ready.redactionCount,
+            )
+            _uiState.update {
+                it.copy(
+                    pendingTripwireHits = null,
+                    redactionSnapshot = redactionMap.snapshot(),
+                    activeModal = ActiveModalSheet.PreSendCloudReview(preparedCloud),
+                )
+            }
+            return
+        }
+
+        executePreparedTurn(
+            rawPrompt = rawPrompt,
+            outboundText = ready.outboundText,
+            attachments = attachments,
+            redactionCount = ready.redactionCount,
+            preparedCloud = preparedCloud,
+        )
+    }
+
+    fun approveReviewedCloudSend() {
+        val pending = pendingReviewedCloudTurn ?: return
+        pendingReviewedCloudTurn = null
+        _uiState.update { it.copy(activeModal = null) }
+        executePreparedTurn(
+            rawPrompt = pending.rawPrompt,
+            outboundText = pending.prepared.outgoingText,
+            attachments = pending.attachments,
+            redactionCount = pending.redactionCount,
+            preparedCloud = pending.prepared,
+        )
+    }
+
+    private fun executePreparedTurn(
+        rawPrompt: String,
+        outboundText: String,
+        attachments: List<ChatAttachment>,
+        redactionCount: Int,
+        preparedCloud: PreparedCloudRequest?,
+    ) {
+        val state = _uiState.value
+        val prefs = state.preferences
+        val route = prefs.activeRoute
+        val activeThread = state.activeThread ?: createDefaultThread(prefs)
+
         _uiState.update {
             it.copy(
                 composerText = "",
@@ -1170,19 +1522,17 @@ class RegentsAppViewModel(
             )
         }
 
-        val activeThread = state.activeThread ?: createDefaultThread(prefs)
         val now = System.currentTimeMillis()
         val userMsg = ChatMessage(
             id = "msg_u_$now",
             role = ChatRole.USER,
             content = rawPrompt.ifBlank { "Analyze attached document(s)." },
-            redactedOutboundContent = if (ready.redactionCount > 0) ready.outboundText else null,
-            redactionCount = ready.redactionCount,
+            redactedOutboundContent = if (redactionCount > 0) outboundText else null,
+            redactionCount = redactionCount,
             attachments = attachments,
             createdAtEpochMs = now,
         )
 
-        // Execute local Regents tools deterministically when prompt references wallet/agents/requests/policy
         val toolSnapshot = RegentsToolContextSnapshot(
             smartAccountAddress = state.smartAccountAddress,
             smartAccountUsdc = state.smartAccountUsdc,
@@ -1190,29 +1540,30 @@ class RegentsAppViewModel(
             agents = state.agents,
             pendingRequests = state.paymentRequests,
             spendPolicy = state.globalSpendPolicy,
-            hideBalances = prefs.privacyMode.hidesBalances,
+            hideBalances = prefs.privacyState.hideBalances,
         )
-        val toolTraces = RegentsToolExecutor.detectRelevantTools(rawPrompt)
-            .map { RegentsToolExecutor.execute(it, toolSnapshot) }
+        val initialToolTraces = if (!route.isCloud) {
+            RegentsToolExecutor.detectRelevantTools(rawPrompt).map { RegentsToolExecutor.execute(it, toolSnapshot) }
+        } else {
+            emptyList()
+        }
+        val collectedToolTraces = initialToolTraces.toMutableList()
+        val cloudToolDefs = RegentsToolKind.entries.map { OpenAiToolDefinition(it.toolName, it.description) }
 
         val assistantId = "msg_a_${now + 1}"
         val assistantPlaceholder = ChatMessage(
             id = assistantId,
             role = ChatRole.ASSISTANT,
             content = "",
-            redactionCount = ready.redactionCount,
+            redactionCount = redactionCount,
             route = route,
             modelId = prefs.activeModelId,
-            toolTraces = toolTraces,
+            toolTraces = initialToolTraces,
             createdAtEpochMs = now + 1,
             isStreaming = true,
         )
 
-        val updatedTitle = if (activeThread.messages.isEmpty()) {
-            userMsg.content.take(36)
-        } else {
-            activeThread.title
-        }
+        val updatedTitle = if (activeThread.messages.isEmpty()) userMsg.content.take(36) else activeThread.title
         val threadWithPending = activeThread.copy(
             title = updatedTitle,
             route = route,
@@ -1226,37 +1577,36 @@ class RegentsAppViewModel(
             _uiState.update { it.copy(isStreamingChat = true) }
             persistThread(threadWithPending)
 
-            val systemContext = buildString {
-                appendLine("You are Regents, a concise private AI assistant.")
-                if (state.userMdContent.isNotBlank()) {
-                    appendLine("User profile:\n${state.userMdContent.take(1_500)}")
-                }
-                if (state.memoryMdContent.isNotBlank()) {
-                    appendLine("Local notes:\n${state.memoryMdContent.take(1_500)}")
-                }
-                if (toolTraces.isNotEmpty()) {
-                    appendLine("Verified local Regents tool output:")
-                    toolTraces.forEach { appendLine("- ${it.toolName}: ${it.resultSummary}") }
-                }
-            }
-
-            val openAiMessages = buildList {
-                add(OpenAiChatMessage("system", systemContext))
-                activeThread.messages.takeLast(8).forEach { m ->
-                    val content = if (route.isCloud && m.redactedOutboundContent != null) {
-                        m.redactedOutboundContent!!
-                    } else {
-                        m.content
+            val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
+            val openAiMessages = if (route.isCloud && preparedCloud != null) {
+                // Strictly use the reviewed/redacted cloud wire messages (zero USER.md / MEMORY.md leak!)
+                preparedCloud.wireMessages.map { OpenAiChatMessage(it.role, it.content) }
+            } else {
+                val localSystem = buildString {
+                    appendLine(presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." })
+                    if (state.userMdContent.isNotBlank()) appendLine("User profile:\n${state.userMdContent.take(1_500)}")
+                    if (state.memoryMdContent.isNotBlank()) appendLine("Local notes:\n${state.memoryMdContent.take(1_500)}")
+                    if (initialToolTraces.isNotEmpty()) {
+                        appendLine("Verified local Regents tool output:")
+                        initialToolTraces.forEach { appendLine("- ${it.toolName}: ${it.resultSummary}") }
                     }
-                    add(OpenAiChatMessage(if (m.role == ChatRole.USER) "user" else "assistant", content))
                 }
-                add(OpenAiChatMessage("user", ready.outboundText))
+                buildList {
+                    add(OpenAiChatMessage("system", localSystem))
+                    activeThread.messages.takeLast(8).forEach { m ->
+                        add(OpenAiChatMessage(if (m.role == ChatRole.USER) "user" else "assistant", m.content))
+                    }
+                    add(OpenAiChatMessage("user", outboundText))
+                }
             }
 
             val startMs = System.currentTimeMillis()
-            val accumulated = StringBuilder()
+            val accumulatedText = StringBuilder()
+            val accumulatedReasoning = StringBuilder()
             var promptTokens: Int? = null
             var completionTokens: Int? = null
+            var costUsd: Double? = null
+            var sentReceipt: SentCloudReceipt? = null
             var errorMsg: String? = null
 
             try {
@@ -1266,49 +1616,132 @@ class RegentsAppViewModel(
                             ?: throw IllegalStateException("Pair Cloak Desktop in the Cloak Deck first.")
                         val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
                             ?: throw IllegalStateException("Missing Cloak bearer token; re-pair desktop.")
+                        val history = activeThread.messages
+                            .filter { !it.wasStopped && it.content.isNotBlank() && it.role != ChatRole.SYSTEM }
+                            .takeLast(12)
+                            .map { CloakChatHistoryEntry(if (it.role == ChatRole.USER) "user" else "assistant", it.content) }
                         val reply = container.cloakClient.sendChatTurn(
                             device = device,
                             bearerToken = token,
-                            request = CloakCompanionClient.ChatTurnRequest(
-                                prompt = ready.outboundText,
-                                threadId = activeThread.id,
-                                modelId = prefs.activeModelId,
+                            request = CloakChatTurnRequest(
+                                threadID = activeThread.cloakThreadId,
+                                prompt = outboundText,
+                                history = history,
+                                model = prefs.activeModelId.takeUnless { it == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID },
+                                maxTokens = prefs.inferenceParameters.maxTokens,
                             ),
                         )
-                        accumulated.append(reply.reply)
-                        promptTokens = reply.promptTokens
-                        completionTokens = reply.completionTokens
+                        accumulatedText.append(reply.answer)
                     }
 
                     InferenceRoute.VENICE_TEE -> {
-                        val apiKey = container.secureVaultStore.getSecret(SecureVaultStore.KEY_VENICE_API_KEY)
-                            ?: throw IllegalStateException("Add your Venice API key in Settings → Private Cloud Providers.")
-                        container.veniceClient.streamChat(apiKey, prefs.activeModelId, openAiMessages).collect { chunk ->
-                            if (chunk.deltaText.isNotEmpty()) {
-                                accumulated.append(chunk.deltaText)
-                                val display = redactionMap.restore(accumulated.toString())
-                                updateStreamingMessage(threadWithPending.id, assistantId, display, true)
+                        val auth = resolveVeniceAuth()
+                            ?: throw IllegalStateException("Add a Venice API key in Settings or sign in with Privy for x402 wallet auth.")
+                        val selectedModel = state.availableModels.firstOrNull { it.id == prefs.activeModelId }
+                        val advertisedTools = if (selectedModel?.supportsTools == false) emptyList() else cloudToolDefs
+                        val conversationMsgs = openAiMessages.toMutableList()
+
+                        for (round in 0..2) {
+                            var pendingCalls: List<OpenAiToolCall> = emptyList()
+                            container.veniceClient.streamChat(
+                                auth = auth,
+                                modelId = prefs.activeModelId,
+                                messages = conversationMsgs,
+                                parameters = prefs.inferenceParameters,
+                                tools = advertisedTools,
+                                onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
+                            ).collect { chunk ->
+                                if (chunk.reasoningDelta.isNotEmpty()) accumulatedReasoning.append(chunk.reasoningDelta)
+                                if (chunk.deltaText.isNotEmpty()) accumulatedText.append(chunk.deltaText)
+                                if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
+                                    updateStreamingMessage(
+                                        threadId = threadWithPending.id,
+                                        messageId = assistantId,
+                                        content = redactionMap.restore(accumulatedText.toString()),
+                                        reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                        toolTraces = collectedToolTraces.toList(),
+                                        streaming = true,
+                                    )
+                                }
+                                if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
+                                if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
+                                if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                                if (chunk.costUsd != null) costUsd = chunk.costUsd
                             }
-                            if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                            if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                            if (pendingCalls.isEmpty() || round == 2) break
+                            conversationMsgs += OpenAiChatMessage(role = "assistant", content = "", toolCalls = pendingCalls)
+                            pendingCalls.forEach { call ->
+                                val trace = RegentsToolExecutor.executeByName(call.name, toolSnapshot)
+                                collectedToolTraces += trace
+                                conversationMsgs += OpenAiChatMessage(
+                                    role = "tool",
+                                    name = call.name,
+                                    toolCallId = call.id,
+                                    content = trace.resultSummary,
+                                )
+                            }
+                            updateStreamingMessage(
+                                threadId = threadWithPending.id,
+                                messageId = assistantId,
+                                content = redactionMap.restore(accumulatedText.toString()),
+                                reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                toolTraces = collectedToolTraces.toList(),
+                                streaming = true,
+                            )
                         }
                     }
 
                     InferenceRoute.BOUNDLESS_MPP -> {
                         val apiKey = container.secureVaultStore.getSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY)
-                        container.boundlessClient.streamChat(
-                            gatewayUrl = prefs.boundlessGatewayUrl,
-                            apiKey = apiKey,
-                            modelId = prefs.activeModelId,
-                            messages = openAiMessages,
-                        ).collect { chunk ->
-                            if (chunk.deltaText.isNotEmpty()) {
-                                accumulated.append(chunk.deltaText)
-                                val display = redactionMap.restore(accumulated.toString())
-                                updateStreamingMessage(threadWithPending.id, assistantId, display, true)
+                        val conversationMsgs = openAiMessages.toMutableList()
+                        for (round in 0..2) {
+                            var pendingCalls: List<OpenAiToolCall> = emptyList()
+                            container.boundlessClient.streamChat(
+                                gatewayUrl = prefs.boundlessGatewayUrl,
+                                apiKey = apiKey,
+                                modelId = prefs.activeModelId,
+                                messages = conversationMsgs,
+                                parameters = prefs.inferenceParameters,
+                                tools = cloudToolDefs,
+                                onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
+                            ).collect { chunk ->
+                                if (chunk.reasoningDelta.isNotEmpty()) accumulatedReasoning.append(chunk.reasoningDelta)
+                                if (chunk.deltaText.isNotEmpty()) accumulatedText.append(chunk.deltaText)
+                                if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
+                                    updateStreamingMessage(
+                                        threadId = threadWithPending.id,
+                                        messageId = assistantId,
+                                        content = redactionMap.restore(accumulatedText.toString()),
+                                        reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                        toolTraces = collectedToolTraces.toList(),
+                                        streaming = true,
+                                    )
+                                }
+                                if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
+                                if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
+                                if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                                if (chunk.costUsd != null) costUsd = chunk.costUsd
                             }
-                            if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                            if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                            if (pendingCalls.isEmpty() || round == 2) break
+                            conversationMsgs += OpenAiChatMessage(role = "assistant", content = "", toolCalls = pendingCalls)
+                            pendingCalls.forEach { call ->
+                                val trace = RegentsToolExecutor.executeByName(call.name, toolSnapshot)
+                                collectedToolTraces += trace
+                                conversationMsgs += OpenAiChatMessage(
+                                    role = "tool",
+                                    name = call.name,
+                                    toolCallId = call.id,
+                                    content = trace.resultSummary,
+                                )
+                            }
+                            updateStreamingMessage(
+                                threadId = threadWithPending.id,
+                                messageId = assistantId,
+                                content = redactionMap.restore(accumulatedText.toString()),
+                                reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                toolTraces = collectedToolTraces.toList(),
+                                streaming = true,
+                            )
                         }
                     }
 
@@ -1318,12 +1751,20 @@ class RegentsAppViewModel(
                         container.onDeviceInferenceEngine.streamLocalReply(
                             model = model,
                             messages = openAiMessages,
-                            toolSummaries = toolTraces.map { "${it.toolName}: ${it.resultSummary}" },
+                            toolSummaries = initialToolTraces.map { "${it.toolName}: ${it.resultSummary}" },
                             telemetry = container.deviceTelemetry.snapshot(),
+                            parameters = prefs.inferenceParameters,
                         ).collect { chunk ->
                             if (chunk.deltaText.isNotEmpty()) {
-                                accumulated.append(chunk.deltaText)
-                                updateStreamingMessage(threadWithPending.id, assistantId, accumulated.toString(), true)
+                                accumulatedText.append(chunk.deltaText)
+                                updateStreamingMessage(
+                                    threadId = threadWithPending.id,
+                                    messageId = assistantId,
+                                    content = accumulatedText.toString(),
+                                    reasoning = null,
+                                    toolTraces = collectedToolTraces.toList(),
+                                    streaming = true,
+                                )
                             }
                             if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
                             if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
@@ -1334,8 +1775,12 @@ class RegentsAppViewModel(
                 errorMsg = e.message ?: "Inference failed."
             }
 
-            val finalText = redactionMap.restore(accumulated.toString())
+            val rawReply = accumulatedText.toString()
+            val restoredCount = redactionMap.snapshot().count { rawReply.contains(it.placeholder) }
+            val finalText = redactionMap.restore(rawReply)
+            val finalReceipt = sentReceipt?.copy(restoredPlaceholderCount = restoredCount)
             val latency = System.currentTimeMillis() - startMs
+
             val completedThread = (_uiState.value.threads.firstOrNull { it.id == threadWithPending.id } ?: threadWithPending)
                 .let { t ->
                     t.copy(
@@ -1343,8 +1788,12 @@ class RegentsAppViewModel(
                             if (m.id == assistantId) {
                                 m.copy(
                                     content = finalText.ifBlank { if (errorMsg != null) "Unable to complete request." else "" },
+                                    reasoningContent = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                    sentCloudReceipt = finalReceipt,
+                                    toolTraces = collectedToolTraces.toList(),
                                     promptTokens = promptTokens,
                                     completionTokens = completionTokens,
+                                    costUsd = costUsd,
                                     latencyMs = latency,
                                     isStreaming = false,
                                     errorMessage = errorMsg,
@@ -1371,20 +1820,34 @@ class RegentsAppViewModel(
             state.copy(
                 isStreamingChat = false,
                 threads = state.threads.map { t ->
-                    t.copy(messages = t.messages.map { m -> if (m.isStreaming) m.copy(isStreaming = false) else m })
+                    t.copy(messages = t.messages.map { m -> if (m.isStreaming) m.copy(isStreaming = false, wasStopped = true) else m })
                 },
             )
         }
     }
 
-    private fun updateStreamingMessage(threadId: String, messageId: String, content: String, streaming: Boolean) {
+    private fun updateStreamingMessage(
+        threadId: String,
+        messageId: String,
+        content: String,
+        reasoning: String?,
+        toolTraces: List<ToolCallTrace>,
+        streaming: Boolean,
+    ) {
         _uiState.update { state ->
             state.copy(
                 threads = state.threads.map { thread ->
                     if (thread.id != threadId) thread
                     else thread.copy(
                         messages = thread.messages.map { msg ->
-                            if (msg.id == messageId) msg.copy(content = content, isStreaming = streaming) else msg
+                            if (msg.id == messageId) {
+                                msg.copy(
+                                    content = content,
+                                    reasoningContent = reasoning,
+                                    toolTraces = toolTraces,
+                                    isStreaming = streaming,
+                                )
+                            } else msg
                         }
                     )
                 }
@@ -1430,24 +1893,20 @@ class RegentsAppViewModel(
                 container.cloakClient.pairDevice(
                     endpointUrl = payload.endpointUrl,
                     tailscaleUrl = payload.tailscaleUrl,
-                    pairingCode = payload.pairingCode,
+                    inviteToken = payload.pairingCode,
+                    fallbackDeviceName = payload.deviceName ?: "Cloak Desktop",
+                    fingerprint = payload.fingerprint,
+                    mobileDeviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
                 )
-            }.onSuccess { paired ->
-                val device = CloakPairedDevice(
-                    deviceId = paired.deviceId,
-                    deviceName = paired.deviceName.ifBlank { payload.deviceName ?: "Cloak Desktop" },
-                    endpointUrl = payload.endpointUrl,
-                    tailscaleUrl = paired.tailscaleUrl ?: payload.tailscaleUrl,
-                    platform = paired.platform,
-                    cloakVersion = paired.cloakVersion,
-                    fingerprint = paired.fingerprint ?: payload.fingerprint,
-                    pairedAtEpochMs = System.currentTimeMillis(),
-                )
-                container.secureVaultStore.putSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN, paired.bearerToken)
-                container.preferencesRepository.setPairedCloakDevice(device)
+            }.onSuccess { result ->
+                container.secureVaultStore.putSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN, result.bearerToken)
+                container.preferencesRepository.setPairedCloakDevice(result.device)
                 _uiState.update { it.copy(isSubmittingAction = false) }
-                postSnackbar("Paired Cloak Desktop (${device.deviceName})")
-                refreshCloakCompanionState(device)
+                postSnackbar(
+                    if (result.device.confirmed) "Paired Cloak Desktop (${result.device.deviceName})"
+                    else "Approve pairing on ${result.device.deviceName} to complete"
+                )
+                refreshCloakCompanionState(result.device)
             }.onFailure { err ->
                 _uiState.update { it.copy(isSubmittingAction = false) }
                 postSnackbar("Cloak pairing failed: ${err.message}")
@@ -1458,12 +1917,20 @@ class RegentsAppViewModel(
     private fun refreshCloakCompanionState(device: CloakPairedDevice) {
         viewModelScope.launch {
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
-            runCatching { container.cloakClient.getWalletsSummary(device, token) }
+            var active = device
+            if (!device.confirmed) {
+                runCatching { container.cloakClient.confirmDeviceStatus(device, token) }.onSuccess { updated ->
+                    active = updated
+                    container.preferencesRepository.setPairedCloakDevice(updated)
+                }
+            }
+            if (!active.confirmed) return@launch
+            runCatching { container.cloakClient.getWalletsSummary(active, token) }
                 .onSuccess { summary -> _uiState.update { it.copy(cloakWallets = summary) } }
-            runCatching { container.cloakClient.getPendingApprovals(device, token) }
+            runCatching { container.cloakClient.getPendingApprovals(active, token) }
                 .onSuccess { approvals -> _uiState.update { it.copy(cloakApprovals = approvals) } }
-            runCatching { container.cloakClient.listTransfers(device, token) }
-                .onSuccess { transfers -> _uiState.update { it.copy(cloakTransfers = transfers) } }
+            runCatching { container.cloakClient.fetchIncomingTranscripts(active, token) }
+                .onSuccess { list -> _uiState.update { it.copy(incomingCloakTranscripts = list) } }
         }
     }
 
@@ -1474,7 +1941,7 @@ class RegentsAppViewModel(
             runCatching { container.cloakClient.getWalletsSummary(device, token) }
                 .onSuccess { summary ->
                     _uiState.update { it.copy(cloakWallets = summary) }
-                    postSnackbar("Cloak wallets verified via HMAC-SHA256")
+                    postSnackbar("Cloak 5-rail wallets verified via HMAC-SHA256")
                 }
                 .onFailure { postSnackbar("Cloak wallet sync failed: ${it.message}") }
         }
@@ -1506,7 +1973,7 @@ class RegentsAppViewModel(
 
     fun verifyGuardianBiometric(activity: FragmentActivity?) {
         viewModelScope.launch {
-            when (val res = BiometricGate.authenticate(activity, "Verify Guardian Vault", "Confirm hardware biometrics")) {
+            when (BiometricGate.authenticate(activity, "Verify Guardian Vault", "Confirm hardware biometrics")) {
                 BiometricGate.Result.Authenticated -> _uiState.update {
                     it.copy(cloakGuardianStatus = "Biometric verification passed · Integrity confirmed")
                 }
@@ -1522,52 +1989,72 @@ class RegentsAppViewModel(
         }
     }
 
-    fun sendCloakTransfer(content: String) {
-        val device = _uiState.value.preferences.pairedCloakDevice ?: return
+    fun pushActiveThreadToCloakDesktop() {
+        val device = _uiState.value.preferences.pairedCloakDevice ?: return postSnackbar("Pair Cloak Desktop first.")
+        val thread = _uiState.value.activeThread ?: return
+        val transcript = CloakTranscript.fromChatThread(thread)
+        if (!transcript.validate()) {
+            postSnackbar("Active thread has no completed messages to hand off.")
+            return
+        }
         viewModelScope.launch {
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
-            runCatching { container.cloakClient.createTransfer(device, token, "note", "From Android", content) }
-                .onSuccess { item ->
-                    _uiState.update { it.copy(cloakTransfers = listOf(item) + it.cloakTransfers) }
-                    postSnackbar("Sent to Cloak Desktop")
-                }
-                .onFailure { postSnackbar("Transfer failed: ${it.message}") }
+            runCatching { container.cloakClient.sendTranscript(device, token, transcript) }
+                .onSuccess { postSnackbar("Pushed '${transcript.title}' to ${device.deviceName}") }
+                .onFailure { postSnackbar("Thread handoff failed: ${it.message}") }
         }
     }
 
-    fun deleteCloakTransfer(id: String) {
+    fun pullCloakTranscript(transcript: CloakTranscript) {
         val device = _uiState.value.preferences.pairedCloakDevice ?: return
         viewModelScope.launch {
-            val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
-            runCatching { container.cloakClient.deleteTransfer(device, token, id) }
-            _uiState.update { it.copy(cloakTransfers = it.cloakTransfers.filterNot { t -> t.id == id }) }
+            val imported = transcript.toLocalChatThread()
+            persistThread(imported)
+            _uiState.update { state ->
+                state.copy(
+                    activeThreadId = imported.id,
+                    incomingCloakTranscripts = state.incomingCloakTranscripts.filterNot { it.id == transcript.id },
+                )
+            }
+            val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+            if (token != null) {
+                runCatching { container.cloakClient.acknowledgeTransfer(device, token, transcript.id) }
+            }
+            postSnackbar("Imported '${transcript.title}' from Cloak Desktop")
         }
     }
 
-    fun submitCloakApprovalDecision(activity: FragmentActivity?, approvalId: String, approved: Boolean) {
+    fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) {
         val device = _uiState.value.preferences.pairedCloakDevice ?: return
         viewModelScope.launch {
             if (approved) {
-                val bio = BiometricGate.authenticate(activity, "Approve Desktop Action", "Verify identity for Cloak Desktop")
+                val bio = BiometricGate.authenticate(activity, "Approve Desktop Action", "Verify identity for ${approval.deviceName}")
                 if (bio is BiometricGate.Result.Cancelled || bio is BiometricGate.Result.Failed) return@launch
             }
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             _uiState.update { it.copy(isSubmittingAction = true) }
-            runCatching {
-                container.cloakClient.submitApprovalDecision(device, token, approvalId, approved, biometricVerified = approved)
-            }.onSuccess {
-                _uiState.update { state ->
-                    state.copy(
-                        isSubmittingAction = false,
-                        activeModal = null,
-                        cloakApprovals = state.cloakApprovals.filterNot { it.id == approvalId },
-                    )
+            val decisionBody = CloakRemoteApprovalDecisionRequest(
+                decision = if (approved) "approved" else "rejected",
+                challengeNonce = approval.challengeNonce.ifBlank { approval.id },
+                biometricVerified = approved,
+                decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
+            )
+            runCatching { container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(
+                            isSubmittingAction = false,
+                            activeModal = null,
+                            cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
+                        )
+                    }
+                    syncHomeScreenWidget()
+                    postSnackbar(if (approved) "Approved on ${approval.deviceName}" else "Rejected on ${approval.deviceName}")
                 }
-                postSnackbar(if (approved) "Approved on Cloak Desktop" else "Denied on Cloak Desktop")
-            }.onFailure { err ->
-                _uiState.update { it.copy(isSubmittingAction = false) }
-                postSnackbar("Decision failed: ${err.message}")
-            }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isSubmittingAction = false) }
+                    postSnackbar("Decision failed: ${err.message}")
+                }
         }
     }
 
@@ -1575,13 +2062,11 @@ class RegentsAppViewModel(
         val device = _uiState.value.preferences.pairedCloakDevice ?: return
         viewModelScope.launch {
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-            if (token != null) {
-                runCatching { container.cloakClient.unpairDevice(device, token) }
-            }
+            if (token != null) runCatching { container.cloakClient.unpairDevice(device, token) }
             container.secureVaultStore.removeSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
             container.preferencesRepository.setPairedCloakDevice(null)
             _uiState.update {
-                it.copy(cloakWallets = null, cloakApprovals = emptyList(), cloakTransfers = emptyList())
+                it.copy(cloakWallets = null, cloakApprovals = emptyList(), incomingCloakTranscripts = emptyList())
             }
             postSnackbar("Unpaired Cloak Desktop")
         }
@@ -1603,9 +2088,7 @@ class RegentsAppViewModel(
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             _uiState.update { it.copy(isSubmittingAction = true) }
             runCatching { container.cloakClient.startScreenshotSearch(device, token, query, folderId) }
-                .onSuccess { session ->
-                    _uiState.update { it.copy(isSubmittingAction = false, screenshotSearchSession = session) }
-                }
+                .onSuccess { session -> _uiState.update { it.copy(isSubmittingAction = false, screenshotSearchSession = session) } }
                 .onFailure { err ->
                     _uiState.update { it.copy(isSubmittingAction = false) }
                     postSnackbar("Screenshot search failed: ${err.message}")
@@ -1618,10 +2101,8 @@ class RegentsAppViewModel(
         viewModelScope.launch {
             val token = container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             runCatching { container.cloakClient.fetchScreenshotResultBytes(device, token, searchId, resultId) }
-                .onSuccess { bytes ->
-                    _uiState.update { it.copy(screenshotPreviews = it.screenshotPreviews + (resultId to bytes)) }
-                }
-                .onFailure { postSnackbar("Preview blocked or failed: ${it.message}") }
+                .onSuccess { bytes -> _uiState.update { it.copy(screenshotPreviews = it.screenshotPreviews + (resultId to bytes)) } }
+                .onFailure { postSnackbar("Preview failed: ${it.message}") }
         }
     }
 
@@ -1634,14 +2115,32 @@ class RegentsAppViewModel(
         }
     }
 
-    // --- Settings & Preferences ---
+    // --- Privacy State Machine, Sampling Controls, Local Model Download & Settings ---
 
-    fun setPrivacyMode(mode: RegentUniversalPrivacyMode) {
-        viewModelScope.launch { container.preferencesRepository.setPrivacyMode(mode) }
+    fun setMasterPrivacyEnabled(enabled: Boolean) {
+        val next = _uiState.value.preferences.privacyState.withMasterEnabled(enabled)
+        viewModelScope.launch { container.preferencesRepository.setPrivacyState(next) }
+    }
+
+    fun setPrivacySubsystem(subsystem: RegentPrivacySubsystem, enabled: Boolean) {
+        val next = _uiState.value.preferences.privacyState.withSubsystem(subsystem, enabled)
+        viewModelScope.launch { container.preferencesRepository.setPrivacyState(next) }
     }
 
     fun setPrivacyShieldEnabled(enabled: Boolean) {
         viewModelScope.launch { container.preferencesRepository.setPrivacyShieldEnabled(enabled) }
+    }
+
+    fun setReviewBeforeCloudSend(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesRepository.setReviewBeforeCloudSend(enabled) }
+    }
+
+    fun updateInferenceParameters(params: InferenceParameters) {
+        viewModelScope.launch { container.preferencesRepository.setInferenceParameters(params) }
+    }
+
+    fun selectSystemPromptPreset(presetId: String) {
+        viewModelScope.launch { container.preferencesRepository.setSystemPromptPresetId(presetId) }
     }
 
     fun setBiometricAppLock(enabled: Boolean) {
@@ -1702,8 +2201,46 @@ class RegentsAppViewModel(
         }
     }
 
+    fun downloadLocalModel(modelId: String) {
+        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
+        modelDownloadJob?.cancel()
+        modelDownloadJob = viewModelScope.launch {
+            try {
+                container.onDeviceInferenceEngine.downloadModel(descriptor).collect { progressState ->
+                    _uiState.update { s ->
+                        s.copy(
+                            localModelStates = s.localModelStates.map { if (it.modelId == modelId) progressState else it }
+                        )
+                    }
+                    container.notificationCoordinator.updateModelDownloadProgress(
+                        modelId = modelId,
+                        progressPercent = (progressState.progress * 100).toInt(),
+                        statusText = progressState.statusLabel,
+                    )
+                }
+                postSnackbar("Installed $modelId locally")
+            } catch (e: Exception) {
+                container.notificationCoordinator.clearModelDownloadProgress()
+                refreshLocalModelStates()
+                postSnackbar("Download stopped: ${e.message}")
+            }
+        }
+    }
+
+    fun cancelLocalModelDownload() {
+        modelDownloadJob?.cancel()
+        modelDownloadJob = null
+        container.notificationCoordinator.clearModelDownloadProgress()
+        refreshLocalModelStates()
+    }
+
     fun deleteLocalModel(modelId: String) {
         container.onDeviceInferenceEngine.deleteInstalledModel(modelId)
+        refreshLocalModelStates()
+        postSnackbar("Removed local model weights")
+    }
+
+    private fun refreshLocalModelStates() {
         _uiState.update {
             it.copy(
                 localModelStates = DefaultModels.curatedModels
@@ -1711,17 +2248,15 @@ class RegentsAppViewModel(
                     .map { m -> container.onDeviceInferenceEngine.inspectState(m) }
             )
         }
-        postSnackbar("Removed local model weights")
     }
 
     fun clearExitDiagnostics() {
-        viewModelScope.launch {
-            container.database.exitDiagnosticDao().clearAll()
-        }
+        viewModelScope.launch { container.database.exitDiagnosticDao().clearAll() }
     }
 
     override fun onCleared() {
-        super.onCleared()
+        modelDownloadJob?.cancel()
+        container.onDeviceInferenceEngine.close()
         container.cloakNsdDiscovery.stopDiscovery()
         container.speechController.stop()
     }

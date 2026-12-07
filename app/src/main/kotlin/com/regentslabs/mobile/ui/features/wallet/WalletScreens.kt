@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -41,7 +40,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,15 +56,17 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.regentslabs.mobile.core.model.ActivityRecord
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.EvmAddress
-import com.regentslabs.mobile.core.model.RampOption
-import com.regentslabs.mobile.core.model.RampSession
+import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RampOptions
+import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentFundingWaterfallPolicy
-import com.regentslabs.mobile.core.model.VeniceX402Balance
+import com.regentslabs.mobile.core.model.UnifiedActivityItem
+import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
@@ -89,8 +89,8 @@ fun WalletTabScreen(
     smartAccountUsdc: BaseUSDC,
     connectedVaults: List<WalletSummaryItem>,
     cloakWallets: CloakWalletsSummaryResponse?,
-    veniceX402Balance: VeniceX402Balance?,
-    recentActivity: List<ActivityRecord>,
+    veniceBalance: VeniceAccountBalance?,
+    recentActivity: List<UnifiedActivityItem>,
     hideBalances: Boolean,
     showExpressFundingBanner: Boolean,
     isRefreshing: Boolean,
@@ -104,29 +104,22 @@ fun WalletTabScreen(
     onOpenConnectedVaults: () -> Unit,
     onOpenVeniceTopUp: () -> Unit,
     onOpenFullActivity: () -> Unit,
+    onOpenBaseScanUrl: (String) -> Unit,
     onDismissExpressFunding: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
     val totalConnected = connectedVaults.fold(BaseUSDC.ZERO) { acc, w -> acc + w.usdc } +
-        (cloakWallets?.wallets?.fold(BaseUSDC.ZERO) { acc, w -> acc + w.usdc } ?: BaseUSDC.ZERO)
+        (cloakWallets?.totalSpendableUsdc ?: BaseUSDC.ZERO)
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Hero Balance Card
         item {
             Box(contentAlignment = Alignment.Center) {
-                RegentCard(
-                    borderColor = chapter.key.copy(alpha = 0.28f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                RegentCard(borderColor = chapter.key.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         RegentSectionEyebrow(text = "Base USDC · Smart Account", accent = chapter.key, modifier = Modifier.weight(1f))
                         IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
                             Icon(
@@ -145,10 +138,7 @@ fun WalletTabScreen(
                         color = RegentColors.Chrome,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = EvmAddress.parse(smartAccountAddress)?.shortened ?: "Provisioning Base account",
                             style = RegentType.Mono,
@@ -158,10 +148,7 @@ fun WalletTabScreen(
                     }
 
                     Spacer(Modifier.height(18.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WalletQuickAction("Send", Icons.AutoMirrored.Rounded.CallMade, chapter.key, onOpenSend, Modifier.weight(1f))
                         WalletQuickAction("Receive", Icons.AutoMirrored.Rounded.CallReceived, chapter.key, onOpenReceive, Modifier.weight(1f))
                         WalletQuickAction("Add", Icons.Rounded.Add, chapter.key, onOpenOnramp, Modifier.weight(1f))
@@ -172,18 +159,10 @@ fun WalletTabScreen(
             }
         }
 
-        // Express Funding Onboarding Card (when balance is $0)
         if (showExpressFundingBanner && smartAccountUsdc.isZero) {
             item {
-                RegentCard(
-                    containerColor = chapter.glowRest.copy(alpha = 0.72f),
-                    borderColor = chapter.key.copy(alpha = 0.45f),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                RegentCard(containerColor = chapter.glowRest.copy(alpha = 0.72f), borderColor = chapter.key.copy(alpha = 0.45f)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         RegentSectionEyebrow(text = "Express Base Funding", accent = chapter.key, modifier = Modifier.weight(1f))
                         IconButton(onClick = onDismissExpressFunding, modifier = Modifier.size(24.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = RegentColors.TextMuted, modifier = Modifier.size(16.dp))
@@ -203,39 +182,27 @@ fun WalletTabScreen(
                             contentColor = RegentColors.OnAccent,
                             modifier = Modifier.weight(1f),
                         )
-                        RegentSecondaryButton(
-                            text = "Scan QR",
-                            icon = Icons.Rounded.QrCodeScanner,
-                            onClick = onOpenScanner,
-                        )
+                        RegentSecondaryButton(text = "Scan QR", icon = Icons.Rounded.QrCodeScanner, onClick = onOpenScanner)
                     }
                 }
             }
         }
 
-        // Connected Vaults & Cloak Wallets Summary
         item {
             RegentCard(onClick = onOpenConnectedVaults, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(chapter.keyTintFill),
+                            modifier = Modifier.size(36.dp).clip(CircleShape).background(chapter.keyTintFill),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = chapter.key, modifier = Modifier.size(18.dp))
                         }
                         Column {
-                            Text(text = "Connected Vaults", style = RegentType.SemiBold)
+                            Text(text = "Connected Vaults & Cloak Rails", style = RegentType.SemiBold)
                             Text(
-                                text = "${connectedVaults.size + (cloakWallets?.wallets?.size ?: 0)} linked vault(s)" +
-                                    if (cloakWallets?.signatureVerified == true) " · Cloak HMAC verified" else "",
+                                text = "${connectedVaults.size} vault(s)" +
+                                    if (cloakWallets?.signatureVerified == true) " · Cloak 5-rail HMAC verified" else "",
                                 style = RegentType.Caption,
                             )
                         }
@@ -249,46 +216,35 @@ fun WalletTabScreen(
             }
         }
 
-        // Venice x402 Private Inference Credits
         item {
             RegentCard(onClick = onOpenVeniceTopUp, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(RegentColors.Success.copy(alpha = 0.14f)),
+                            modifier = Modifier.size(36.dp).clip(CircleShape).background(RegentColors.Success.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.Bolt, contentDescription = null, tint = RegentColors.Success, modifier = Modifier.size(18.dp))
                         }
                         Column {
                             Text(text = "Venice x402 Credits", style = RegentType.SemiBold)
-                            Text(text = "Pay-as-you-go Base USDC for TEE private AI", style = RegentType.Caption)
+                            Text(text = "EIP-3009 Base USDC top-up for zero-retention AI", style = RegentType.Caption)
                         }
                     }
                     RegentStatusPill(
-                        label = if (hideBalances) "••••" else (veniceX402Balance?.balance?.formattedDollars() ?: "Top Up"),
+                        label = if (hideBalances) "••••" else (veniceBalance?.usdUsdc?.formattedDollars() ?: "Top Up"),
                         color = RegentColors.Success,
                     )
                 }
             }
         }
 
-        // Recent Activity Preview
         item {
             RegentSectionEyebrow(
                 text = "Recent Activity",
                 accent = chapter.key,
                 trailing = {
-                    TextButton(onClick = onOpenFullActivity) {
-                        Text("View all", color = chapter.key)
-                    }
+                    TextButton(onClick = onOpenFullActivity) { Text("View all", color = chapter.key) }
                 },
             )
         }
@@ -303,7 +259,7 @@ fun WalletTabScreen(
             }
         } else {
             items(recentActivity.take(6), key = { it.id }) { item ->
-                ActivityRowCard(item = item, hideBalances = hideBalances)
+                ActivityRowCard(item = item, hideBalances = hideBalances, onOpenBaseScanUrl = onOpenBaseScanUrl)
             }
         }
     }
@@ -334,31 +290,35 @@ private fun WalletQuickAction(
 
 @Composable
 fun ActivityRowCard(
-    item: ActivityRecord,
+    item: UnifiedActivityItem,
     hideBalances: Boolean,
+    onOpenBaseScanUrl: (String) -> Unit,
 ) {
-    val isIn = item.direction.equals("in", ignoreCase = true)
-    val amountColor = if (isIn) RegentColors.Success else RegentColors.Chrome
-    RegentCard(contentPadding = PaddingValues(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    val amountColor = if (item.isInbound) RegentColors.Success else RegentColors.Chrome
+    val baseScan = item.verifiedBaseScanUrl
+    RegentCard(
+        contentPadding = PaddingValues(14.dp),
+        onClick = baseScan?.let { url -> { onOpenBaseScanUrl(url) } },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = item.title, style = RegentType.SemiBold)
-                if (item.subtitle.isNotBlank()) {
-                    Text(text = item.subtitle, style = RegentType.Caption)
+                item.subtitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(text = it, style = RegentType.Caption)
                 }
-                Text(text = "${item.kind.uppercase()} · ${item.status}", style = RegentType.Caption, color = RegentColors.TextSubtle)
-            }
-            item.amount?.let { amt ->
                 Text(
-                    text = if (hideBalances) "••••" else "${if (isIn) "+" else "-"}${amt.formattedDollars()}",
-                    style = RegentType.Mono,
-                    color = amountColor,
+                    text = "${item.kind.replace('_', ' ').uppercase()} · ${item.status}" +
+                        if (baseScan != null) " · BaseScan ↗" else "",
+                    style = RegentType.Caption,
+                    color = RegentColors.TextSubtle,
                 )
             }
+            Text(
+                text = if (hideBalances) "••••" else item.formattedSignedAmount,
+                style = RegentType.Mono,
+                color = amountColor,
+            )
         }
     }
 }
@@ -391,13 +351,7 @@ fun SendUsdcSheet(
             smartAccountBalance = smartAccountUsdc,
             connectedVaults = connectedVaults.mapNotNull { w ->
                 EvmAddress.parse(w.address)?.let { addr ->
-                    RegentFundingWaterfallPolicy.VaultCandidate(
-                        id = w.address,
-                        label = w.label,
-                        address = addr,
-                        baseUsdcBalance = w.usdc,
-                        source = w.source,
-                    )
+                    RegentFundingWaterfallPolicy.VaultCandidate(w.address, w.label, addr, w.usdc, w.source)
                 }
             },
         )
@@ -418,10 +372,7 @@ fun SendUsdcSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RegentSectionEyebrow(text = "Send Base USDC", accent = chapter.key)
-            Text(
-                text = "Available: ${smartAccountUsdc.formattedWithTicker()}",
-                style = RegentType.Caption,
-            )
+            Text(text = "Available: ${smartAccountUsdc.formattedWithTicker()}", style = RegentType.Caption)
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -449,11 +400,7 @@ fun SendUsdcSheet(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("5.00", "10.00", "25.00").forEach { preset ->
-                    RegentStatusPill(
-                        label = "$$preset",
-                        color = chapter.key,
-                        onClick = { amountInput = preset },
-                    )
+                    RegentStatusPill(label = "$$preset", color = chapter.key, onClick = { amountInput = preset })
                 }
                 if (smartAccountUsdc.isPositive) {
                     RegentStatusPill(
@@ -477,7 +424,7 @@ fun SendUsdcSheet(
                 is RegentFundingWaterfallPolicy.FundingPlan.TransferFromVault -> {
                     RegentCard(containerColor = RegentColors.Warning.copy(alpha = 0.12f), borderColor = RegentColors.Warning.copy(alpha = 0.35f)) {
                         Text(
-                            text = "Shortfall of ${plan.shortfall.formattedDollars()} on smart account. Top up from connected vault '${plan.recommendedVault.label}' (${plan.recommendedVault.baseUsdcBalance.formattedDollars()}) or add funds.",
+                            text = "Shortfall of ${plan.shortfall.formattedDollars()} on smart account. Top up from '${plan.recommendedVault.label}' (${plan.recommendedVault.baseUsdcBalance.formattedDollars()}) or add funds.",
                             style = RegentType.Caption,
                             color = RegentColors.Warning,
                         )
@@ -485,18 +432,11 @@ fun SendUsdcSheet(
                 }
                 is RegentFundingWaterfallPolicy.FundingPlan.FundViaOnramp -> {
                     RegentCard(containerColor = RegentColors.Warning.copy(alpha = 0.12f), borderColor = RegentColors.Warning.copy(alpha = 0.35f)) {
-                        Text(
-                            text = "You need ${plan.shortfall.formattedDollars()} more Base USDC.",
-                            style = RegentType.Caption,
-                            color = RegentColors.Warning,
-                        )
+                        Text(text = "You need ${plan.shortfall.formattedDollars()} more Base USDC.", style = RegentType.Caption, color = RegentColors.Warning)
                         Spacer(Modifier.height(8.dp))
                         RegentPrimaryButton(
                             text = "Add ${plan.suggestedTopUpAmount.formattedDollars()} via Coinbase",
-                            onClick = {
-                                onDismiss()
-                                onOpenOnrampForShortfall(plan.suggestedTopUpAmount)
-                            },
+                            onClick = { onDismiss(); onOpenOnrampForShortfall(plan.suggestedTopUpAmount) },
                             accentColor = chapter.key,
                             contentColor = RegentColors.OnAccent,
                             modifier = Modifier.fillMaxWidth(),
@@ -516,9 +456,7 @@ fun SendUsdcSheet(
                 enabled = canSubmit,
                 isLoading = isSubmitting,
                 onCommit = {
-                    if (parsedRecipient != null && parsedAmount != null) {
-                        onSend(parsedRecipient, parsedAmount, memoInput.trim())
-                    }
+                    if (parsedRecipient != null && parsedAmount != null) onSend(parsedRecipient, parsedAmount, memoInput.trim())
                 },
             )
         }
@@ -554,11 +492,7 @@ fun ReceiveUsdcSheet(
         ) {
             RegentSectionEyebrow(text = "Receive Base USDC", accent = chapter.key)
             QrCodeImage(payload = eip681Payload, size = 216.dp)
-            Text(
-                text = smartAccountAddress,
-                style = RegentType.Mono,
-                color = RegentColors.Prose,
-            )
+            Text(text = smartAccountAddress, style = RegentType.Mono, color = RegentColors.Prose)
             Text(
                 text = "Send only USDC on Base Mainnet (Chain ID 8453) to this smart account address.",
                 style = RegentType.Caption,
@@ -593,6 +527,7 @@ fun ConnectedVaultsSheet(
     cloakWallets: CloakWalletsSummaryResponse?,
     hideBalances: Boolean,
     onRefreshCloakWallets: () -> Unit,
+    onRefillCloakTarget: (CloakRefillTarget) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -610,9 +545,7 @@ fun ConnectedVaultsSheet(
                 .fillMaxWidth()
                 .padding(bottom = 28.dp),
         ) {
-            item {
-                RegentSectionEyebrow(text = "Connected Vaults & Wallets", accent = chapter.key)
-            }
+            item { RegentSectionEyebrow(text = "Connected Vaults & Cloak 5-Rail Summary", accent = chapter.key) }
             item {
                 RegentCard(containerColor = RegentColors.Bg, borderColor = chapter.key.copy(alpha = 0.4f)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -620,11 +553,7 @@ fun ConnectedVaultsSheet(
                             Text("Primary Smart Account", style = RegentType.SemiBold)
                             Text(EvmAddress.parse(smartAccountAddress)?.shortened ?: "Not set", style = RegentType.Mono, color = RegentColors.TextMuted)
                         }
-                        Text(
-                            if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(),
-                            style = RegentType.SemiBold,
-                            color = chapter.key,
-                        )
+                        Text(if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(), style = RegentType.SemiBold, color = chapter.key)
                     }
                 }
             }
@@ -635,38 +564,65 @@ fun ConnectedVaultsSheet(
                             Text(vault.label, style = RegentType.SemiBold)
                             Text(EvmAddress.parse(vault.address)?.shortened ?: vault.address, style = RegentType.Mono, color = RegentColors.TextMuted)
                         }
-                        Text(
-                            if (hideBalances) "••••" else vault.usdc.formattedDollars(),
-                            style = RegentType.SemiBold,
-                        )
+                        Text(if (hideBalances) "••••" else vault.usdc.formattedDollars(), style = RegentType.SemiBold)
                     }
                 }
             }
+
             if (cloakWallets != null) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = RegentColors.Success, modifier = Modifier.size(16.dp))
-                            Text("Cloak Desktop (${cloakWallets.deviceName})", style = RegentType.SectionHeader, color = RegentColors.Success)
+                            Text("Cloak (${cloakWallets.deviceName})", style = RegentType.SectionHeader, color = RegentColors.Success)
                         }
-                        TextButton(onClick = onRefreshCloakWallets) {
-                            Text("Sync", color = chapter.key)
-                        }
+                        TextButton(onClick = onRefreshCloakWallets) { Text("Sync", color = chapter.key) }
                     }
                 }
-                items(cloakWallets.wallets, key = { it.id }) { cw ->
-                    RegentCard(containerColor = RegentColors.Bg) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text(cw.label, style = RegentType.SemiBold)
-                                Text(EvmAddress.parse(cw.address)?.shortened ?: cw.address, style = RegentType.Mono, color = RegentColors.TextMuted)
-                            }
-                            Text(if (hideBalances) "••••" else cw.usdc.formattedDollars(), style = RegentType.SemiBold)
-                        }
+                cloakWallets.surplus?.let { rail ->
+                    item {
+                        CloakRailCard("Surplus (${rail.network})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
+                    }
+                }
+                cloakWallets.venice?.let { rail ->
+                    item {
+                        CloakRailCard("Venice (${rail.network})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
+                    }
+                }
+                cloakWallets.boundless?.let { rail ->
+                    item {
+                        CloakRailCard("Boundless (${rail.network} ${rail.asset})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
+                    }
+                }
+                cloakWallets.arc?.let { rail ->
+                    item {
+                        CloakRailCard(
+                            "Arc Bridge (${rail.pendingCCTPBurns} pending CCTP)",
+                            rail.status,
+                            rail.depositAddress,
+                            if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(),
+                        )
+                    }
+                }
+                cloakWallets.shielded?.let { rail ->
+                    item {
+                        CloakRailCard(
+                            "Shielded (${rail.network} · Tor ${rail.torPosture})",
+                            rail.status,
+                            "${rail.noteCount} shielded note(s)",
+                            if (hideBalances) "••••" else (rail.shieldedBalanceText ?: "Private"),
+                        )
+                    }
+                }
+                cloakWallets.primaryBaseRefillTarget?.let { target ->
+                    item {
+                        RegentPrimaryButton(
+                            text = "Refill ${target.title} via Base USDC",
+                            onClick = { onDismiss(); onRefillCloakTarget(target) },
+                            accentColor = chapter.key,
+                            contentColor = RegentColors.OnAccent,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -674,26 +630,45 @@ fun ConnectedVaultsSheet(
     }
 }
 
+@Composable
+private fun CloakRailCard(title: String, status: String, subtitle: String?, amount: String) {
+    RegentCard(containerColor = RegentColors.Bg, contentPadding = PaddingValues(12.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = RegentType.SemiBold)
+                Text(
+                    text = subtitle?.let { EvmAddress.parse(it)?.shortened ?: it } ?: status,
+                    style = RegentType.Mono,
+                    color = RegentColors.TextMuted,
+                )
+            }
+            Text(amount, style = RegentType.SemiBold, color = RegentColors.Success)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RampSheet(
-    direction: String, // "onramp" | "offramp"
+    direction: RampDirection,
     initialAmountDollars: String = "25.00",
-    options: List<RampOption>,
-    recentSessions: List<RampSession>,
+    options: RampOptions?,
+    recentSessions: List<RampTransaction>,
     isSubmitting: Boolean,
     onStartHostedCheckout: (amount: BaseUSDC, paymentMethod: String) -> Unit,
     onOpenCoinbaseApp: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
-    val isOnramp = direction == "onramp"
+    val isBuy = direction == RampDirection.BUY
     var amountText by remember(initialAmountDollars) { mutableStateOf(initialAmountDollars) }
-    val filteredOptions = remember(options, direction) {
-        val matching = options.filter { it.direction.equals(direction, ignoreCase = true) && it.enabled }
-        if (matching.isNotEmpty()) matching else defaultAndroidRampOptions(direction)
+    val methods = remember(options, isBuy) {
+        val serverMethods = options?.paymentMethods.orEmpty()
+        if (serverMethods.isNotEmpty()) serverMethods
+        else if (isBuy) listOf("GOOGLE_PAY", "CARD", "COINBASE_BALANCE", "ACH_BANK_ACCOUNT")
+        else listOf("CARD", "ACH_BANK_ACCOUNT")
     }
-    var selectedMethod by remember(filteredOptions) { mutableStateOf(filteredOptions.first().paymentMethod) }
+    var selectedMethod by remember(methods) { mutableStateOf(methods.first()) }
     val parsedAmount = BaseUSDC.parse(amountText)
 
     ModalBottomSheet(
@@ -710,12 +685,9 @@ fun RampSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            RegentSectionEyebrow(
-                text = if (isOnramp) "Add Base USDC" else "Cash Out Base USDC",
-                accent = chapter.key,
-            )
+            RegentSectionEyebrow(text = if (isBuy) "Add Base USDC" else "Cash Out Base USDC", accent = chapter.key)
             Text(
-                text = if (isOnramp) "Hosted Coinbase checkout via Chrome Custom Tabs" else "Sell Base USDC directly to bank or debit card",
+                text = if (isBuy) "Hosted Coinbase checkout via Chrome Custom Tabs" else "Sell Base USDC directly to debit card or bank",
                 style = RegentType.Body,
                 color = RegentColors.TextMuted,
             )
@@ -737,19 +709,16 @@ fun RampSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filteredOptions.forEach { opt ->
-                    val chosen = opt.paymentMethod == selectedMethod
+                methods.forEach { method ->
+                    val chosen = method == selectedMethod
                     RegentCard(
                         containerColor = if (chosen) chapter.keyTintFill else RegentColors.Bg,
                         borderColor = if (chosen) chapter.key.copy(alpha = 0.55f) else RegentColors.Border,
                         contentPadding = PaddingValues(12.dp),
-                        onClick = { selectedMethod = opt.paymentMethod },
+                        onClick = { selectedMethod = method },
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text(opt.displayName, style = RegentType.SemiBold)
-                                Text("${opt.etaSummary} · ${opt.feeSummary}", style = RegentType.Caption)
-                            }
+                            Text(method.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }, style = RegentType.SemiBold)
                             if (chosen) RegentStatusPill("Selected", color = chapter.key)
                         }
                     }
@@ -757,13 +726,11 @@ fun RampSheet(
             }
 
             RegentPrimaryButton(
-                text = if (isOnramp) "Continue to Hosted Checkout" else "Start Cash Out",
+                text = if (isBuy) "Continue to Hosted Checkout" else "Start Cash Out",
                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
                 loading = isSubmitting,
                 enabled = parsedAmount != null && parsedAmount.isPositive,
-                onClick = {
-                    if (parsedAmount != null) onStartHostedCheckout(parsedAmount, selectedMethod)
-                },
+                onClick = { if (parsedAmount != null) onStartHostedCheckout(parsedAmount, selectedMethod) },
                 accentColor = chapter.key,
                 contentColor = RegentColors.OnAccent,
                 modifier = Modifier.fillMaxWidth(),
@@ -776,10 +743,9 @@ fun RampSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (recentSessions.isNotEmpty()) {
-                val latest = recentSessions.first()
+            recentSessions.firstOrNull()?.let { latest ->
                 Text(
-                    text = "Latest ${latest.direction}: ${latest.amount.formattedDollars()} · ${latest.status}",
+                    text = "Latest ${latest.direction.wire}: ${latest.parsedAmount.formattedDollars()} · ${latest.status}",
                     style = RegentType.Caption,
                 )
             }
@@ -790,13 +756,12 @@ fun RampSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VeniceX402TopUpSheet(
-    currentBalance: VeniceX402Balance?,
+    currentBalance: VeniceAccountBalance?,
     smartAccountUsdc: BaseUSDC,
     isSubmitting: Boolean,
     onTopUp: (BaseUSDC) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val chapter = LocalRegentChapter.current
     var amountText by remember { mutableStateOf("5.00") }
     val parsed = BaseUSDC.parse(amountText)
     val canPay = parsed != null && parsed.isPositive && smartAccountUsdc >= parsed
@@ -816,9 +781,9 @@ fun VeniceX402TopUpSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RegentSectionEyebrow(text = "Venice Private x402 Top-Up", accent = RegentColors.Success)
-            Text(text = "Fund zero-retention TEE inference with Base USDC", style = RegentType.Title)
+            Text(text = "Sign EIP-3009 Base USDC authorization for zero-retention AI", style = RegentType.Title)
             RegentCard(containerColor = RegentColors.Bg) {
-                RegentMetricRow("Venice x402 Balance", currentBalance?.balance?.formattedDollars() ?: "$0.00", mono = true)
+                RegentMetricRow("Venice Balance", currentBalance?.usdUsdc?.formattedDollars() ?: "$0.00", mono = true)
                 RegentMetricRow("Smart Account USDC", smartAccountUsdc.formattedDollars(), mono = true)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -836,7 +801,7 @@ fun VeniceX402TopUpSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             RegentSlideToSignControl(
-                label = if (canPay) "Slide to fund ${parsed.formattedDollars()}" else "Insufficient smart account USDC",
+                label = if (canPay) "Slide to authorize ${parsed.formattedDollars()} x402" else "Insufficient smart account USDC",
                 enabled = canPay,
                 isLoading = isSubmitting,
                 onCommit = { if (parsed != null) onTopUp(parsed) },
@@ -847,17 +812,19 @@ fun VeniceX402TopUpSheet(
 
 @Composable
 fun UnifiedActivityScreen(
-    items: List<ActivityRecord>,
+    items: List<UnifiedActivityItem>,
     hideBalances: Boolean,
     onExportCsv: () -> Unit,
+    onExportJson: () -> Unit,
+    onOpenBaseScanUrl: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
     var selectedFilter by remember { mutableStateOf("all") }
-    val filters = listOf("all" to "All", "payment" to "Payments", "onramp" to "Ramps", "agent" to "Agents", "venice_topup" to "Venice")
+    val filters = listOf("all" to "All", "onramp" to "Deposits", "offramp" to "Cash Outs", "payment_request" to "Agents", "refill" to "Refills")
     val filtered = remember(items, selectedFilter) {
         if (selectedFilter == "all") items
-        else items.filter { it.kind.equals(selectedFilter, ignoreCase = true) || (selectedFilter == "onramp" && it.kind.contains("ramp", true)) }
+        else items.filter { it.kind.equals(selectedFilter, ignoreCase = true) }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -874,8 +841,9 @@ fun UnifiedActivityScreen(
                 }
                 Text(text = "Unified Activity", style = RegentType.Title)
             }
-            TextButton(onClick = onExportCsv) {
-                Text("Export CSV", color = chapter.key)
+            Row {
+                TextButton(onClick = onExportCsv) { Text("CSV", color = chapter.key) }
+                TextButton(onClick = onExportJson) { Text("JSON", color = RegentColors.TextMuted) }
             }
         }
 
@@ -883,7 +851,7 @@ fun UnifiedActivityScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             filters.forEach { (key, label) ->
                 RegentStatusPill(
@@ -909,24 +877,9 @@ fun UnifiedActivityScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { record ->
-                    ActivityRowCard(item = record, hideBalances = hideBalances)
+                    ActivityRowCard(item = record, hideBalances = hideBalances, onOpenBaseScanUrl = onOpenBaseScanUrl)
                 }
             }
         }
     }
 }
-
-private fun defaultAndroidRampOptions(direction: String): List<RampOption> =
-    if (direction == "onramp") {
-        listOf(
-            RampOption("gpay", "onramp", "coinbase", "Google Pay (Instant)", "google_pay", feeSummary = "No gas fee on Base", etaSummary = "Instant"),
-            RampOption("debit", "onramp", "coinbase", "Debit Card", "debit_card", feeSummary = "Standard card fee", etaSummary = "Instant"),
-            RampOption("coinbase_bal", "onramp", "coinbase", "Coinbase Balance", "coinbase_balance", feeSummary = "Zero fee", etaSummary = "Instant"),
-            RampOption("ach", "onramp", "coinbase", "Bank Transfer (ACH)", "ach", feeSummary = "Lowest fee", etaSummary = "1–3 business days"),
-        )
-    } else {
-        listOf(
-            RampOption("debit_out", "offramp", "coinbase", "Instant Debit Card Payout", "debit_card", feeSummary = "Instant cash out", etaSummary = "Minutes"),
-            RampOption("ach_out", "offramp", "coinbase", "Bank Account (ACH)", "ach", feeSummary = "Zero / low fee", etaSummary = "1–2 business days"),
-        )
-    }

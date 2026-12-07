@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -24,12 +25,18 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
+import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentMetricRow
@@ -48,10 +55,9 @@ import com.regentslabs.mobile.ui.theme.RegentType
 fun CloakRemoteApprovalSheet(
     approval: CloakPendingApproval,
     isSubmitting: Boolean,
-    onDecision: (approvalId: String, approved: Boolean) -> Unit,
+    onDecision: (approval: CloakPendingApproval, approved: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val chapter = LocalRegentChapter.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -68,27 +74,33 @@ fun CloakRemoteApprovalSheet(
         ) {
             RegentSectionEyebrow(text = "Cloak Desktop Remote Approval", accent = RegentColors.Warning)
             Text(text = approval.title, style = RegentType.Title)
-            if (approval.detail.isNotBlank()) {
-                Text(text = approval.detail, style = RegentType.Body, color = RegentColors.TextMuted)
+            if (approval.effectiveDetail.isNotBlank()) {
+                Text(text = approval.effectiveDetail, style = RegentType.Body, color = RegentColors.TextMuted)
             }
 
             RegentCard(containerColor = RegentColors.Bg) {
-                RegentMetricRow("Action Kind", approval.kind.uppercase())
-                approval.appName?.let { RegentMetricRow("Desktop App", it) }
+                RegentMetricRow("Action Kind", approval.kind.replace('_', ' ').uppercase())
+                RegentMetricRow("Desktop Device", approval.deviceName)
+                if (approval.sourceRail.isNotBlank()) RegentMetricRow("Source Rail", approval.sourceRail)
+                approval.destinationRail?.let { RegentMetricRow("Destination Rail", it) }
                 approval.amount?.let { RegentMetricRow("Amount", it.formattedWithTicker(), mono = true) }
-                approval.recipient?.let { RegentMetricRow("Recipient", it, mono = true) }
-                RegentMetricRow("Risk Level", approval.riskLevel.uppercase(), valueColor = RegentColors.Warning)
+                approval.destinationAddress?.let {
+                    RegentMetricRow("Destination", EvmAddress.parse(it)?.shortened ?: it, mono = true)
+                }
+                if (approval.challengeNonce.isNotBlank()) {
+                    RegentMetricRow("Challenge Nonce", approval.challengeNonce.take(14), mono = true)
+                }
             }
 
             RegentSlideToSignControl(
-                label = "Slide to approve on Desktop",
+                label = "Slide to approve on ${approval.deviceName}",
                 isLoading = isSubmitting,
-                onCommit = { onDecision(approval.id, true) },
+                onCommit = { onDecision(approval, true) },
             )
             RegentSecondaryButton(
-                text = "Deny Desktop Action",
+                text = "Reject Desktop Action",
                 enabled = !isSubmitting,
-                onClick = { onDecision(approval.id, false) },
+                onClick = { onDecision(approval, false) },
                 borderColor = RegentColors.Error.copy(alpha = 0.4f),
                 textColor = RegentColors.Error,
                 modifier = Modifier.fillMaxWidth(),
@@ -109,6 +121,7 @@ fun CloakVaultGuardianScreen(
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    var showRestoreQr by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -130,10 +143,10 @@ fun CloakVaultGuardianScreen(
         ) {
             item {
                 RegentCard {
-                    RegentSectionEyebrow(text = "Encrypted .cloakvault Backup", accent = RegentColors.Success)
+                    RegentSectionEyebrow(text = "Encrypted .cloakvault Recovery Guardian", accent = RegentColors.Success)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Holds an HMAC-SHA256 verified, encrypted recovery bundle from your paired Cloak Desktop sealed inside Android Keystore.",
+                        text = "Holds an HMAC-SHA256 verified, encrypted recovery bundle from your paired Cloak Desktop sealed inside Android Keystore. Export offline via QR if you ever need to restore your desktop vault.",
                         style = RegentType.Body,
                         color = RegentColors.TextMuted,
                     )
@@ -162,7 +175,9 @@ fun CloakVaultGuardianScreen(
                 val verification = bundle.verify()
                 val valid = verification is CloakVaultGuardianBundle.VerificationResult.Valid
                 item {
-                    RegentCard(borderColor = if (valid) RegentColors.Success.copy(alpha = 0.45f) else RegentColors.Error.copy(alpha = 0.45f)) {
+                    RegentCard(
+                        borderColor = if (valid) RegentColors.Success.copy(alpha = 0.45f) else RegentColors.Error.copy(alpha = 0.45f),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -177,16 +192,41 @@ fun CloakVaultGuardianScreen(
                                 Text(bundle.deviceName, style = RegentType.SemiBold)
                             }
                             RegentStatusPill(
-                                label = if (valid) "SHA-256 VERIFIED" else "INVALID",
+                                label = bundle.healthLabel(),
                                 color = if (valid) RegentColors.Success else RegentColors.Error,
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        RegentMetricRow("Format", bundle.format, mono = true)
-                        RegentMetricRow("KDF", "${bundle.kdf} (${bundle.rounds} rounds)", mono = true)
+                        RegentMetricRow("Format", bundle.envelope.format, mono = true)
+                        RegentMetricRow("KDF", "${bundle.envelope.kdf} (${bundle.envelope.rounds} rounds)", mono = true)
                         RegentMetricRow("Wallets Protected", "${bundle.walletCount}")
-                        RegentMetricRow("Checksum", "${bundle.checksumSha256.take(16)}…", mono = true)
+                        RegentMetricRow("Checksum", bundle.shortChecksum, mono = true)
                         RegentMetricRow("HMAC Header", if (bundle.signatureVerified) "Verified" else "Unverified")
+
+                        if (bundle.walletAddresses.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            bundle.walletAddresses.forEach { (rail, addr) ->
+                                RegentMetricRow(rail.uppercase(), EvmAddress.parse(addr)?.shortened ?: addr, mono = true)
+                            }
+                        }
+
+                        if (showRestoreQr && valid) {
+                            val payload = remember(bundle) { runCatching { bundle.qrRestorePayloadString() }.getOrNull() }
+                            if (payload != null) {
+                                Spacer(Modifier.height(14.dp))
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    QrCodeImage(payload = payload, size = 220.dp)
+                                    Text(
+                                        "Scan this encrypted recovery QR in Cloak Desktop to restore your vault offline.",
+                                        style = RegentType.Caption,
+                                    )
+                                }
+                            }
+                        }
 
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -201,19 +241,27 @@ fun CloakVaultGuardianScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             RegentSecondaryButton(
-                                text = "Verify Bio",
-                                onClick = onVerifyBiometric,
+                                text = if (showRestoreQr) "Hide QR" else "Restore QR",
+                                icon = Icons.Rounded.QrCode2,
+                                enabled = valid,
+                                onClick = { showRestoreQr = !showRestoreQr },
                             )
                         }
                         Spacer(Modifier.height(8.dp))
-                        RegentSecondaryButton(
-                            text = "Remove Local Backup",
-                            icon = Icons.Rounded.DeleteOutline,
-                            onClick = onDeleteBackup,
-                            borderColor = RegentColors.Error.copy(alpha = 0.4f),
-                            textColor = RegentColors.Error,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            RegentSecondaryButton(
+                                text = "Verify Bio",
+                                onClick = onVerifyBiometric,
+                                modifier = Modifier.weight(1f),
+                            )
+                            RegentSecondaryButton(
+                                text = "Delete",
+                                icon = Icons.Rounded.DeleteOutline,
+                                onClick = onDeleteBackup,
+                                borderColor = RegentColors.Error.copy(alpha = 0.4f),
+                                textColor = RegentColors.Error,
+                            )
+                        }
                     }
                 }
             }

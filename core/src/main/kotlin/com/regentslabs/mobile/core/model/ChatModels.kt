@@ -2,9 +2,6 @@ package com.regentslabs.mobile.core.model
 
 import kotlinx.serialization.Serializable
 
-/**
- * Private AI inference routes supported by Regents Mobile 3.0.
- */
 @Serializable
 enum class InferenceRoute(
     val displayName: String,
@@ -16,13 +13,13 @@ enum class InferenceRoute(
         displayName = "Cloak Desktop",
         badgeLabel = "LAN / TS",
         isCloud = false,
-        privacySummary = "Runs on your paired Mac/PC over LAN or Tailscale.",
+        privacySummary = "Runs on your paired Mac/PC over LAN or private Tailscale.",
     ),
     ON_DEVICE(
         displayName = "On-Device",
         badgeLabel = "LOCAL",
         isCloud = false,
-        privacySummary = "Stays entirely inside device memory with zero network traffic.",
+        privacySummary = "Stays entirely inside Android memory with zero network traffic.",
     ),
     VENICE_TEE(
         displayName = "Venice Private",
@@ -34,7 +31,7 @@ enum class InferenceRoute(
         displayName = "Boundless",
         badgeLabel = "MPP",
         isCloud = true,
-        privacySummary = "Open-protocol decentralized inference gateway with Privacy Shield.",
+        privacySummary = "Open-protocol accountless inference gateway with Privacy Shield.",
     ),
 }
 
@@ -47,6 +44,9 @@ data class ModelDescriptor(
     val supportsTools: Boolean = true,
     val supportsVision: Boolean = false,
     val isTeePrivate: Boolean = false,
+    val privacyTier: String = "private", // "tee" | "private" | "local"
+    val inputUsdPerMillion: Double? = null,
+    val outputUsdPerMillion: Double? = null,
     val sizeBytes: Long? = null,
     val description: String = "",
     val sha256: String? = null,
@@ -85,23 +85,28 @@ data class ChatMessage(
     val id: String,
     val role: ChatRole,
     val content: String,
+    val reasoningContent: String? = null,
     val redactedOutboundContent: String? = null,
     val redactionCount: Int = 0,
+    val sentCloudReceipt: SentCloudReceipt? = null,
     val route: InferenceRoute? = null,
     val modelId: String? = null,
     val attachments: List<ChatAttachment> = emptyList(),
     val toolTraces: List<ToolCallTrace> = emptyList(),
     val promptTokens: Int? = null,
     val completionTokens: Int? = null,
+    val costUsd: Double? = null,
     val latencyMs: Long? = null,
     val createdAtEpochMs: Long,
     val isStreaming: Boolean = false,
+    val wasStopped: Boolean = false,
     val errorMessage: String? = null,
 )
 
 @Serializable
 data class ChatThread(
     val id: String,
+    val cloakThreadId: String? = null,
     val title: String,
     val messages: List<ChatMessage> = emptyList(),
     val route: InferenceRoute = InferenceRoute.ON_DEVICE,
@@ -109,7 +114,11 @@ data class ChatThread(
     val pinned: Boolean = false,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
-)
+) {
+    /** True if any completed assistant turn in this thread was generated locally (On-Device or Cloak Desktop). */
+    val hasLocalOnlyTurns: Boolean
+        get() = messages.any { it.role == ChatRole.ASSISTANT && it.route != null && !it.route.isCloud }
+}
 
 object DefaultModels {
     const val ON_DEVICE_DEFAULT_ID = "gemma-3-4b-it-q4"
@@ -125,29 +134,30 @@ object DefaultModels {
             contextWindow = 65_536,
             supportsTools = true,
             supportsVision = true,
-            isTeePrivate = false,
+            privacyTier = "local",
             description = "Routes directly to your paired Cloak desktop engine over local LAN or Tailscale.",
         ),
         ModelDescriptor(
             id = ON_DEVICE_DEFAULT_ID,
-            displayName = "Gemma 3 4B (On-Device Q4)",
+            displayName = "Gemma 3 4B (LiteRT-LM Q4)",
             route = InferenceRoute.ON_DEVICE,
             contextWindow = 16_384,
             supportsTools = true,
-            supportsVision = false,
+            privacyTier = "local",
             sizeBytes = 2_490_000_000L,
-            description = "Compact 4-bit quantized model for private offline replies on 8 GB+ Android phones.",
-            sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            downloadUrl = "https://huggingface.co/litert-community/Gemma3-4B-IT",
+            description = "Compact 4-bit LiteRT-LM model for private offline GPU/CPU inference on 8 GB+ Android phones.",
+            downloadUrl = "https://huggingface.co/litert-community/Gemma3-4B-IT/resolve/main/gemma3-4b-it-int4.litertlm",
         ),
         ModelDescriptor(
             id = "qwen3-1.7b-q4",
-            displayName = "Qwen 3 1.7B (Lightweight)",
+            displayName = "Qwen 3 1.7B (LiteRT-LM)",
             route = InferenceRoute.ON_DEVICE,
             contextWindow = 16_384,
             supportsTools = true,
+            privacyTier = "local",
             sizeBytes = 1_180_000_000L,
-            description = "Fast low-memory on-device model for quick private summaries.",
+            description = "Fast low-memory LiteRT-LM on-device model for quick private summaries.",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task",
         ),
         ModelDescriptor(
             id = VENICE_DEFAULT_ID,
@@ -156,7 +166,8 @@ object DefaultModels {
             contextWindow = 131_072,
             supportsTools = true,
             isTeePrivate = true,
-            description = "Zero-data-retention private inference via Venice API with local Privacy Shield.",
+            privacyTier = "tee",
+            description = "Zero-data-retention private inference via Venice API or Base USDC x402 wallet.",
         ),
         ModelDescriptor(
             id = "deepseek-r1-671b",
@@ -165,7 +176,8 @@ object DefaultModels {
             contextWindow = 65_536,
             supportsTools = false,
             isTeePrivate = true,
-            description = "Deep reasoning model over confidential Venice zero-retention cloud.",
+            privacyTier = "tee",
+            description = "Deep reasoning model with visible thought traces over confidential Venice cloud.",
         ),
         ModelDescriptor(
             id = BOUNDLESS_DEFAULT_ID,
@@ -174,6 +186,7 @@ object DefaultModels {
             contextWindow = 65_536,
             supportsTools = true,
             isTeePrivate = true,
+            privacyTier = "private",
             description = "Pay-per-request Boundless MPP inference with local Privacy Shield.",
         ),
     )

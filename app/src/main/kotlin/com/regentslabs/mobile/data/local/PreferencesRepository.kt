@@ -9,8 +9,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
-import com.regentslabs.mobile.core.model.RegentUniversalPrivacyMode
+import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -21,11 +22,14 @@ private val Context.regentsDataStore: DataStore<Preferences> by preferencesDataS
 )
 
 data class RegentsPreferences(
-    val privacyMode: RegentUniversalPrivacyMode = RegentUniversalPrivacyMode.STANDARD,
+    val privacyState: RegentUniversalPrivacyState = RegentUniversalPrivacyState(),
     val privacyShieldEnabled: Boolean = true,
+    val reviewBeforeCloudSend: Boolean = false,
     val customPrivateEntities: List<String> = emptyList(),
     val activeRoute: InferenceRoute = InferenceRoute.ON_DEVICE,
     val activeModelId: String = DefaultModels.ON_DEVICE_DEFAULT_ID,
+    val inferenceParameters: InferenceParameters = InferenceParameters.BALANCED,
+    val systemPromptPresetId: String = "default",
     val boundlessGatewayUrl: String = "https://api.inference.boundless.network/mpp",
     val biometricAppLockEnabled: Boolean = false,
     val pairedCloakDevice: CloakPairedDevice? = null,
@@ -37,15 +41,18 @@ data class RegentsPreferences(
 
 class PreferencesRepository(private val context: Context) {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val preferences: Flow<RegentsPreferences> = context.regentsDataStore.data.map { prefs ->
-        val privacyMode = prefs[KEY_PRIVACY_MODE]
-            ?.let { runCatching { RegentUniversalPrivacyMode.valueOf(it) }.getOrNull() }
-            ?: RegentUniversalPrivacyMode.STANDARD
+        val privacyState = prefs[KEY_PRIVACY_STATE_JSON]
+            ?.let { runCatching { json.decodeFromString<RegentUniversalPrivacyState>(it) }.getOrNull() }
+            ?: RegentUniversalPrivacyState()
         val activeRoute = prefs[KEY_ACTIVE_ROUTE]
             ?.let { runCatching { InferenceRoute.valueOf(it) }.getOrNull() }
             ?: InferenceRoute.ON_DEVICE
+        val inferenceParams = prefs[KEY_INFERENCE_PARAMS_JSON]
+            ?.let { runCatching { json.decodeFromString<InferenceParameters>(it) }.getOrNull() }
+            ?: InferenceParameters.BALANCED
         val entities = prefs[KEY_CUSTOM_ENTITIES]
             ?.split('\n')
             ?.map { it.trim() }
@@ -55,11 +62,14 @@ class PreferencesRepository(private val context: Context) {
             ?.let { runCatching { json.decodeFromString<CloakPairedDevice>(it) }.getOrNull() }
 
         RegentsPreferences(
-            privacyMode = privacyMode,
+            privacyState = privacyState,
             privacyShieldEnabled = prefs[KEY_PRIVACY_SHIELD] ?: true,
+            reviewBeforeCloudSend = prefs[KEY_REVIEW_CLOUD] ?: false,
             customPrivateEntities = entities,
             activeRoute = activeRoute,
             activeModelId = prefs[KEY_ACTIVE_MODEL_ID] ?: DefaultModels.ON_DEVICE_DEFAULT_ID,
+            inferenceParameters = inferenceParams,
+            systemPromptPresetId = prefs[KEY_SYSTEM_PROMPT_PRESET] ?: "default",
             boundlessGatewayUrl = prefs[KEY_BOUNDLESS_GATEWAY]
                 ?: "https://api.inference.boundless.network/mpp",
             biometricAppLockEnabled = prefs[KEY_BIOMETRIC_LOCK] ?: false,
@@ -71,10 +81,10 @@ class PreferencesRepository(private val context: Context) {
         )
     }
 
-    suspend fun setPrivacyMode(mode: RegentUniversalPrivacyMode) {
+    suspend fun setPrivacyState(state: RegentUniversalPrivacyState) {
         context.regentsDataStore.edit {
-            it[KEY_PRIVACY_MODE] = mode.name
-            if (mode.forcesPrivacyShield) {
+            it[KEY_PRIVACY_STATE_JSON] = json.encodeToString(state)
+            if (state.isMasterEnabled) {
                 it[KEY_PRIVACY_SHIELD] = true
             }
         }
@@ -82,6 +92,20 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPrivacyShieldEnabled(enabled: Boolean) {
         context.regentsDataStore.edit { it[KEY_PRIVACY_SHIELD] = enabled }
+    }
+
+    suspend fun setReviewBeforeCloudSend(enabled: Boolean) {
+        context.regentsDataStore.edit { it[KEY_REVIEW_CLOUD] = enabled }
+    }
+
+    suspend fun setInferenceParameters(params: InferenceParameters) {
+        context.regentsDataStore.edit {
+            it[KEY_INFERENCE_PARAMS_JSON] = json.encodeToString(params.clamped())
+        }
+    }
+
+    suspend fun setSystemPromptPresetId(presetId: String) {
+        context.regentsDataStore.edit { it[KEY_SYSTEM_PROMPT_PRESET] = presetId }
     }
 
     suspend fun setCustomPrivateEntities(entities: List<String>) {
@@ -135,11 +159,14 @@ class PreferencesRepository(private val context: Context) {
     }
 
     companion object {
-        private val KEY_PRIVACY_MODE = stringPreferencesKey("privacy_mode")
+        private val KEY_PRIVACY_STATE_JSON = stringPreferencesKey("universal_privacy_state_json")
         private val KEY_PRIVACY_SHIELD = booleanPreferencesKey("privacy_shield_enabled")
+        private val KEY_REVIEW_CLOUD = booleanPreferencesKey("review_before_cloud_send")
         private val KEY_CUSTOM_ENTITIES = stringPreferencesKey("custom_private_entities")
         private val KEY_ACTIVE_ROUTE = stringPreferencesKey("active_inference_route")
         private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
+        private val KEY_INFERENCE_PARAMS_JSON = stringPreferencesKey("inference_parameters_json")
+        private val KEY_SYSTEM_PROMPT_PRESET = stringPreferencesKey("system_prompt_preset_id")
         private val KEY_BOUNDLESS_GATEWAY = stringPreferencesKey("boundless_gateway_url")
         private val KEY_BIOMETRIC_LOCK = booleanPreferencesKey("biometric_app_lock")
         private val KEY_PAIRED_CLOAK_JSON = stringPreferencesKey("paired_cloak_device_json")

@@ -2,8 +2,6 @@ package com.regentslabs.mobile.core.model
 
 /**
  * The 4 first-party Regents on-device chat tools mirroring Regents iOS 3.0.
- * Tools run locally against live Regents state and return redacted, human-readable context
- * without exposing raw secrets.
  */
 enum class RegentsToolKind(
     val toolName: String,
@@ -23,12 +21,12 @@ enum class RegentsToolKind(
     PENDING_REQUESTS(
         toolName = "pending_payment_requests",
         displayTitle = "Pending Requests",
-        description = "Checks pending USDC payment approvals awaiting your sign-off.",
+        description = "Checks waiting USDC payment approvals awaiting your sign-off.",
     ),
     SPEND_POLICY(
         toolName = "spend_policy_summary",
         displayTitle = "Spend Policy",
-        description = "Summarizes per-transaction, daily, and biometric USDC limits.",
+        description = "Summarizes daily auto-approve and biometric USDC guardrails.",
     ),
 }
 
@@ -38,15 +36,31 @@ data class RegentsToolContextSnapshot(
     val connectedVaults: List<WalletSummaryItem>,
     val agents: List<AgentRecord>,
     val pendingRequests: List<PaymentRequestRecord>,
-    val spendPolicy: SpendPolicy,
+    val spendPolicy: RegentSpendPolicy,
     val hideBalances: Boolean = false,
 )
 
 object RegentsToolExecutor {
 
-    /**
-     * Detects relevant local Regents tools from a user prompt and produces traceable local tool summaries.
-     */
+    fun byToolName(name: String): RegentsToolKind? =
+        RegentsToolKind.entries.firstOrNull { it.toolName.equals(name.trim(), ignoreCase = true) }
+
+    fun executeByName(
+        name: String,
+        snapshot: RegentsToolContextSnapshot,
+    ): ToolCallTrace {
+        val kind = byToolName(name)
+            ?: return ToolCallTrace(
+                id = "tool_unknown_${System.currentTimeMillis()}",
+                toolName = name,
+                argumentsSummary = "{}",
+                resultSummary = "Tool '$name' is not available on this device.",
+                succeeded = false,
+                durationMs = 1L,
+            )
+        return execute(kind, snapshot)
+    }
+
     fun detectRelevantTools(prompt: String): List<RegentsToolKind> {
         val lower = prompt.lowercase()
         val matched = mutableListOf<RegentsToolKind>()
@@ -73,7 +87,7 @@ object RegentsToolExecutor {
         val summary = when (tool) {
             RegentsToolKind.WALLET_BALANCE -> {
                 if (snapshot.hideBalances) {
-                    "Balances hidden while Discreet/Strict privacy mode is active (${snapshot.connectedVaults.size} connected vault(s))."
+                    "Balances hidden while Balance Privacy Shield is active (${snapshot.connectedVaults.size} connected vault(s))."
                 } else {
                     val primary = snapshot.smartAccountUsdc.formattedWithTicker()
                     val vaultsTotal = snapshot.connectedVaults.fold(BaseUSDC.ZERO) { acc, item -> acc + item.usdc }
@@ -95,26 +109,19 @@ object RegentsToolExecutor {
             }
 
             RegentsToolKind.PENDING_REQUESTS -> {
-                val pending = snapshot.pendingRequests.filter { it.isPending }
-                if (pending.isEmpty()) {
-                    "No pending USDC payment requests."
+                val waiting = snapshot.pendingRequests.filter { it.isWaiting }
+                if (waiting.isEmpty()) {
+                    "No waiting USDC payment requests."
                 } else {
-                    val preview = pending.take(3).joinToString("; ") { req ->
-                        val amt = if (snapshot.hideBalances) "hidden" else req.amount.formattedDollars()
-                        "${req.agentName} → $amt (${req.memo.ifBlank { "no memo" }})"
+                    val preview = waiting.take(3).joinToString("; ") { req ->
+                        val amt = if (snapshot.hideBalances) "hidden" else req.parsedAmount.formattedDollars()
+                        "${req.agentName} → $amt (${req.effectiveNote.ifBlank { "no note" }})"
                     }
-                    "${pending.size} pending request(s): $preview."
+                    "${waiting.size} waiting request(s): $preview."
                 }
             }
 
-            RegentsToolKind.SPEND_POLICY -> {
-                val p = snapshot.spendPolicy
-                if (!p.enabled) {
-                    "Autonomous agent spending is currently paused."
-                } else {
-                    "Per-tx cap ${p.perTxLimit.formattedDollars()}, daily cap ${p.dailyLimit.formattedDollars()}, weekly cap ${p.weeklyLimit.formattedDollars()}, biometric required above ${p.biometricThreshold.formattedDollars()}."
-                }
-            }
+            RegentsToolKind.SPEND_POLICY -> snapshot.spendPolicy.humanRuleSummary
         }
         val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
         return ToolCallTrace(
