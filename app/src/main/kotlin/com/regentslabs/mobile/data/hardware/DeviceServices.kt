@@ -25,6 +25,8 @@ import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
+import com.regentslabs.mobile.core.network.ParallelRangeDownloader
+import com.regentslabs.mobile.core.network.ParallelRangePlanner
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.core.security.RegentsModelPathGuard
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
@@ -38,18 +40,21 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.TimeUnit
 
 class NetworkMonitor(context: Context) {
     private val connectivityManager =
@@ -58,6 +63,7 @@ class NetworkMonitor(context: Context) {
     data class Status(
         val isOnline: Boolean = true,
         val isOnWifiOrEthernet: Boolean = false,
+        val isUnmetered: Boolean = false,
         val transportLabel: String = "Online",
     )
 
@@ -93,6 +99,8 @@ class NetworkMonitor(context: Context) {
         val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val wifiOrLan = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val unmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true &&
+            !connectivityManager.isActiveNetworkMetered
         val label = when {
             !hasInternet -> "Offline"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
@@ -100,7 +108,12 @@ class NetworkMonitor(context: Context) {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
             else -> "Online"
         }
-        return Status(isOnline = hasInternet, isOnWifiOrEthernet = wifiOrLan, transportLabel = label)
+        return Status(
+            isOnline = hasInternet,
+            isOnWifiOrEthernet = wifiOrLan,
+            isUnmetered = unmetered,
+            transportLabel = label,
+        )
     }
 }
 
@@ -365,16 +378,41 @@ class OnDeviceInferenceEngine(private val context: Context) {
     )
 
     private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply { mkdirs() }
+    private val connectivityManager: ConnectivityManager? =
+        runCatching { context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
+            .getOrNull()
     private val downloadClient = RegentsHttpFactory.createEphemeralClient(
         allowLanCleartext = false,
         connectTimeoutMs = 15_000L,
         readTimeoutMs = 60_000L,
         followRedirects = true,
     )
-    private val activeDownloadCall = AtomicReference<Call?>(null)
+    private val parallelDownloader = ParallelRangeDownloader(
+        clientFactory = {
+            RegentsHttpFactory.createEphemeralClient(
+                allowLanCleartext = false,
+                connectTimeoutMs = 15_000L,
+                readTimeoutMs = 60_000L,
+                followRedirects = true,
+            ).newBuilder()
+                .connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS))
+                .build()
+        },
+        minParallelBytes = ParallelRangePlanner.DEFAULT_MIN_PARALLEL_BYTES,
+        maxStreams = ParallelRangePlanner.DEFAULT_MAX_STREAMS,
+    )
+    private val activeDownloadCalls: MutableSet<Call> = Collections.synchronizedSet(mutableSetOf())
     private val engineLock = Any()
     private var loadedModelPath: String? = null
     private var loadedEngine: Engine? = null
+
+    private fun isUnmeteredNetwork(): Boolean {
+        val cm = connectivityManager ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            !cm.isActiveNetworkMetered
+    }
 
     private fun extensionFor(descriptor: ModelDescriptor?): String {
         val url = descriptor?.downloadUrl?.lowercase(Locale.US).orEmpty()
@@ -401,6 +439,12 @@ class OnDeviceInferenceEngine(private val context: Context) {
         return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part")
     }
 
+    private fun checkpointFile(modelId: String): File {
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
+            ?: throw IOException("Rejected unsafe local model identifier.")
+        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part.json")
+    }
+
     private fun etagFile(modelId: String): File {
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
             ?: throw IOException("Rejected unsafe local model identifier.")
@@ -408,12 +452,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     fun cancelActiveDownload() {
-        activeDownloadCall.getAndSet(null)?.cancel()
+        val snapshot = synchronized(activeDownloadCalls) {
+            activeDownloadCalls.toList().also { activeDownloadCalls.clear() }
+        }
+        snapshot.forEach { runCatching { it.cancel() } }
     }
 
     fun inspectState(descriptor: ModelDescriptor): ModelDownloadState {
         val file = modelFile(descriptor.id, descriptor)
         val part = partFile(descriptor.id)
+        val checkpoint = checkpointFile(descriptor.id)
         return when {
             file.exists() && file.length() > 0L -> ModelDownloadState(
                 modelId = descriptor.id,
@@ -425,14 +473,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 checksumVerified = !descriptor.sha256.isNullOrBlank(),
             )
             part.exists() && part.length() > 0L -> {
-                val total = descriptor.sizeBytes ?: (part.length() * 2)
+                val cpProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
+                val downloaded = cpProgress?.first ?: part.length()
+                val total = cpProgress?.second ?: descriptor.sizeBytes ?: (part.length() * 2)
                 ModelDownloadState(
                     modelId = descriptor.id,
                     installed = false,
-                    progress = (part.length().toFloat() / total.toFloat()).coerceIn(0f, 0.99f),
-                    installedBytes = part.length(),
+                    progress = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f,
+                    installedBytes = downloaded,
                     totalBytes = total,
-                    statusLabel = "Paused (${part.length() / (1024 * 1024)} MB downloaded)",
+                    statusLabel = "Paused (${downloaded / (1024 * 1024)} MB downloaded)",
                 )
             }
             else -> ModelDownloadState(
@@ -445,13 +495,18 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     /**
-     * Streams a resilient resumable HTTPS download with `Range` + `If-Range` validation, HTTP 416
-     * recovery, immediate coroutine cancellation, and strict SHA-256 verification.
+     * Streams a resilient resumable HTTPS download:
+     * - For large model files (`>= 64 MiB`) on unmetered networks when `HEAD` confirms `Accept-Ranges: bytes`
+     *   and exact `Content-Length`, runs 4-way intra-file parallel HTTP Range downloads writing via
+     *   `RandomAccessFile`/`FileChannel` with `<file>.part.json` 2s checkpoints and strict HTTP 206 validation.
+     * - Falls back cleanly to single-stream `Range` + `If-Range` + HTTP 416 recovery on metered networks,
+     *   smaller files, or servers without `Accept-Ranges: bytes`.
+     * - Enforces pinned SHA-256 verification before atomic promotion inside `noBackupFilesDir`.
      */
     fun downloadModel(
         descriptor: ModelDescriptor,
         allowUnverifiedChecksum: Boolean = false,
-    ): Flow<ModelDownloadState> = flow {
+    ): Flow<ModelDownloadState> = channelFlow {
         val url = descriptor.downloadUrl
             ?: throw IOException("No HTTPS download URL configured for ${descriptor.id}.")
         if (!url.startsWith("https://", ignoreCase = true)) {
@@ -460,110 +515,175 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val expectedSha = validateExpectedSha256(descriptor.sha256, allowUnverifiedChecksum, descriptor.id)
 
         val part = partFile(descriptor.id)
+        val checkpoint = checkpointFile(descriptor.id)
         val etagMeta = etagFile(descriptor.id)
         val target = modelFile(descriptor.id, descriptor)
-        var existingBytes = if (part.exists()) part.length() else 0L
+
+        val checkpointProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
+        var existingBytes = checkpointProgress?.first ?: if (part.exists()) part.length() else 0L
         var savedValidator = etagMeta.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
 
-        emit(
+        send(
             ModelDownloadState(
                 modelId = descriptor.id,
                 downloading = true,
                 installedBytes = existingBytes,
-                totalBytes = descriptor.sizeBytes ?: 0L,
+                totalBytes = checkpointProgress?.second ?: descriptor.sizeBytes ?: 0L,
                 statusLabel = "Connecting…",
             )
         )
 
-        var attempt = 0
         var downloaded = 0L
         var total = descriptor.sizeBytes ?: 0L
-        while (attempt < 2) {
-            attempt++
-            currentCoroutineContext().ensureActive()
+        val hasLegacySingleStreamPart = part.exists() && part.length() > 0L && !checkpoint.exists()
+        var completedViaParallel = false
 
-            val reqBuilder = Request.Builder().url(url).get()
-            if (existingBytes > 0L) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
-                if (!savedValidator.isNullOrBlank()) {
-                    reqBuilder.header("If-Range", savedValidator)
-                }
+        if (isUnmeteredNetwork() && !hasLegacySingleStreamPart) {
+            val head = runCatching {
+                parallelDownloader.probeHead(
+                    url = url,
+                    registerCall = { activeDownloadCalls.add(it) },
+                    unregisterCall = { activeDownloadCalls.remove(it) },
+                )
+            }.getOrElse { err ->
+                if (err is CancellationException) throw err
+                null
+            }
+            if (head != null &&
+                head.acceptRangesBytes &&
+                head.totalBytes >= parallelDownloader.minParallelBytes
+            ) {
+                total = head.totalBytes
+                parallelDownloader.downloadParallel(
+                    url = url,
+                    partFile = part,
+                    checkpointFile = checkpoint,
+                    head = head,
+                    registerCall = { activeDownloadCalls.add(it) },
+                    unregisterCall = { activeDownloadCalls.remove(it) },
+                    onProgress = { progress ->
+                        val frac = if (progress.totalBytes > 0L) {
+                            (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                        } else {
+                            0f
+                        }
+                        val streamNote = if (progress.activeStreams > 1) " · ${progress.activeStreams}×" else ""
+                        trySend(
+                            ModelDownloadState(
+                                modelId = descriptor.id,
+                                downloading = true,
+                                progress = frac,
+                                installedBytes = progress.downloadedBytes,
+                                totalBytes = progress.totalBytes,
+                                statusLabel = "Downloading ${(frac * 100).toInt()}% (${progress.downloadedBytes / (1024 * 1024)} MB$streamNote)",
+                            )
+                        )
+                    },
+                )
+                downloaded = head.totalBytes
+                completedViaParallel = true
+            }
+        }
+
+        if (!completedViaParallel) {
+            // If a preallocated parallel `.part` + `.part.json` exists but we fell back to single-stream
+            // (e.g. switched to a metered network), discard the preallocated sparse file before single-stream resume.
+            if (checkpoint.exists()) {
+                checkpoint.delete()
+                part.delete()
+                etagMeta.delete()
+                existingBytes = 0L
+                savedValidator = null
             }
 
-            val call = downloadClient.newCall(reqBuilder.build())
-            activeDownloadCall.set(call)
-            try {
-                call.execute().use { response ->
-                    // Handle HTTP 416 Range Not Satisfiable by discarding stale partial data and retrying once from byte 0.
-                    if (response.code == 416 && existingBytes > 0L && attempt == 1) {
-                        part.delete()
-                        etagMeta.delete()
-                        existingBytes = 0L
-                        savedValidator = null
-                        return@use
-                    }
-                    if (!response.isSuccessful && response.code != 206) {
-                        throw IOException("Model download failed (HTTP ${response.code}).")
-                    }
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                currentCoroutineContext().ensureActive()
 
-                    val append = response.code == 206 && existingBytes > 0L
-                    if (!append) {
-                        existingBytes = 0L
+                val reqBuilder = Request.Builder().url(url).get()
+                if (existingBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
+                    if (!savedValidator.isNullOrBlank()) {
+                        reqBuilder.header("If-Range", savedValidator)
                     }
-                    val validator = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
-                    if (validator != null) {
-                        runCatching { etagMeta.writeText(validator, Charsets.UTF_8) }
-                    }
+                }
 
-                    val contentLength = response.body.contentLength().coerceAtLeast(0L)
-                    total = if (contentLength > 0L) {
-                        if (append) existingBytes + contentLength else contentLength
-                    } else {
-                        descriptor.sizeBytes ?: 0L
-                    }
-                    downloaded = if (append) existingBytes else 0L
-                    var lastEmit = 0L
+                val call = downloadClient.newCall(reqBuilder.build())
+                activeDownloadCalls.add(call)
+                try {
+                    call.execute().use { response ->
+                        // Handle HTTP 416 Range Not Satisfiable by discarding stale partial data and retrying once from byte 0.
+                        if (response.code == 416 && existingBytes > 0L && attempt == 1) {
+                            part.delete()
+                            etagMeta.delete()
+                            existingBytes = 0L
+                            savedValidator = null
+                            return@use
+                        }
+                        if (!response.isSuccessful && response.code != 206) {
+                            throw IOException("Model download failed (HTTP ${response.code}).")
+                        }
 
-                    FileOutputStream(part, append).use { out ->
-                        response.body.byteStream().use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                out.write(buffer, 0, read)
-                                downloaded += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastEmit >= 250L) {
-                                    lastEmit = now
-                                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
-                                    emit(
-                                        ModelDownloadState(
-                                            modelId = descriptor.id,
-                                            downloading = true,
-                                            progress = frac,
-                                            installedBytes = downloaded,
-                                            totalBytes = total,
-                                            statusLabel = "Downloading ${(frac * 100).toInt()}% (${downloaded / (1024 * 1024)} MB)",
+                        val append = response.code == 206 && existingBytes > 0L
+                        if (!append) {
+                            existingBytes = 0L
+                        }
+                        val validator = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
+                        if (validator != null) {
+                            runCatching { etagMeta.writeText(validator, Charsets.UTF_8) }
+                        }
+
+                        val contentLength = response.body.contentLength().coerceAtLeast(0L)
+                        total = if (contentLength > 0L) {
+                            if (append) existingBytes + contentLength else contentLength
+                        } else {
+                            descriptor.sizeBytes ?: 0L
+                        }
+                        downloaded = if (append) existingBytes else 0L
+                        var lastEmit = 0L
+
+                        FileOutputStream(part, append).use { out ->
+                            response.body.byteStream().use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                    downloaded += read
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastEmit >= 250L) {
+                                        lastEmit = now
+                                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f) else 0f
+                                        send(
+                                            ModelDownloadState(
+                                                modelId = descriptor.id,
+                                                downloading = true,
+                                                progress = frac,
+                                                installedBytes = downloaded,
+                                                totalBytes = total,
+                                                statusLabel = "Downloading ${(frac * 100).toInt()}% (${downloaded / (1024 * 1024)} MB)",
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
+                        attempt = 2 // completed
                     }
-                    attempt = 2 // completed
+                } catch (ce: CancellationException) {
+                    call.cancel()
+                    throw ce
+                } finally {
+                    activeDownloadCalls.remove(call)
                 }
-            } catch (ce: CancellationException) {
-                call.cancel()
-                throw ce
-            } finally {
-                activeDownloadCall.compareAndSet(call, null)
             }
         }
 
         // Always compute SHA-256 of the downloaded file on disk before promotion.
-        emit(
+        send(
             ModelDownloadState(
                 modelId = descriptor.id,
                 downloading = true,
@@ -577,6 +697,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val checksumVerified = if (expectedSha != null) {
             if (actualSha != expectedSha) {
                 part.delete()
+                checkpoint.delete()
                 etagMeta.delete()
                 throw IOException("SHA-256 checksum mismatch for ${descriptor.id}.")
             }
@@ -589,9 +710,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
         if (!part.renameTo(target)) {
             throw IOException("Could not finalize downloaded model weights.")
         }
+        checkpoint.delete()
         etagMeta.delete()
         val sizeMb = target.length() / (1024 * 1024)
-        emit(
+        send(
             ModelDownloadState(
                 modelId = descriptor.id,
                 installed = true,
@@ -623,6 +745,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 .getOrNull()?.takeIf { it.exists() }?.delete()
         }
         runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
+        runCatching { checkpointFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
         runCatching { etagFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
     }
 

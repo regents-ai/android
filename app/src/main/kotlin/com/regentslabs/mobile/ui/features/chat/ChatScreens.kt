@@ -70,9 +70,11 @@ import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatMessage
 import com.regentslabs.mobile.core.model.ChatRole
 import com.regentslabs.mobile.core.model.ChatThread
+import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
+import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.SentCloudReceipt
@@ -104,6 +106,7 @@ fun ChatTabScreen(
     streamingOverlayFlow: StateFlow<StreamingMessageOverlay?>,
     pendingAttachments: List<ChatAttachment>,
     activeRoute: InferenceRoute,
+    activeModelId: String = "",
     activeModelName: String,
     privacyShieldEnabled: Boolean,
     strictModeForcesShield: Boolean,
@@ -111,6 +114,7 @@ fun ChatTabScreen(
     isStreaming: Boolean,
     speakingMessageId: String?,
     pairedCloak: CloakPairedDevice?,
+    cloakMeshModels: List<CloakMeshModel> = emptyList(),
     pendingTripwireHits: List<SecretTripwire.TripwireHit>?,
     onComposerChange: (String) -> Unit,
     onSelectThread: (String) -> Unit,
@@ -129,6 +133,7 @@ fun ChatTabScreen(
     onOpenSamplingControls: () -> Unit,
     onOpenSentReceipt: (SentCloudReceipt) -> Unit,
     onTogglePrivacyShield: (Boolean) -> Unit,
+    onSelectCloakMeshModel: (String?) -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
     val listState = rememberLazyListState()
@@ -217,6 +222,40 @@ fun ChatTabScreen(
             }
             IconButton(onClick = onNewThread, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Add, contentDescription = "New thread", tint = chapter.key)
+            }
+        }
+
+        if (pairedCloak?.confirmed == true && cloakMeshModels.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 6.dp),
+            ) {
+                item(key = "cloak_mesh_auto") {
+                    val isAuto = activeRoute == InferenceRoute.CLOAK_DESKTOP &&
+                        activeModelId == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+                    RegentStatusPill(
+                        label = "${pairedCloak.resolvedPlatform.shortLabel} Auto",
+                        color = if (isAuto) chapter.key else RegentColors.TextMuted,
+                        onClick = { onSelectCloakMeshModel(null) },
+                    )
+                }
+                items(cloakMeshModels, key = { "mesh_${it.id}" }) { model ->
+                    val isSelected = activeRoute == InferenceRoute.CLOAK_DESKTOP && activeModelId == model.id
+                    val suffix = buildString {
+                        if (model.loaded) append(" ●")
+                        if (model.quant.isNotBlank()) append(" · ${model.quant}")
+                    }
+                    RegentStatusPill(
+                        label = "${model.name.ifBlank { model.id }.take(18)}$suffix",
+                        color = when {
+                            isSelected -> chapter.key
+                            model.loaded -> RegentColors.Success
+                            else -> RegentColors.TextMuted
+                        },
+                        onClick = { onSelectCloakMeshModel(model.id) },
+                    )
+                }
             }
         }
 
@@ -754,6 +793,9 @@ fun ModelPickerSheet(
 fun CloakControlDeckSheet(
     pairedDevice: CloakPairedDevice?,
     controlStatus: CloakRemoteControlStatus?,
+    meshModels: List<CloakMeshModel> = emptyList(),
+    activeRoute: InferenceRoute = InferenceRoute.ON_DEVICE,
+    activeModelId: String = "",
     discoveredServices: List<DiscoveredCloakService>,
     isScanningLan: Boolean,
     isBusy: Boolean,
@@ -763,6 +805,8 @@ fun CloakControlDeckSheet(
     onPairViaQr: () -> Unit,
     onSyncWallets: () -> Unit,
     onSyncGuardian: () -> Unit,
+    onRefreshModels: () -> Unit = {},
+    onSelectMeshModel: (String?) -> Unit = {},
     onToggleAppsPaused: (Boolean) -> Unit,
     onToggleEarnServing: (provider: String, start: Boolean) -> Unit,
     onLockLocalOnly: () -> Unit,
@@ -792,6 +836,70 @@ fun CloakControlDeckSheet(
                 RegentSectionEyebrow(text = "Cloak Desktop Companion v3", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
                 Text(text = "Cross-platform LAN & Tailscale desktop controls", style = RegentType.Title)
+            }
+
+            if (pairedDevice?.confirmed == true) {
+                item {
+                    RegentCard(containerColor = RegentColors.Bg) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RegentSectionEyebrow(
+                                text = "Desktop / GPU Rig Models (SSE)",
+                                accent = chapter.key,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRefreshModels) {
+                                Text("Refresh", color = chapter.key)
+                            }
+                        }
+                        if (meshModels.isEmpty()) {
+                            Text(
+                                text = "Tap Refresh to fetch installed models from ${pairedDevice.deviceName} via HMAC-verified /v1/models.",
+                                style = RegentType.Caption,
+                                color = RegentColors.TextMuted,
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val isAuto = activeRoute == InferenceRoute.CLOAK_DESKTOP &&
+                                    activeModelId == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+                                RegentStatusPill(
+                                    label = "Desktop Auto",
+                                    color = if (isAuto) chapter.key else RegentColors.TextMuted,
+                                    onClick = { onSelectMeshModel(null); onDismiss() },
+                                )
+                                meshModels.forEach { model ->
+                                    val selected = activeRoute == InferenceRoute.CLOAK_DESKTOP &&
+                                        activeModelId == model.id
+                                    val sizeLabel = if (model.sizeBytes > 0L) {
+                                        " · ${"%.1f".format(Locale.US, model.sizeBytes / 1e9)}G"
+                                    } else ""
+                                    val tag = when {
+                                        model.loaded -> " ●"
+                                        model.pinned -> " ★"
+                                        else -> ""
+                                    }
+                                    RegentStatusPill(
+                                        label = "${model.name.ifBlank { model.id }.take(20)}$tag$sizeLabel",
+                                        color = when {
+                                            selected -> chapter.key
+                                            model.loaded -> RegentColors.Success
+                                            else -> RegentColors.TextMuted
+                                        },
+                                        onClick = { onSelectMeshModel(model.id); onDismiss() },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (pairedDevice?.confirmed == true && controlStatus != null) {

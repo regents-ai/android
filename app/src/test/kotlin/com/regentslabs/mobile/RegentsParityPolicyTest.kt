@@ -2,12 +2,17 @@ package com.regentslabs.mobile
 
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.HybridCascadeInput
+import com.regentslabs.mobile.core.model.HybridInferenceCascade
+import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
 import com.regentslabs.mobile.core.model.SystemPromptPreset
+import com.regentslabs.mobile.core.network.ParallelRangePlanner
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
@@ -186,5 +191,71 @@ class RegentsParityPolicyTest {
         )
         assertTrue(encoded.contains("\"chainId\":\"0x2105\""))
         assertTrue(encoded.contains("\\\"injected\\\""))
+    }
+
+    @Test
+    fun `hybrid cascade respects LiteRT-LM load gate and LOCAL_ONLY zero-cloud invariant`() {
+        val gemma4b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_DEFAULT_ID }
+        val overheated = DeviceTelemetrySnapshot(
+            totalRamGb = 12.0,
+            availableRamGb = 5.0,
+            isLowMemory = false,
+            meetsLocalModelRamGate = true,
+            thermalLabel = "Severe",
+            thermalSevere = true,
+            deviceLabel = "Pixel 9 Pro",
+        )
+        val loadGateClear = OnDeviceInferenceEngine.checkLoadGate(gemma4b, overheated) == null
+        assertFalse(loadGateClear)
+
+        // Under CLOUD_ALLOWED, when thermal gate blocks LiteRT-LM, cascade prefers Desktop SSE then escalates to shielded cloud
+        val cloudAllowedPlan = HybridInferenceCascade.resolve(
+            HybridCascadeInput(
+                preferredRoute = InferenceRoute.ON_DEVICE,
+                policy = AllowedConnectionsPolicy.CLOUD_ALLOWED,
+                hasPairedCloak = true,
+                cloakConfirmed = true,
+                cloakHasLanEndpoint = true,
+                cloakHasTailscaleEndpoint = true,
+                onDeviceWeightsInstalled = true,
+                onDeviceLoadGateClear = loadGateClear,
+                veniceConfigured = true,
+                allowCloudEscalation = true,
+            )
+        )
+        assertEquals(
+            listOf(
+                HybridRouteTier.CLOAK_MESH_LAN,
+                HybridRouteTier.CLOAK_MESH_TAILSCALE,
+                HybridRouteTier.CLOUD_SHIELDED,
+                HybridRouteTier.ON_DEVICE_LITERT,
+            ),
+            cloudAllowedPlan.steps,
+        )
+
+        // Under LOCAL_ONLY, thermal gate still never leaks to Tailscale or Cloud
+        val localOnlyPlan = HybridInferenceCascade.resolve(
+            HybridCascadeInput(
+                preferredRoute = InferenceRoute.ON_DEVICE,
+                policy = AllowedConnectionsPolicy.LOCAL_ONLY,
+                hasPairedCloak = true,
+                cloakConfirmed = true,
+                cloakHasLanEndpoint = true,
+                cloakHasTailscaleEndpoint = true,
+                onDeviceWeightsInstalled = true,
+                onDeviceLoadGateClear = loadGateClear,
+                veniceConfigured = true,
+                allowCloudEscalation = true,
+            )
+        )
+        assertEquals(
+            listOf(HybridRouteTier.CLOAK_MESH_LAN, HybridRouteTier.ON_DEVICE_LITERT),
+            localOnlyPlan.steps,
+        )
+
+        // Sanity check 64 MiB parallel threshold & remote CloakMeshModel descriptor mapping
+        assertEquals(64L * 1024L * 1024L, ParallelRangePlanner.DEFAULT_MIN_PARALLEL_BYTES)
+        val meshDesc = CloakMeshModel(id = "qwen3-32b", name = "Qwen 3 32B", quant = "Q4_K_M", loaded = true).toModelDescriptor()
+        assertEquals(InferenceRoute.CLOAK_DESKTOP, meshDesc.route)
     }
 }

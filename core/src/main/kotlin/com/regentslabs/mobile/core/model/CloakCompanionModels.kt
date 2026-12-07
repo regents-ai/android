@@ -566,6 +566,82 @@ data class CloakChatTurnResponse(
     val completedAt: String = "",
 )
 
+// MARK: - Cloak Mesh Remote Models (`GET /v1/models`) & SSE Streaming (`POST /v1/chat/stream`)
+
+@Serializable
+data class CloakMeshModel(
+    val id: String,
+    val name: String,
+    val family: String = "",
+    val sizeBytes: Long = 0L,
+    val loaded: Boolean = false,
+    val pinned: Boolean = false,
+    val capabilities: List<String> = emptyList(),
+    val quant: String = "",
+) {
+    fun toModelDescriptor(): ModelDescriptor = ModelDescriptor(
+        id = id,
+        displayName = name.ifBlank { id },
+        route = InferenceRoute.CLOAK_DESKTOP,
+        contextWindow = 65_536,
+        supportsTools = true,
+        supportsVision = capabilities.any { it.equals("vision", ignoreCase = true) },
+        privacyTier = "local",
+        sizeBytes = sizeBytes.takeIf { it > 0L },
+        description = buildList {
+            if (family.isNotBlank()) add(family)
+            if (quant.isNotBlank()) add(quant)
+            if (loaded) add("Loaded")
+            if (pinned) add("Pinned")
+            capabilities.filter { it.isNotBlank() }.forEach { add(it) }
+        }.joinToString(" · ").ifBlank { "Paired Cloak Desktop / GPU Rig model" },
+    )
+
+    fun redactionViolations(): List<String> =
+        listOf(id, name, family, quant).flatMap { CloakRedactionGuard.findViolations(it) }
+}
+
+@Serializable
+data class CloakMeshModelsResponse(
+    val models: List<CloakMeshModel> = emptyList(),
+    val data: List<CloakMeshModel> = emptyList(),
+    val activeModel: String? = null,
+) {
+    val resolvedModels: List<CloakMeshModel>
+        get() = models.ifEmpty { data }
+}
+
+@Serializable
+sealed interface CloakStreamEvent {
+    @Serializable
+    data class Meta(
+        val route: String = "",
+        val model: String = "",
+        val darkbloomYielded: Boolean = false,
+    ) : CloakStreamEvent
+
+    @Serializable
+    data class Delta(
+        val text: String = "",
+    ) : CloakStreamEvent
+
+    @Serializable
+    data class Done(
+        val reply: String = "",
+        val route: String = "",
+        val model: String = "",
+        val usedFolderIDs: List<String> = emptyList(),
+        val latencyMs: Long = 0L,
+        val signature: String? = null,
+    ) : CloakStreamEvent
+
+    @Serializable
+    data class Error(
+        val message: String,
+        val code: String? = null,
+    ) : CloakStreamEvent
+}
+
 // MARK: - Screenshot Search (`GET /v1/screenshots/folders`, `POST /v1/screenshots/search`)
 
 @Serializable

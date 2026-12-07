@@ -7,8 +7,13 @@ import com.regentslabs.mobile.core.model.ChatRole
 import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakChatHistoryEntry
 import com.regentslabs.mobile.core.model.CloakChatTurnRequest
+import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakStreamEvent
 import com.regentslabs.mobile.core.model.CloudWireMessage
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.HybridCascadeInput
+import com.regentslabs.mobile.core.model.HybridInferenceCascade
+import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.PreparedCloudRequest
 import com.regentslabs.mobile.core.model.RegentsToolContextSnapshot
@@ -21,14 +26,17 @@ import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.OpenAiToolCall
 import com.regentslabs.mobile.core.network.OpenAiToolDefinition
+import com.regentslabs.mobile.core.qr.LanHostValidator
 import com.regentslabs.mobile.core.security.PrivacyShieldPolicy
 import com.regentslabs.mobile.core.security.RedactionMap
+import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.local.ChatThreadEntity
 import com.regentslabs.mobile.data.local.LocalMemoryEntity
 import com.regentslabs.mobile.data.local.RegentsPreferences
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -440,6 +448,9 @@ class ChatStore(
             var costUsd: Double? = null
             var sentReceipt: SentCloudReceipt? = null
             var errorMsg: String? = null
+            var actualRoute: InferenceRoute = route
+            var actualModelId: String = prefs.activeModelId
+            var usedCloudRedaction: Boolean = route.isCloud
 
             fun currentTokensPerSecond(): Double? {
                 val t0 = firstTokenMs ?: return null
@@ -456,7 +467,7 @@ class ChatStore(
                 _streamingOverlay.value = StreamingMessageOverlay(
                     threadId = threadWithPending.id,
                     messageId = assistantId,
-                    content = if (route.isCloud) streamingRestorer.currentText() else rawAccumulatedText.toString(),
+                    content = if (usedCloudRedaction) streamingRestorer.currentText() else rawAccumulatedText.toString(),
                     reasoning = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
                     toolTraces = collectedToolTraces.toList(),
                     tokensPerSecond = currentTokensPerSecond(),
@@ -464,10 +475,11 @@ class ChatStore(
             }
 
             suspend fun runCloudToolLoop(
+                initialMessages: List<OpenAiChatMessage>,
                 advertisedTools: List<OpenAiToolDefinition>,
                 streamTurn: (List<OpenAiChatMessage>) -> Flow<ChatCompletionChunk>,
             ) {
-                val conversationMsgs = openAiMessages.toMutableList()
+                val conversationMsgs = initialMessages.toMutableList()
                 for (round in 0..2) {
                     var pendingCalls: List<OpenAiToolCall> = emptyList()
                     streamTurn(conversationMsgs).collect { chunk ->
@@ -514,37 +526,173 @@ class ChatStore(
                 }
             }
 
+            suspend fun streamCloakMeshTier(
+                device: CloakPairedDevice,
+                token: String,
+                allowTailscale: Boolean,
+                requestedModelId: String?,
+            ) {
+                val targetDevice = if (allowTailscale) {
+                    // When explicitly executing the Tailscale cascade tier, target the Tailscale origin directly.
+                    val tsUrl = device.tailscaleUrl?.takeIf { LanHostValidator.isTailscaleHttpsUrl(it) }
+                        ?: device.endpointUrl.takeIf { LanHostValidator.isTailscaleHttpsUrl(it) }
+                        ?: throw IOException("No Tailscale Cloak Desktop endpoint configured.")
+                    device.copy(endpointUrl = tsUrl, tailscaleUrl = null)
+                } else {
+                    device.copy(tailscaleUrl = null)
+                }
+                val history = activeThread.messages
+                    .filter { !it.wasStopped && it.content.isNotBlank() && it.role != ChatRole.SYSTEM }
+                    .takeLast(12)
+                    .map { CloakChatHistoryEntry(if (it.role == ChatRole.USER) "user" else "assistant", it.content) }
+
+                actualRoute = InferenceRoute.CLOAK_DESKTOP
+                actualModelId = requestedModelId ?: DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+
+                host.container.cloakClient.streamChatTurn(
+                    device = targetDevice,
+                    bearerToken = token,
+                    request = CloakChatTurnRequest(
+                        threadID = activeThread.cloakThreadId,
+                        prompt = outboundText,
+                        history = history,
+                        model = requestedModelId,
+                        maxTokens = prefs.inferenceParameters.maxTokens,
+                    ),
+                    allowTailscale = allowTailscale,
+                ).collect { event ->
+                    when (event) {
+                        is CloakStreamEvent.Meta -> {
+                            if (event.model.isNotBlank()) actualModelId = event.model
+                        }
+                        is CloakStreamEvent.Delta -> {
+                            if (event.text.isNotEmpty()) {
+                                if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                                rawAccumulatedText.append(event.text)
+                                flushOverlay(force = false)
+                            }
+                        }
+                        is CloakStreamEvent.Done -> {
+                            if (rawAccumulatedText.isEmpty() && event.reply.isNotBlank()) {
+                                if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                                rawAccumulatedText.append(event.reply)
+                            }
+                            if (event.model.isNotBlank()) actualModelId = event.model
+                            flushOverlay(force = true)
+                        }
+                        is CloakStreamEvent.Error -> {
+                            throw IOException(event.message)
+                        }
+                    }
+                }
+                flushOverlay(force = true)
+            }
+
+            suspend fun streamOnDeviceTier() {
+                val model = state.availableModels.firstOrNull {
+                    it.route == InferenceRoute.ON_DEVICE && it.id == prefs.activeModelId
+                } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
+                actualRoute = InferenceRoute.ON_DEVICE
+                actualModelId = model.id
+                host.container.onDeviceInferenceEngine.streamLocalReply(
+                    model = model,
+                    messages = openAiMessages,
+                    toolSummaries = initialToolTraces.map { "${it.toolName}: ${it.resultSummary}" },
+                    telemetry = host.container.deviceTelemetry.snapshot(),
+                    parameters = prefs.inferenceParameters,
+                ).collect { chunk ->
+                    if (chunk.deltaText.isNotEmpty()) {
+                        if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                        rawAccumulatedText.append(chunk.deltaText)
+                        flushOverlay(force = false)
+                    }
+                    if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
+                    if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                }
+                flushOverlay(force = true)
+            }
+
+            suspend fun escalateToShieldedCloud(cloudRoute: InferenceRoute) {
+                val decision = PrivacyShieldPolicy.prepareOutbound(
+                    rawText = outboundText,
+                    redactionMap = redactionMap,
+                    isCloudRoute = true,
+                    privacyShieldEnabled = shieldEnabled,
+                    customEntities = prefs.customPrivateEntities,
+                    allowTripwireOverride = false,
+                )
+                if (decision is PrivacyShieldPolicy.OutboundDecision.BlockedByTripwire) {
+                    host.updateState { it.copy(pendingTripwireHits = decision.hits) }
+                    throw IOException("Cloud escalation paused by Secret Tripwire — sensitive credentials detected.")
+                }
+                val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
+                val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
+                val cloudWire = listOf(
+                    CloudWireMessage("0-system", "system", cloudSystem),
+                    CloudWireMessage("final-user", "user", ready.outboundText),
+                )
+                val cloudModelId = if (cloudRoute == InferenceRoute.BOUNDLESS_MPP) {
+                    DefaultModels.BOUNDLESS_DEFAULT_ID
+                } else {
+                    DefaultModels.VENICE_DEFAULT_ID
+                }
+                val escalatedPrepared = PreparedCloudRequest.build(
+                    threadId = activeThread.id,
+                    route = cloudRoute,
+                    modelName = cloudModelId,
+                    wireMessages = cloudWire,
+                    outgoingText = ready.outboundText,
+                    redactionEntries = redactionMap.snapshot(),
+                    priorTurnCount = 0,
+                    excludedLocalTurnCount = activeThread.messages.size / 2,
+                )
+                val cloudMsgs = cloudWire.map { OpenAiChatMessage(it.role, it.content) }
+                actualRoute = cloudRoute
+                actualModelId = cloudModelId
+                usedCloudRedaction = true
+                host.updateState { it.copy(redactionSnapshot = redactionMap.snapshot()) }
+
+                when (cloudRoute) {
+                    InferenceRoute.VENICE_TEE -> {
+                        val auth = host.resolveVeniceAuth()
+                            ?: throw IllegalStateException("Venice cloud escalation unavailable (add API key or sign in).")
+                        runCloudToolLoop(cloudMsgs, cloudToolDefs) { msgs ->
+                            host.container.veniceClient.streamChat(
+                                auth = auth,
+                                modelId = cloudModelId,
+                                messages = msgs,
+                                parameters = prefs.inferenceParameters,
+                                tools = cloudToolDefs,
+                                onRequestSent = { if (sentReceipt == null) sentReceipt = escalatedPrepared.toSentReceipt() },
+                            )
+                        }
+                    }
+                    InferenceRoute.BOUNDLESS_MPP -> {
+                        val apiKey = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY)
+                        runCloudToolLoop(cloudMsgs, cloudToolDefs) { msgs ->
+                            host.container.boundlessClient.streamChat(
+                                gatewayUrl = prefs.boundlessGatewayUrl,
+                                apiKey = apiKey,
+                                modelId = cloudModelId,
+                                messages = msgs,
+                                parameters = prefs.inferenceParameters,
+                                tools = cloudToolDefs,
+                                onRequestSent = { if (sentReceipt == null) sentReceipt = escalatedPrepared.toSentReceipt() },
+                            )
+                        }
+                    }
+                    else -> throw IllegalStateException("Unsupported cloud escalation route: $cloudRoute")
+                }
+            }
+
             try {
                 when (route) {
-                    InferenceRoute.CLOAK_DESKTOP -> {
-                        val device = prefs.pairedCloakDevice
-                            ?: throw IllegalStateException("Pair Cloak Desktop in the Cloak Deck first.")
-                        val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-                            ?: throw IllegalStateException("Missing Cloak bearer token; re-pair desktop.")
-                        val history = activeThread.messages
-                            .filter { !it.wasStopped && it.content.isNotBlank() && it.role != ChatRole.SYSTEM }
-                            .takeLast(12)
-                            .map { CloakChatHistoryEntry(if (it.role == ChatRole.USER) "user" else "assistant", it.content) }
-                        val reply = host.container.cloakClient.sendChatTurn(
-                            device = device,
-                            bearerToken = token,
-                            request = CloakChatTurnRequest(
-                                threadID = activeThread.cloakThreadId,
-                                prompt = outboundText,
-                                history = history,
-                                model = prefs.activeModelId.takeUnless { it == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID },
-                                maxTokens = prefs.inferenceParameters.maxTokens,
-                            ),
-                        )
-                        rawAccumulatedText.append(reply.answer)
-                    }
-
                     InferenceRoute.VENICE_TEE -> {
                         val auth = host.resolveVeniceAuth()
                             ?: throw IllegalStateException("Add a Venice API key in Settings or sign in with Privy for x402 wallet auth.")
                         val selectedModel = state.availableModels.firstOrNull { it.id == prefs.activeModelId }
                         val advertisedTools = if (selectedModel?.supportsTools == false) emptyList() else cloudToolDefs
-                        runCloudToolLoop(advertisedTools) { msgs ->
+                        runCloudToolLoop(openAiMessages, advertisedTools) { msgs ->
                             host.container.veniceClient.streamChat(
                                 auth = auth,
                                 modelId = prefs.activeModelId,
@@ -558,7 +706,7 @@ class ChatStore(
 
                     InferenceRoute.BOUNDLESS_MPP -> {
                         val apiKey = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY)
-                        runCloudToolLoop(cloudToolDefs) { msgs ->
+                        runCloudToolLoop(openAiMessages, cloudToolDefs) { msgs ->
                             host.container.boundlessClient.streamChat(
                                 gatewayUrl = prefs.boundlessGatewayUrl,
                                 apiKey = apiKey,
@@ -571,25 +719,90 @@ class ChatStore(
                         }
                     }
 
-                    InferenceRoute.ON_DEVICE -> {
-                        val model = state.availableModels.firstOrNull { it.id == prefs.activeModelId }
-                            ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
-                        host.container.onDeviceInferenceEngine.streamLocalReply(
-                            model = model,
-                            messages = openAiMessages,
-                            toolSummaries = initialToolTraces.map { "${it.toolName}: ${it.resultSummary}" },
-                            telemetry = host.container.deviceTelemetry.snapshot(),
-                            parameters = prefs.inferenceParameters,
-                        ).collect { chunk ->
-                            if (chunk.deltaText.isNotEmpty()) {
-                                if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
-                                rawAccumulatedText.append(chunk.deltaText)
-                                flushOverlay(force = false)
-                            }
-                            if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                            if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                    InferenceRoute.CLOAK_DESKTOP,
+                    InferenceRoute.ON_DEVICE,
+                    -> {
+                        val device = prefs.pairedCloakDevice
+                        val cloakToken = device?.let {
+                            host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
                         }
-                        flushOverlay(force = true)
+                        val onDeviceModel = state.availableModels.firstOrNull {
+                            it.route == InferenceRoute.ON_DEVICE && it.id == prefs.activeModelId
+                        } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
+                        val onDeviceFile = host.container.onDeviceInferenceEngine.modelFile(onDeviceModel.id, onDeviceModel)
+                        val onDeviceInstalled = onDeviceFile.exists() && onDeviceFile.length() > 0L
+                        val telemetry = host.container.deviceTelemetry.snapshot()
+                        val onDeviceGateClear = OnDeviceInferenceEngine.checkLoadGate(onDeviceModel, telemetry) == null
+                        val selectedCloakModel = prefs.activeModelId.takeIf {
+                            route == InferenceRoute.CLOAK_DESKTOP && it != DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+                        }
+
+                        val cascadePlan = HybridInferenceCascade.resolve(
+                            HybridCascadeInput(
+                                preferredRoute = route,
+                                policy = prefs.privacyState.allowedConnectionsPolicy,
+                                hasPairedCloak = device != null && cloakToken != null,
+                                cloakConfirmed = device?.confirmed == true,
+                                cloakHasLanEndpoint = device != null &&
+                                    LanHostValidator.isAllowedCloakEndpoint(device.endpointUrl) &&
+                                    !LanHostValidator.isTailscaleHttpsUrl(device.endpointUrl),
+                                cloakHasTailscaleEndpoint = device != null && (
+                                    LanHostValidator.isTailscaleHttpsUrl(device.endpointUrl) ||
+                                        (device.tailscaleUrl?.let { LanHostValidator.isTailscaleHttpsUrl(it) } == true)
+                                    ),
+                                onDeviceWeightsInstalled = onDeviceInstalled,
+                                onDeviceLoadGateClear = onDeviceGateClear,
+                                veniceConfigured = state.veniceKeySaved || host.resolveVeniceAuth() != null,
+                                boundlessConfigured = state.boundlessKeySaved,
+                                allowCloudEscalation = !prefs.reviewBeforeCloudSend &&
+                                    prefs.privacyState.allowedConnectionsPolicy.allowsRemoteAi,
+                            )
+                        )
+
+                        var lastCascadeError: Exception? = null
+                        var succeeded = false
+                        for (tier in cascadePlan.steps) {
+                            try {
+                                when (tier) {
+                                    HybridRouteTier.CLOAK_MESH_LAN -> {
+                                        if (device == null || cloakToken == null) continue
+                                        streamCloakMeshTier(
+                                            device = device,
+                                            token = cloakToken,
+                                            allowTailscale = false,
+                                            requestedModelId = selectedCloakModel,
+                                        )
+                                    }
+                                    HybridRouteTier.CLOAK_MESH_TAILSCALE -> {
+                                        if (device == null || cloakToken == null) continue
+                                        streamCloakMeshTier(
+                                            device = device,
+                                            token = cloakToken,
+                                            allowTailscale = true,
+                                            requestedModelId = selectedCloakModel,
+                                        )
+                                    }
+                                    HybridRouteTier.ON_DEVICE_LITERT -> {
+                                        streamOnDeviceTier()
+                                    }
+                                    HybridRouteTier.CLOUD_SHIELDED -> {
+                                        val cloudRoute = cascadePlan.cloudEscalationRoute ?: continue
+                                        escalateToShieldedCloud(cloudRoute)
+                                    }
+                                }
+                                succeeded = true
+                                break
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                lastCascadeError = e
+                                // Only cascade to the next tier if no tokens have streamed yet.
+                                if (rawAccumulatedText.isNotEmpty()) throw e
+                            }
+                        }
+                        if (!succeeded && lastCascadeError != null) {
+                            throw lastCascadeError
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -600,7 +813,7 @@ class ChatStore(
 
             val rawReply = rawAccumulatedText.toString()
             val restoredCount = redactionMap.snapshot().count { rawReply.contains(it.placeholder) }
-            val finalText = if (route.isCloud) streamingRestorer.finish() else rawReply
+            val finalText = if (usedCloudRedaction) streamingRestorer.finish() else rawReply
             val finalReceipt = sentReceipt?.copy(restoredPlaceholderCount = restoredCount)
             val latency = System.currentTimeMillis() - startMs
 
@@ -612,6 +825,8 @@ class ChatStore(
                                 m.copy(
                                     content = finalText.ifBlank { if (errorMsg != null) "Unable to complete request." else "" },
                                     reasoningContent = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
+                                    route = actualRoute,
+                                    modelId = actualModelId,
                                     sentCloudReceipt = finalReceipt,
                                     toolTraces = collectedToolTraces.toList(),
                                     promptTokens = promptTokens,

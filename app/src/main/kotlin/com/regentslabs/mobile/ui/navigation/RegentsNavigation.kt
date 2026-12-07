@@ -251,6 +251,7 @@ fun RegentsRootApp(
                                                 streamingOverlayFlow = viewModel.streamingOverlay,
                                                 pendingAttachments = state.pendingAttachments,
                                                 activeRoute = state.preferences.activeRoute,
+                                                activeModelId = state.preferences.activeModelId,
                                                 activeModelName = state.availableModels
                                                     .firstOrNull { it.id == state.preferences.activeModelId }?.displayName
                                                     ?: state.preferences.activeModelId,
@@ -260,6 +261,7 @@ fun RegentsRootApp(
                                                 isStreaming = state.isStreamingChat,
                                                 speakingMessageId = state.speakingMessageId,
                                                 pairedCloak = state.preferences.pairedCloakDevice,
+                                                cloakMeshModels = state.cloakMeshModels,
                                                 pendingTripwireHits = state.pendingTripwireHits,
                                                 onComposerChange = viewModel::updateComposerText,
                                                 onSelectThread = viewModel::selectThread,
@@ -280,6 +282,7 @@ fun RegentsRootApp(
                                                     viewModel.openModal(ActiveModalSheet.SentCloudReceiptDetail(receipt))
                                                 },
                                                 onTogglePrivacyShield = viewModel::setPrivacyShieldEnabled,
+                                                onSelectCloakMeshModel = viewModel::selectCloakMeshModel,
                                             )
 
                                             1 -> WalletTabScreen(
@@ -513,6 +516,9 @@ fun RegentsRootApp(
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
                     pairedDevice = state.preferences.pairedCloakDevice,
                     controlStatus = state.cloakControlStatus,
+                    meshModels = state.cloakMeshModels,
+                    activeRoute = state.preferences.activeRoute,
+                    activeModelId = state.preferences.activeModelId,
                     discoveredServices = state.discoveredCloakServices,
                     isScanningLan = state.isScanningLan,
                     isBusy = state.isSubmittingAction,
@@ -522,6 +528,8 @@ fun RegentsRootApp(
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = { viewModel.syncCloakGuardianVault(activity) },
+                    onRefreshModels = viewModel::refreshCloakModels,
+                    onSelectMeshModel = viewModel::selectCloakMeshModel,
                     onToggleAppsPaused = viewModel::setCloakAppsPaused,
                     onToggleEarnServing = viewModel::setCloakEarnServing,
                     onLockLocalOnly = viewModel::lockCloakDesktopToLocalOnly,

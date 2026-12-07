@@ -3,13 +3,17 @@ package com.regentslabs.mobile.viewmodel.stores
 import android.os.Build
 import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
+import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.ChatThread
+import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
+import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.data.security.SecureVaultStore
@@ -74,14 +78,55 @@ class CloakCompanionStore(
                 }
             }
             if (!active.confirmed) return@launch
+            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
             runCatching { host.container.cloakClient.getWalletsSummary(active, token) }
                 .onSuccess { summary -> host.updateState { it.copy(cloakWallets = summary) } }
             runCatching { host.container.cloakClient.getControlStatus(active, token) }
                 .onSuccess { control -> applyControlStatus(active, control) }
+            runCatching { host.container.cloakClient.fetchRemoteModels(active, token, allowTailscale = allowTailscale) }
+                .onSuccess { models -> applyCloakMeshModels(models) }
             runCatching { host.container.cloakClient.getPendingApprovals(active, token) }
                 .onSuccess { approvals -> host.updateState { it.copy(cloakApprovals = approvals) } }
             runCatching { host.container.cloakClient.fetchIncomingTranscripts(active, token) }
                 .onSuccess { list -> host.updateState { it.copy(incomingCloakTranscripts = list) } }
+        }
+    }
+
+    fun refreshCloakModels() {
+        val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+            runCatching { host.container.cloakClient.fetchRemoteModels(device, token, allowTailscale = allowTailscale) }
+                .onSuccess { models ->
+                    applyCloakMeshModels(models)
+                    host.postSnackbar("Loaded ${models.size} Cloak Mesh model(s) from ${device.deviceName}")
+                }
+                .onFailure { err ->
+                    host.postSnackbar("Remote models sync failed: ${err.message}")
+                }
+        }
+    }
+
+    fun selectCloakMeshModel(modelId: String?) {
+        val resolvedId = modelId?.trim()?.takeIf { it.isNotEmpty() } ?: DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+        host.scope.launch {
+            host.container.preferencesRepository.setActiveRouteAndModel(InferenceRoute.CLOAK_DESKTOP, resolvedId)
+        }
+    }
+
+    private fun applyCloakMeshModels(models: List<CloakMeshModel>) {
+        val descriptors = models.map { it.toModelDescriptor() }
+        host.updateState { state ->
+            val nonRemoteCloak = state.availableModels.filter {
+                it.route != InferenceRoute.CLOAK_DESKTOP || it.id == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+            }
+            val cloakAuto = nonRemoteCloak.filter { it.route == InferenceRoute.CLOAK_DESKTOP }
+            val otherRoutes = nonRemoteCloak.filter { it.route != InferenceRoute.CLOAK_DESKTOP }
+            state.copy(
+                cloakMeshModels = models,
+                availableModels = (cloakAuto + descriptors + otherRoutes).distinctBy { "${it.route}_${it.id}" },
+            )
         }
     }
 
@@ -460,6 +505,10 @@ class CloakCompanionStore(
                 it.copy(
                     cloakWallets = null,
                     cloakControlStatus = null,
+                    cloakMeshModels = emptyList(),
+                    availableModels = it.availableModels.filter { m ->
+                        m.route != InferenceRoute.CLOAK_DESKTOP || m.id == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
+                    },
                     cloakApprovals = emptyList(),
                     incomingCloakTranscripts = emptyList(),
                 )

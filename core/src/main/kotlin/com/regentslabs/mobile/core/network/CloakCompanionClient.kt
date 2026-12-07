@@ -1,11 +1,14 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.CloakChatTurnRequest
 import com.regentslabs.mobile.core.model.CloakChatTurnResponse
 import com.regentslabs.mobile.core.model.CloakControlAppsRequest
 import com.regentslabs.mobile.core.model.CloakControlEarnRequest
 import com.regentslabs.mobile.core.model.CloakControlSecurityProfileRequest
 import com.regentslabs.mobile.core.model.CloakDesktopPlatform
+import com.regentslabs.mobile.core.model.CloakMeshModel
+import com.regentslabs.mobile.core.model.CloakMeshModelsResponse
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
@@ -15,20 +18,31 @@ import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotFoldersResponse
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
+import com.regentslabs.mobile.core.model.CloakStreamEvent
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.qr.LanHostValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.security.MessageDigest
@@ -307,10 +321,38 @@ class CloakCompanionClient(
             }
     }
 
+    suspend fun fetchRemoteModels(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): List<CloakMeshModel> {
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/models",
+            method = "GET",
+            bearerToken = bearerToken,
+            requireHmacSignature = true,
+            allowTailscale = allowTailscale,
+        )
+        val parsed = runCatching { json.decodeFromString<CloakMeshModelsResponse>(raw).resolvedModels }
+            .getOrElse { json.decodeFromString<List<CloakMeshModel>>(raw) }
+        val violations = parsed.flatMap { it.redactionViolations() }
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Cloak remote models list: ${violations.first()}")
+        }
+        return parsed.sortedWith(
+            compareByDescending<CloakMeshModel> { it.pinned }
+                .thenByDescending { it.loaded }
+                .thenBy { it.name.lowercase(Locale.US) }
+        )
+    }
+
     suspend fun sendChatTurn(
         device: CloakPairedDevice,
         bearerToken: String,
         request: CloakChatTurnRequest,
+        allowTailscale: Boolean = defaultAllowTailscale(),
     ): CloakChatTurnResponse {
         val (raw, _) = executeWithFailover(
             lanEndpoint = device.endpointUrl,
@@ -318,12 +360,108 @@ class CloakCompanionClient(
             path = "/v1/chat/turn",
             method = "POST",
             bearerToken = bearerToken,
-            bodyJson = json.encodeToString(request),
+            bodyJson = RegentsJson.omitNulls.encodeToString(request),
             requireHmacSignature = false,
             readTimeoutMsOverride = CHAT_TURN_READ_TIMEOUT_MS,
+            allowTailscale = allowTailscale,
         )
         return json.decodeFromString(raw)
     }
+
+    /**
+     * Streams a live Cloak Mesh chat turn via SSE (`POST /v1/chat/stream`), parsing `meta`, `delta`,
+     * `done`, and `error` events. If the paired desktop returns HTTP 404 (pre-Mesh desktop build),
+     * transparently falls back to blocking `POST /v1/chat/turn`.
+     */
+    fun streamChatTurn(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        request: CloakChatTurnRequest,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): Flow<CloakStreamEvent> = flow {
+        val candidates = buildCandidates(device.endpointUrl, device.tailscaleUrl, allowTailscale)
+        if (candidates.isEmpty()) {
+            throw IOException(
+                if (!allowTailscale) {
+                    "No local LAN Cloak Desktop endpoint configured (Tailscale disabled by LOCAL_ONLY policy)."
+                } else {
+                    "No valid LAN or Tailscale endpoint configured for Cloak Desktop."
+                }
+            )
+        }
+        val bodyJson = RegentsJson.omitNulls.encodeToString(request)
+        var lastError: Exception? = null
+
+        for ((base, isTailscale) in candidates) {
+            currentCoroutineContext().ensureActive()
+            val baseClient = if (isTailscale) tailscaleClient else lanClient
+            val httpClient = baseClient.newBuilder()
+                .readTimeout(CHAT_TURN_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .build()
+            val httpReq = Request.Builder()
+                .url("${base.trimEnd('/')}/v1/chat/stream")
+                .header("Accept", "text/event-stream")
+                .header("Cache-Control", "no-store")
+                .header("Authorization", "Bearer $bearerToken")
+                .header("X-Regents-Client", "android/3.0.0")
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+
+            val call = httpClient.newCall(httpReq)
+            try {
+                var needsLegacyFallback = false
+                call.execute().use { response ->
+                    if (response.code == 404) {
+                        needsLegacyFallback = true
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        val errText = runCatching {
+                            readBoundedBytes(response.body, 8_192, "Cloak stream error").toString(Charsets.UTF_8)
+                        }.getOrDefault("")
+                        throw RegentsApiException(response.code, "Cloak chat stream failed", body = errText.take(512))
+                    }
+                    val reader = response.body.charStream().buffered()
+                    readSseStream(reader) { event ->
+                        currentCoroutineContext().ensureActive()
+                        emit(event)
+                    }
+                }
+                if (needsLegacyFallback) {
+                    val reply = sendChatTurn(device, bearerToken, request, allowTailscale)
+                    emit(
+                        CloakStreamEvent.Meta(
+                            route = reply.route,
+                            model = reply.model,
+                            darkbloomYielded = false,
+                        )
+                    )
+                    if (reply.answer.isNotEmpty()) {
+                        emit(CloakStreamEvent.Delta(text = reply.answer))
+                    }
+                    emit(
+                        CloakStreamEvent.Done(
+                            reply = reply.answer,
+                            route = reply.route,
+                            model = reply.model,
+                            usedFolderIDs = reply.groundedFolderNames,
+                            latencyMs = reply.latencyMs,
+                            signature = null,
+                        )
+                    )
+                }
+                return@flow
+            } catch (ce: CancellationException) {
+                call.cancel()
+                throw ce
+            } catch (sig: CloakSignatureException) {
+                throw sig
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException("Cloak Desktop is unreachable.")
+    }.flowOn(Dispatchers.IO)
 
     suspend fun fetchIncomingTranscripts(device: CloakPairedDevice, bearerToken: String): List<CloakTranscript> {
         val (raw, _) = executeWithFailover(
@@ -453,6 +591,7 @@ class CloakCompanionClient(
         requireHmacSignature: Boolean,
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
+        allowTailscale: Boolean = defaultAllowTailscale(),
     ): Pair<String, String> {
         val (_, raw, transport) = executeWithFailoverDetailed(
             lanEndpoint,
@@ -464,6 +603,7 @@ class CloakCompanionClient(
             requireHmacSignature,
             allowAccepted202,
             readTimeoutMsOverride,
+            allowTailscale,
         )
         return raw to transport
     }
@@ -478,8 +618,9 @@ class CloakCompanionClient(
         requireHmacSignature: Boolean,
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
+        allowTailscale: Boolean = defaultAllowTailscale(),
     ): Triple<Int, String, String> = withContext(Dispatchers.IO) {
-        val candidates = buildCandidates(lanEndpoint, tailscaleEndpoint)
+        val candidates = buildCandidates(lanEndpoint, tailscaleEndpoint, allowTailscale)
         if (candidates.isEmpty()) {
             throw IOException("No valid LAN or Tailscale endpoint configured for Cloak Desktop.")
         }
@@ -540,14 +681,25 @@ class CloakCompanionClient(
         throw lastError ?: IOException("Cloak Desktop is unreachable.")
     }
 
-    private fun buildCandidates(lanEndpoint: String, tailscaleEndpoint: String?): List<Pair<String, Boolean>> {
+    private fun defaultAllowTailscale(): Boolean =
+        RegentsHttpFactory.getGlobalConnectionsPolicy() != AllowedConnectionsPolicy.LOCAL_ONLY
+
+    private fun buildCandidates(
+        lanEndpoint: String,
+        tailscaleEndpoint: String?,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): List<Pair<String, Boolean>> {
         val list = mutableListOf<Pair<String, Boolean>>()
         val trimmedLan = lanEndpoint.trim()
         if (trimmedLan.isNotEmpty() && LanHostValidator.isAllowedCloakEndpoint(trimmedLan)) {
-            list += trimmedLan to LanHostValidator.isTailscaleHttpsUrl(trimmedLan)
+            val isTs = LanHostValidator.isTailscaleHttpsUrl(trimmedLan)
+            if (!isTs || allowTailscale) {
+                list += trimmedLan to isTs
+            }
         }
         val trimmedTs = tailscaleEndpoint?.trim().orEmpty()
-        if (trimmedTs.isNotEmpty() &&
+        if (allowTailscale &&
+            trimmedTs.isNotEmpty() &&
             trimmedTs != trimmedLan &&
             LanHostValidator.isTailscaleHttpsUrl(trimmedTs)
         ) {
@@ -632,5 +784,78 @@ class CloakCompanionClient(
         private fun sha256Hex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes)
                 .joinToString("") { "%02x".format(Locale.US, it) }
+
+        suspend fun readSseStream(
+            reader: BufferedReader,
+            onEvent: suspend (CloakStreamEvent) -> Unit,
+        ) {
+            var currentEvent: String? = null
+            val dataLines = mutableListOf<String>()
+
+            suspend fun flushFrame() {
+                if (dataLines.isEmpty()) {
+                    currentEvent = null
+                    return
+                }
+                val payload = dataLines.joinToString("\n")
+                dataLines.clear()
+                val evType = currentEvent
+                currentEvent = null
+                parseSseEventFrame(evType, payload)?.let { onEvent(it) }
+            }
+
+            while (true) {
+                val rawLine = reader.readLine() ?: break
+                val line = rawLine.trimEnd('\r')
+                if (line.isEmpty()) {
+                    flushFrame()
+                    continue
+                }
+                if (line.startsWith(":")) continue
+                when {
+                    line.startsWith("event:") -> {
+                        currentEvent = line.removePrefix("event:").trim().lowercase(Locale.US)
+                    }
+                    line.startsWith("data:") -> {
+                        val rawData = line.removePrefix("data:")
+                        dataLines += if (rawData.startsWith(" ")) rawData.substring(1) else rawData
+                    }
+                }
+            }
+            flushFrame()
+        }
+
+        fun parseSseEventFrame(eventType: String?, data: String): CloakStreamEvent? {
+            val trimmed = data.trim()
+            if (trimmed.isEmpty() || trimmed == "[DONE]") return null
+            val kind = eventType?.trim()?.lowercase(Locale.US)
+            return when (kind) {
+                "meta" -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Meta>(trimmed) }.getOrNull()
+                "delta" -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Delta>(trimmed) }.getOrNull()
+                "done" -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Done>(trimmed) }.getOrNull()
+                "error" -> parseSseError(trimmed)
+                else -> {
+                    // Tolerate untyped SSE frames by inspecting JSON keys.
+                    val obj = runCatching { RegentsJson.default.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+                        ?: return null
+                    when {
+                        "text" in obj -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Delta>(trimmed) }.getOrNull()
+                        "reply" in obj -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Done>(trimmed) }.getOrNull()
+                        "darkbloomYielded" in obj -> runCatching { RegentsJson.default.decodeFromString<CloakStreamEvent.Meta>(trimmed) }.getOrNull()
+                        "error" in obj || "message" in obj -> parseSseError(trimmed)
+                        else -> null
+                    }
+                }
+            }
+        }
+
+        private fun parseSseError(data: String): CloakStreamEvent.Error {
+            val obj = runCatching { RegentsJson.default.parseToJsonElement(data) as? JsonObject }.getOrNull()
+            val message = obj?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: obj?.get("error")?.jsonPrimitive?.contentOrNull
+                ?: data
+            val code = obj?.get("code")?.jsonPrimitive?.contentOrNull
+            return CloakStreamEvent.Error(message = message.ifBlank { "Cloak stream error" }, code = code)
+        }
     }
 }

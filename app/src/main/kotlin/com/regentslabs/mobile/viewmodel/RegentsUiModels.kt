@@ -5,6 +5,7 @@ import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatThread
+import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
@@ -186,6 +187,7 @@ data class RegentsUiState(
     val isScanningLan: Boolean = false,
     val cloakWallets: CloakWalletsSummaryResponse? = null,
     val cloakControlStatus: CloakRemoteControlStatus? = null,
+    val cloakMeshModels: List<CloakMeshModel> = emptyList(),
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,

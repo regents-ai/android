@@ -322,6 +322,8 @@ class RegentsAppViewModel(
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
+    fun refreshCloakModels() = cloakStore.refreshCloakModels()
+    fun selectCloakMeshModel(modelId: String?) = cloakStore.selectCloakMeshModel(modelId)
     fun setCloakAppsPaused(paused: Boolean) = cloakStore.setCloakAppsPaused(paused)
     fun setCloakEarnServing(provider: String, start: Boolean) = cloakStore.setCloakEarnServing(provider, start)
     fun lockCloakDesktopToLocalOnly() = cloakStore.lockCloakDesktopToLocalOnly()
