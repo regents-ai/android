@@ -1,12 +1,12 @@
-# Regents Mobile for Android (`v3.0.0-beta.1`)
+# Regents Mobile for Android (`v3.0.0-beta.2`)
 
 Native Android companion app engineered for 1:1 visual, architectural, wire, and security parity with **Regents iOS 3.0**. Part of the Regents Labs ecosystem alongside **[Regents Cloak](https://regents.sh/cloak)** (`0.9.3 Beta`), **[Techtree](https://regents.sh/techtree)**, and **[Regents Docs](https://regents.sh/docs)**.
 
-## Current Release Status (`v3.0.0-beta.1` Published · Android 2026 Superpowers on `main`)
+## Current Release Status (`v3.0.0-beta.2` · `versionCode 2` · iOS Builds 20–23 Parity + Android 2026 Superpowers)
 
-- **Published Pre-Release (`v3.0.0-beta.1`):** Signed `arm64-v8a` R8-minified + resource-shrunk Release APK (`37 MB`, APK Signature Scheme v2 verified) and Play Store Release AAB (`24 MB`) built with live Privy & CDP public client IDs and **zero Firebase**, live at [GitHub Releases `v3.0.0-beta.1`](https://github.com/regents-ai/android/releases/tag/v3.0.0-beta.1).
+- **Published Pre-Release (`v3.0.0-beta.2`):** Signed `arm64-v8a` R8-minified + resource-shrunk Release APK (APK Signature Scheme v2 verified) and Play Store Release AAB built with live Privy & CDP public client IDs and **zero Firebase**, live at [GitHub Releases `v3.0.0-beta.2`](https://github.com/regents-ai/android/releases/tag/v3.0.0-beta.2).
 - **2.6× Faster Cold Launch (`657 ms` → `253 ms`):** Lazy `RegentsAppContainer` initialization, off-main-thread dynamic launcher shortcuts & local model disk inspection, and an embedded **ART Baseline Profile** (`app/src/main/baseline-prof.txt` compiled into `assets/dexopt/baseline.prof`) verified on signed R8 Release builds with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection errors.
-- **GitHub Actions Android CI:** Full `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, and Android 36 KVM `emulator-ui-tests`.
+- **GitHub Actions Android CI:** Run `48097846112` **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
 
 ## Android-Exclusive 2026 Capabilities (Beyond iOS)
 

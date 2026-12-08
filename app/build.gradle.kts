@@ -51,8 +51,8 @@ android {
         // API 28 (Android 9+) aligns with Privy Android SDK and hardware-backed Android Keystore.
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "3.0.0"
+        versionCode = 2
+        versionName = "3.0.0-beta.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
