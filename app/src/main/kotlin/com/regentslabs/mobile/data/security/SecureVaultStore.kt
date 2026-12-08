@@ -212,5 +212,7 @@ class SecureVaultStore(private val context: Context) {
         const val KEY_BOUNDLESS_API_KEY = "boundless_api_key"
         const val KEY_CLOAK_BEARER_TOKEN = "cloak_bearer_token"
         const val KEY_DEMO_SESSION_USER = "demo_session_user"
+        const val KEY_OFFLINE_WALLET_SNAPSHOT = "offline_wallet_snapshot_v1"
+        const val KEY_OFFLINE_CHAT_OUTBOX = "offline_chat_outbox_v1"
     }
 }

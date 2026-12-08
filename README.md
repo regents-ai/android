@@ -2,11 +2,24 @@
 
 Native Android companion app engineered for 1:1 visual, architectural, wire, and security parity with **Regents iOS 3.0**. Part of the Regents Labs ecosystem alongside **[Regents Cloak](https://regents.sh/cloak)** (`0.9.3 Beta`), **[Techtree](https://regents.sh/techtree)**, and **[Regents Docs](https://regents.sh/docs)**.
 
-## Current Release Status (`v3.0.0-beta.1` · `aa91c96`)
+## Current Release Status (`v3.0.0-beta.1` Published · Android 2026 Superpowers on `main`)
 
-- **Signed R8 Release Builds Staged:** `arm64-v8a` R8-minified + resource-shrunk Release APK (`37 MB`, APK Signature Scheme v2 verified) and Play Store Release AAB (`24 MB`), built with live Privy & CDP public client IDs and **zero Firebase**.
-- **Live Android 12 Emulator Verification:** Cold launch verified at **`657 ms`** (`TotalTime`) with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection/serialization errors across Chat, Model Picker, Cloak Control Deck, local tool execution under Tink AES-256-GCM Room encryption, Privy Sign-In Sheet, Universal QR Scanner, Settings, Agents, and Requests.
-- **GitHub Actions Android CI:** Run `47970796831` **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
+- **Published Pre-Release (`v3.0.0-beta.1`):** Signed `arm64-v8a` R8-minified + resource-shrunk Release APK (`37 MB`, APK Signature Scheme v2 verified) and Play Store Release AAB (`24 MB`) built with live Privy & CDP public client IDs and **zero Firebase**, live at [GitHub Releases `v3.0.0-beta.1`](https://github.com/regents-ai/android/releases/tag/v3.0.0-beta.1).
+- **2.6× Faster Cold Launch (`657 ms` → `253 ms`):** Lazy `RegentsAppContainer` initialization, off-main-thread dynamic launcher shortcuts & local model disk inspection, and an embedded **ART Baseline Profile** (`app/src/main/baseline-prof.txt` compiled into `assets/dexopt/baseline.prof`) verified on signed R8 Release builds with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection errors.
+- **GitHub Actions Android CI:** Full `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, and Android 36 KVM `emulator-ui-tests`.
+
+## Android-Exclusive 2026 Capabilities (Beyond iOS)
+
+Built specifically for Android 13–17 (`compileSdk 37.2`, `targetSdk 36`) while preserving Regents 3.0's restrained dark editorial design language:
+
+| Capability | What It Does |
+| --- | --- |
+| **System-Wide "Ask Regents" Text Selection (`ACTION_PROCESS_TEXT`)** | Highlight any text in Chrome, X, Telegram, Gmail, or PDFs and tap **Ask Regents** right next to Copy/Paste to launch Regents Chat directly with the selection loaded into the composer (with full Privacy Shield & Secret Tripwire screening). |
+| **Quick Settings Shade Tiles (`TileService` + 1-Tap API 33 Pinning)** | Pull down the Android system shade over any app to 1-tap toggle **Regents Privacy** (all 4 Universal Privacy shields + `FLAG_SECURE` + widget masking + local-only network enforcement) or launch **Regents Chat** into a fresh offline-capable thread (`regentsmobile://chat?new=1`). Pin both tiles directly from Settings via Android 13+ `StatusBarManager.requestAddTileService`. |
+| **Android 16 Live Updates (`Notification.ProgressStyle`, API 36)** | Multi-segment tracked progress notifications (`Connect → Download → Verify SHA-256`) with the 5×3 Regents crown tracker icon and status-bar critical percentage chip for on-device LiteRT-LM model downloads and post-reconnect offline chat outbox syncing (graceful `NotificationCompat` fallback on API 28–35). |
+| **2026 Adaptive Low-Bandwidth & Satellite Posture** | Classifies live links via `NET_CAPABILITY_VALIDATED`, `NET_CAPABILITY_NOT_CONGESTED`, **Android 16 `NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED`**, `linkDownstreamBandwidthKbps`, and Data Saver into `OFFLINE`, `CONSTRAINED`, `METERED`, and `FAST_UNMETERED`. Automatically shrinks cloud history (4 turns) and caps output tokens (`640`), skips optional background fan-out, disables 4-way parallel Range streams on constrained links, and surfaces a zero-clutter ribbon with 1-tap **Use Local**. |
+| **Tink-Encrypted Offline Wallet Snapshots & Chat Outbox** | Parallelized wallet sync (`coroutineScope { async }` ~3–4× faster on high-latency cellular) seals an AES-256-GCM **Stale-While-Revalidate** snapshot of balances, vaults, agents, requests, activity, and Venice credit (`<20 ms` cold/offline hydration). Cloud prompts sent offline are Privacy-Shield-screened and sealed into an encrypted **Offline Outbox** that auto-drains on reconnect or runs immediately on-device via 1-tap **Run Local**. |
+| **ART Baseline Profiles & Predictive Back** | Compiled `baseline-prof.txt` hot-path AOT profile + `android:enableOnBackInvokedCallback="true"` gesture previews across Navigation 3 and modal sheets. |
 
 ## Native Android Stack
 

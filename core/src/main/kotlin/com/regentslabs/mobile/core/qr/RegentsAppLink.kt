@@ -9,6 +9,7 @@ import java.util.Locale
  */
 sealed interface RegentsAppLink {
     data object OpenChat : RegentsAppLink
+    data object OpenNewChat : RegentsAppLink
     data object OpenWallet : RegentsAppLink
     data object OpenScanner : RegentsAppLink
     data object OpenSendUsdc : RegentsAppLink
@@ -26,8 +27,11 @@ sealed interface RegentsAppLink {
             val uri = runCatching { URI(trimmed) }.getOrNull() ?: return ExternalOrQr(trimmed)
             val host = uri.host?.lowercase(Locale.US).orEmpty()
             val path = uri.path?.trim('/')?.lowercase(Locale.US).orEmpty()
-            val hasQuery = !uri.rawQuery.isNullOrBlank()
+            val query = uri.rawQuery.orEmpty()
+            val hasQuery = query.isNotBlank()
+            val requestsNewChat = query.split('&').any { it.equals("new=1", ignoreCase = true) }
             return when {
+                host == "chat" && requestsNewChat -> OpenNewChat
                 host == "chat" && !hasQuery -> OpenChat
                 host == "wallet" && !hasQuery -> OpenWallet
                 host == "scan" && !hasQuery -> OpenScanner

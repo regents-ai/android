@@ -1,0 +1,23 @@
+# ART Baseline Profile for Regents Mobile Android (3.0)
+# Ahead-of-time compiles hot startup, Compose layout, Tink AEAD, and Room classes on install.
+HSPLcom/regentslabs/mobile/RegentsApplication;->**(**)**
+HSPLcom/regentslabs/mobile/RegentsAppContainer;->**(**)**
+HSPLcom/regentslabs/mobile/MainActivity;->**(**)**
+HSPLcom/regentslabs/mobile/viewmodel/RegentsAppViewModel;->**(**)**
+HSPLcom/regentslabs/mobile/viewmodel/RegentsUiState;->**(**)**
+HSPLcom/regentslabs/mobile/viewmodel/stores/ChatStore;->**(**)**
+HSPLcom/regentslabs/mobile/viewmodel/stores/WalletStore;->**(**)**
+HSPLcom/regentslabs/mobile/viewmodel/stores/NavigationRouterStore;->**(**)**
+HSPLcom/regentslabs/mobile/ui/navigation/RegentsNavigationKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/components/RegentBackdropKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/components/RegentComponentsKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/features/chat/ChatScreensKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/features/wallet/WalletScreensKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/theme/RegentThemeKt;->**(**)**
+HSPLcom/regentslabs/mobile/ui/theme/RegentTypographyKt;->**(**)**
+HSPLcom/regentslabs/mobile/data/security/SecureVaultStore;->**(**)**
+HSPLcom/regentslabs/mobile/data/local/RegentsDatabase;->**(**)**
+HSPLcom/regentslabs/mobile/data/local/PreferencesRepository;->**(**)**
+HSPLcom/regentslabs/mobile/data/hardware/NetworkMonitor;->**(**)**
+HSPLcom/regentslabs/mobile/system/RegentsPrivacyTileService;->**(**)**
+HSPLcom/regentslabs/mobile/system/RegentsQuickChatTileService;->**(**)**

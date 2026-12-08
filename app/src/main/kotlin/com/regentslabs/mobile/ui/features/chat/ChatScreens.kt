@@ -95,11 +95,14 @@ import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
+import com.regentslabs.mobile.core.model.NetworkPosture
+import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.SecretTripwire
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
+import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.ui.components.LiveTokenPulseView
 import com.regentslabs.mobile.ui.components.RegentActionDisc
@@ -141,6 +144,8 @@ fun ChatTabScreen(
     pairedCloak: CloakPairedDevice?,
     cloakMeshModels: List<CloakMeshModel> = emptyList(),
     pendingTripwireHits: List<SecretTripwire.TripwireHit>?,
+    networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
+    queuedOfflinePrompts: List<QueuedOfflinePrompt> = emptyList(),
     onComposerChange: (String) -> Unit,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
@@ -159,6 +164,9 @@ fun ChatTabScreen(
     onOpenSentReceipt: (SentCloudReceipt) -> Unit,
     onTogglePrivacyShield: (Boolean) -> Unit,
     onSelectCloakMeshModel: (String?) -> Unit = {},
+    onSwitchToOnDevice: () -> Unit = {},
+    onRunQueuedLocally: (String) -> Unit = {},
+    onRemoveQueuedPrompt: (String) -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
     val listState = rememberLazyListState()
@@ -289,6 +297,57 @@ fun ChatTabScreen(
             }
         }
 
+        // Adaptive Low-Bandwidth / Offline Ribbon (zero footprint on normal fast links)
+        if (networkStatus.posture.isLowBandwidth) {
+            val dotColor = if (networkStatus.posture == NetworkPosture.OFFLINE) {
+                if (isLocalRoute) RegentColors.Success else RegentColors.Warning
+            } else {
+                RegentColors.Warning
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                    .background(RegentColors.Surface.copy(alpha = 0.88f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = networkStatus.statusPillLabel,
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.Prose,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (activeRoute.isCloud) {
+                    Text(
+                        text = "Use Local",
+                        style = RegentType.SemiBold.copy(fontSize = 12.sp),
+                        color = chapter.key,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(chapter.keyTintFill)
+                            .clickable(onClick = onSwitchToOnDevice)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
         // Cloak Mesh selector strip only when paired & confirmed with remote models
         if (pairedCloak?.confirmed == true && cloakMeshModels.isNotEmpty()) {
             LazyRow(
@@ -396,6 +455,57 @@ fun ChatTabScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Offline Outbox strip (only shown when cloud prompts are queued while offline)
+        if (queuedOfflinePrompts.isNotEmpty()) {
+            val head = queuedOfflinePrompts.first()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                    .background(RegentColors.Surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "${queuedOfflinePrompts.size} QUEUED OFFLINE",
+                        style = RegentType.MonoSmall.copy(fontSize = 10.sp),
+                        color = RegentColors.Warning,
+                    )
+                    Text(
+                        text = head.rawPrompt,
+                        style = RegentType.Caption,
+                        color = RegentColors.Prose,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "Run Local",
+                    style = RegentType.SemiBold.copy(fontSize = 12.sp),
+                    color = chapter.key,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(chapter.keyTintFill)
+                        .clickable { onRunQueuedLocally(head.id) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Discard queued prompt",
+                    tint = RegentColors.TextMuted,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable { onRemoveQueuedPrompt(head.id) },
+                )
             }
         }
 

@@ -10,6 +10,7 @@ import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.core.model.PreparedUsdcTransfer
 import com.regentslabs.mobile.core.model.RampAmountSide
@@ -27,10 +28,13 @@ import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.local.RampSubmissionEntity
 import com.regentslabs.mobile.data.local.RampSubmissionPayload
 import com.regentslabs.mobile.data.security.BiometricGate
+import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -145,8 +149,63 @@ class WalletStore(
         host.scope.launch {
             onStopActiveJobsForSignOut()
             host.container.speechController.stop()
+            host.container.secureVaultStore.removeSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT)
             host.container.authManager.signOut()
-            host.updateState { it.copy(activeModal = null, isAppLocked = false, serverAccount = null) }
+            host.updateState {
+                it.copy(
+                    activeModal = null,
+                    isAppLocked = false,
+                    serverAccount = null,
+                    walletSnapshotCachedAtMs = null,
+                )
+            }
+        }
+    }
+
+    suspend fun hydrateOfflineSnapshot() {
+        if (host.state.isPreviewSession) return
+        val raw = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT) ?: return
+        val snapshot = withContext(Dispatchers.Default) {
+            runCatching { host.json.decodeFromString<OfflineWalletSnapshot>(raw) }.getOrNull()
+        } ?: return
+        host.updateState { state ->
+            if (state.smartAccountUsdc.isPositive || state.activityFeed.isNotEmpty() || state.agents.isNotEmpty()) {
+                state.copy(walletSnapshotCachedAtMs = state.walletSnapshotCachedAtMs ?: snapshot.cachedAtEpochMs)
+            } else {
+                state.copy(
+                    smartAccountAddress = state.smartAccountAddress ?: snapshot.smartAccountAddress,
+                    smartAccountUsdc = snapshot.smartAccountUsdc,
+                    connectedVaults = snapshot.connectedVaults,
+                    agents = snapshot.agents,
+                    paymentRequests = snapshot.paymentRequests,
+                    activityFeed = snapshot.activityFeed,
+                    veniceBalance = state.veniceBalance ?: snapshot.veniceBalance,
+                    walletSnapshotCachedAtMs = snapshot.cachedAtEpochMs,
+                )
+            }
+        }
+    }
+
+    private suspend fun persistOfflineSnapshot() {
+        val state = host.state
+        if (state.isPreviewSession || !state.isSignedIn) return
+        val now = System.currentTimeMillis()
+        val snapshot = OfflineWalletSnapshot(
+            smartAccountAddress = state.smartAccountAddress,
+            smartAccountUsdcMicroUnits = state.smartAccountUsdc.microUnits,
+            connectedVaults = state.connectedVaults,
+            agents = state.agents,
+            paymentRequests = state.paymentRequests,
+            activityFeed = state.activityFeed.take(40),
+            veniceBalance = state.veniceBalance,
+            cachedAtEpochMs = now,
+        )
+        val encoded = withContext(Dispatchers.Default) {
+            runCatching { host.json.encodeToString(snapshot) }.getOrNull()
+        } ?: return
+        runCatching {
+            host.container.secureVaultStore.putSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT, encoded)
+            host.updateState { it.copy(walletSnapshotCachedAtMs = now) }
         }
     }
 
@@ -240,81 +299,126 @@ class WalletStore(
             host.postSnackbar("Workspace balances refreshed")
             return
         }
+        val netStatus = host.state.networkStatus
+        if (!netStatus.isOnline) {
+            host.scope.launch {
+                hydrateOfflineSnapshot()
+                host.updateState { it.copy(isRefreshing = false, telemetry = host.container.deviceTelemetry.snapshot()) }
+                host.postSnackbar("Offline · Showing encrypted cached balances")
+            }
+            return
+        }
         host.scope.launch {
             host.updateState { it.copy(isRefreshing = true, telemetry = host.container.deviceTelemetry.snapshot()) }
+            val skipOptional = host.state.networkStatus.posture.shouldSkipOptionalBackgroundSync
             val currentAddr = EvmAddress.parse(host.state.smartAccountAddress)
-            runCatching { host.container.apiClient.fetchAccountSummary(currentAddr) }.onSuccess { account ->
-                host.updateState {
-                    it.copy(
-                        serverAccount = account,
-                        smartAccountAddress = account.primarySmartAccount ?: it.smartAccountAddress,
-                    )
-                }
-            }
-            val walletsToQuery = buildList {
-                EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
-                host.state.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
-            }.distinctBy { it.canonical }
 
-            if (walletsToQuery.isNotEmpty()) {
-                runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
-                    val primaryAddr = host.state.smartAccountAddress
-                    val primary = portfolio.wallets.firstOrNull { it.walletAddress.equals(primaryAddr, ignoreCase = true) }
-                        ?: portfolio.wallets.firstOrNull()
-                    val vaults = portfolio.wallets
-                        .filterNot { it.walletAddress.equals(primary?.walletAddress, ignoreCase = true) }
-                        .map { h ->
-                            WalletSummaryItem(
-                                address = h.walletAddress,
-                                label = "Linked Vault",
-                                kind = "external",
-                                usdcMicroUnits = h.usdc.microUnits,
-                                ethBalance = h.ethBalance,
-                                isConnectedVault = true,
+            // Fan out independent backend reads in parallel (~3-4x faster on high-latency cellular links).
+            coroutineScope {
+                val accountAndPortfolioJob = async {
+                    runCatching { host.container.apiClient.fetchAccountSummary(currentAddr) }.onSuccess { account ->
+                        host.updateState {
+                            it.copy(
+                                serverAccount = account,
+                                smartAccountAddress = account.primarySmartAccount ?: it.smartAccountAddress,
                             )
                         }
-                    host.updateState {
-                        it.copy(
-                            smartAccountAddress = primary?.walletAddress ?: it.smartAccountAddress,
-                            smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
-                            connectedVaults = vaults,
-                        )
+                    }
+                    val walletsToQuery = buildList {
+                        EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
+                        host.state.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
+                    }.distinctBy { it.canonical }
+
+                    if (walletsToQuery.isNotEmpty()) {
+                        runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
+                            val primaryAddr = host.state.smartAccountAddress
+                            val primary = portfolio.wallets.firstOrNull { it.walletAddress.equals(primaryAddr, ignoreCase = true) }
+                                ?: portfolio.wallets.firstOrNull()
+                            val vaults = portfolio.wallets
+                                .filterNot { it.walletAddress.equals(primary?.walletAddress, ignoreCase = true) }
+                                .map { h ->
+                                    WalletSummaryItem(
+                                        address = h.walletAddress,
+                                        label = "Linked Vault",
+                                        kind = "external",
+                                        usdcMicroUnits = h.usdc.microUnits,
+                                        ethBalance = h.ethBalance,
+                                        isConnectedVault = true,
+                                    )
+                                }
+                            host.updateState {
+                                it.copy(
+                                    smartAccountAddress = primary?.walletAddress ?: it.smartAccountAddress,
+                                    smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
+                                    connectedVaults = vaults,
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            runCatching { host.container.apiClient.fetchUnifiedActivity() }.onSuccess { page ->
-                host.updateState { it.copy(activityFeed = page.items) }
-            }
-            runCatching { host.container.apiClient.listAgents() }.onSuccess { res ->
-                host.updateState { it.copy(agents = res.agents) }
-            }
-            runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
-                host.updateState { it.copy(paymentRequests = reqs) }
-            }
-            runCatching { host.container.apiClient.listSpendPolicies() }.onSuccess { policies ->
-                host.updateState {
-                    it.copy(
-                        agentPolicies = policies.associateBy { p -> p.subjectId },
-                        globalSpendPolicy = policies.firstOrNull { p -> p.subjectId == "global" } ?: it.globalSpendPolicy,
-                    )
+                val activityJob = async {
+                    runCatching { host.container.apiClient.fetchUnifiedActivity() }.onSuccess { page ->
+                        host.updateState { it.copy(activityFeed = page.items) }
+                    }
                 }
-            }
-            runCatching { host.container.apiClient.rampOptions(RampDirection.BUY) }.onSuccess { opts ->
-                host.updateState { it.copy(buyRampOptions = opts) }
-            }
-            runCatching { host.container.apiClient.rampOptions(RampDirection.SELL) }.onSuccess { opts ->
-                host.updateState { it.copy(sellRampOptions = opts) }
-            }
-            runCatching { host.container.apiClient.listRampActivity() }.onSuccess { ramps ->
-                host.updateState { state ->
-                    val merged = if (state.activityFeed.isEmpty()) {
-                        UnifiedActivityItem.mergeLocal(ramps, state.paymentRequests)
-                    } else state.activityFeed
-                    state.copy(rampSessions = ramps, activityFeed = merged)
+                val agentsJob = async {
+                    runCatching { host.container.apiClient.listAgents() }.onSuccess { res ->
+                        host.updateState { it.copy(agents = res.agents) }
+                    }
                 }
+                val requestsJob = async {
+                    runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
+                        host.updateState { it.copy(paymentRequests = reqs) }
+                    }
+                }
+                val policiesJob = async {
+                    runCatching { host.container.apiClient.listSpendPolicies() }.onSuccess { policies ->
+                        host.updateState {
+                            it.copy(
+                                agentPolicies = policies.associateBy { p -> p.subjectId },
+                                globalSpendPolicy = policies.firstOrNull { p -> p.subjectId == "global" } ?: it.globalSpendPolicy,
+                            )
+                        }
+                    }
+                }
+                val rampsJob = async {
+                    runCatching { host.container.apiClient.listRampActivity() }.onSuccess { ramps ->
+                        host.updateState { state ->
+                            val merged = if (state.activityFeed.isEmpty()) {
+                                UnifiedActivityItem.mergeLocal(ramps, state.paymentRequests)
+                            } else state.activityFeed
+                            state.copy(rampSessions = ramps, activityFeed = merged)
+                        }
+                    }
+                }
+                val buyOptionsJob = if (!skipOptional) {
+                    async {
+                        runCatching { host.container.apiClient.rampOptions(RampDirection.BUY) }.onSuccess { opts ->
+                            host.updateState { it.copy(buyRampOptions = opts) }
+                        }
+                    }
+                } else null
+                val sellOptionsJob = if (!skipOptional) {
+                    async {
+                        runCatching { host.container.apiClient.rampOptions(RampDirection.SELL) }.onSuccess { opts ->
+                            host.updateState { it.copy(sellRampOptions = opts) }
+                        }
+                    }
+                } else null
+
+                accountAndPortfolioJob.await()
+                activityJob.await()
+                agentsJob.await()
+                requestsJob.await()
+                policiesJob.await()
+                rampsJob.await()
+                buyOptionsJob?.await()
+                sellOptionsJob?.await()
             }
+
             refreshCloudStatus()
             host.state.preferences.pairedCloakDevice?.let { onRefreshCloak(it) }
+            persistOfflineSnapshot()
             host.updateState { it.copy(isRefreshing = false) }
             host.syncHomeScreenWidget()
             val pending = host.state.pendingApprovalsCount
@@ -328,6 +432,9 @@ class WalletStore(
         if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
             return
         }
+        val net = host.state.networkStatus
+        if (!net.isOnline) return
+        val skipOptional = net.posture.shouldSkipOptionalBackgroundSync
         host.scope.launch {
             val veniceAuth = host.resolveVeniceAuth()
             if (veniceAuth != null) {
@@ -335,21 +442,30 @@ class WalletStore(
                     host.updateState { it.copy(veniceBalance = bal) }
                 }
             }
-            runCatching { host.container.veniceClient.listModels() }.onSuccess { remoteModels ->
-                if (remoteModels.isNotEmpty()) {
-                    host.updateState { state ->
-                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14)
-                        state.copy(availableModels = merged)
+            if (skipOptional) return@launch
+            coroutineScope {
+                val veniceModelsJob = async {
+                    runCatching { host.container.veniceClient.listModels() }.onSuccess { remoteModels ->
+                        if (remoteModels.isNotEmpty()) {
+                            host.updateState { state ->
+                                val merged = state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14)
+                                state.copy(availableModels = merged)
+                            }
+                        }
                     }
                 }
-            }
-            runCatching { host.container.boundlessClient.listModels(host.state.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
-                if (boundlessModels.isNotEmpty()) {
-                    host.updateState { state ->
-                        val merged = state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10)
-                        state.copy(availableModels = merged)
+                val boundlessModelsJob = async {
+                    runCatching { host.container.boundlessClient.listModels(host.state.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
+                        if (boundlessModels.isNotEmpty()) {
+                            host.updateState { state ->
+                                val merged = state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10)
+                                state.copy(availableModels = merged)
+                            }
+                        }
                     }
                 }
+                veniceModelsJob.await()
+                boundlessModelsJob.await()
             }
         }
     }

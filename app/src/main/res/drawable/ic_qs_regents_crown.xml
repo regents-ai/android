@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Official Regents 5x3 geometric pixel crown (monochrome for Status Bar, Quick Settings & Android 16 Live Updates) -->
+    <!-- Row 0: cols 0, 2, 4 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.2,6.2h3.6v3.6h-3.6zM10.2,6.2h3.6v3.6h-3.6zM18.2,6.2h3.6v3.6h-3.6z" />
+    <!-- Row 1: cols 0..4 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.2,10.2h3.6v3.6h-3.6zM6.2,10.2h3.6v3.6h-3.6zM10.2,10.2h3.6v3.6h-3.6zM14.2,10.2h3.6v3.6h-3.6zM18.2,10.2h3.6v3.6h-3.6z" />
+    <!-- Row 2: cols 0..4 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.2,14.2h3.6v3.6h-3.6zM6.2,14.2h3.6v3.6h-3.6zM10.2,14.2h3.6v3.6h-3.6zM14.2,14.2h3.6v3.6h-3.6zM18.2,14.2h3.6v3.6h-3.6z" />
+</vector>

@@ -19,27 +19,40 @@ import com.regentslabs.mobile.data.network.CloakNsdDiscovery
 import com.regentslabs.mobile.data.security.SecureVaultStore
 
 class RegentsAppContainer(val application: Application) {
-    val secureVaultStore = SecureVaultStore(application)
-    val database = RegentsDatabase.build(application)
-    val preferencesRepository = PreferencesRepository(application, secureVaultStore)
-    val networkMonitor = NetworkMonitor(application)
-    val deviceTelemetry = DeviceTelemetry(application)
-    val speechController = LocalSpeechController(application)
-    val documentExtractor = LocalDocumentExtractor(application)
-    val onDeviceInferenceEngine = OnDeviceInferenceEngine(application)
-    val notificationCoordinator = RegentsNotificationCoordinator(application)
-    val cloakNsdDiscovery = CloakNsdDiscovery(application)
-    val authManager = PrivyAuthManager(application, secureVaultStore)
+    val secureVaultStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { SecureVaultStore(application) }
+    val database by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { RegentsDatabase.build(application) }
+    val preferencesRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        PreferencesRepository(application, secureVaultStore)
+    }
+    val networkMonitor by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { NetworkMonitor(application) }
+    val deviceTelemetry by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { DeviceTelemetry(application) }
+    val speechController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { LocalSpeechController(application) }
+    val documentExtractor by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { LocalDocumentExtractor(application) }
+    private val onDeviceEngineLazy = lazy(LazyThreadSafetyMode.SYNCHRONIZED) { OnDeviceInferenceEngine(application) }
+    val onDeviceInferenceEngine: OnDeviceInferenceEngine by onDeviceEngineLazy
+    val notificationCoordinator by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        RegentsNotificationCoordinator(application)
+    }
+    val cloakNsdDiscovery by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { CloakNsdDiscovery(application) }
+    val authManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { PrivyAuthManager(application, secureVaultStore) }
 
-    val apiClient = RegentsApiClient(
-        baseUrl = BuildConfig.REGENTS_API_BASE_URL,
-        writingOrderHost = BuildConfig.REGENTS_WRITING_ORDER_HOST,
-        accessTokenProvider = { authManager.getAccessToken() },
-        idTokenProvider = { authManager.getIdentityToken() },
-    )
-    val veniceClient = VenicePrivateClient()
-    val boundlessClient = BoundlessMppClient()
-    val cloakClient = CloakCompanionClient()
+    val apiClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        RegentsApiClient(
+            baseUrl = BuildConfig.REGENTS_API_BASE_URL,
+            writingOrderHost = BuildConfig.REGENTS_WRITING_ORDER_HOST,
+            accessTokenProvider = { authManager.getAccessToken() },
+            idTokenProvider = { authManager.getIdentityToken() },
+        )
+    }
+    val veniceClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { VenicePrivateClient() }
+    val boundlessClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { BoundlessMppClient() }
+    val cloakClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { CloakCompanionClient() }
+
+    fun closeInferenceEngineIfInitialized() {
+        if (onDeviceEngineLazy.isInitialized()) {
+            onDeviceEngineLazy.value.close()
+        }
+    }
 }
 
 class RegentsApplication : Application() {
@@ -57,14 +70,14 @@ class RegentsApplication : Application() {
         val shouldReleaseEngine = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
         if (::container.isInitialized && shouldReleaseEngine) {
-            container.onDeviceInferenceEngine.close()
+            container.closeInferenceEngineIfInitialized()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         if (::container.isInitialized) {
-            container.onDeviceInferenceEngine.close()
+            container.closeInferenceEngineIfInitialized()
         }
     }
 }

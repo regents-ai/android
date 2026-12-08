@@ -16,6 +16,7 @@ import com.regentslabs.mobile.core.model.HybridInferenceCascade
 import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.PreparedCloudRequest
+import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.RegentsToolContextSnapshot
 import com.regentslabs.mobile.core.model.RegentsToolExecutor
 import com.regentslabs.mobile.core.model.RegentsToolKind
@@ -37,6 +38,7 @@ import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,6 +68,7 @@ class ChatStore(
     private val host: RegentsStoreHost,
 ) {
     private val redactionMap = RedactionMap()
+    private val outboxDrainInFlight = AtomicBoolean(false)
     private var streamingJob: Job? = null
     private var modelDownloadJob: Job? = null
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
@@ -103,6 +106,161 @@ class ChatStore(
         _composerText.update { current ->
             if (current.isBlank()) sharedText else "$current\n\n$sharedText"
         }
+    }
+
+    suspend fun hydrateOfflineOutbox() {
+        val raw = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_OFFLINE_CHAT_OUTBOX) ?: return
+        val items = withContext(Dispatchers.Default) {
+            runCatching { host.json.decodeFromString<List<QueuedOfflinePrompt>>(raw) }.getOrDefault(emptyList())
+        }
+        if (items.isNotEmpty()) {
+            host.updateState { it.copy(queuedOfflinePrompts = items) }
+        }
+    }
+
+    private suspend fun persistOfflineOutbox(queue: List<QueuedOfflinePrompt>) {
+        if (queue.isEmpty()) {
+            host.container.secureVaultStore.removeSecret(SecureVaultStore.KEY_OFFLINE_CHAT_OUTBOX)
+            return
+        }
+        val encoded = withContext(Dispatchers.Default) {
+            runCatching { host.json.encodeToString(queue) }.getOrNull()
+        } ?: return
+        host.container.secureVaultStore.putSecret(SecureVaultStore.KEY_OFFLINE_CHAT_OUTBOX, encoded)
+    }
+
+    fun switchToOnDeviceNow() {
+        host.scope.launch {
+            host.container.preferencesRepository.setActiveRouteAndModel(
+                InferenceRoute.ON_DEVICE,
+                DefaultModels.ON_DEVICE_DEFAULT_ID,
+            )
+            host.postSnackbar("Switched to On-Device private AI")
+        }
+    }
+
+    fun removeQueuedPrompt(promptId: String) {
+        host.scope.launch {
+            val next = host.state.queuedOfflinePrompts.filterNot { it.id == promptId }
+            host.updateState { it.copy(queuedOfflinePrompts = next) }
+            persistOfflineOutbox(next)
+        }
+    }
+
+    fun runQueuedPromptLocally(promptId: String) {
+        val item = host.state.queuedOfflinePrompts.firstOrNull { it.id == promptId } ?: return
+        host.scope.launch {
+            val next = host.state.queuedOfflinePrompts.filterNot { it.id == promptId }
+            host.updateState { state ->
+                val targetThreadId = if (state.threads.any { it.id == item.threadId }) item.threadId else state.activeThreadId
+                state.copy(queuedOfflinePrompts = next, activeThreadId = targetThreadId)
+            }
+            persistOfflineOutbox(next)
+            host.container.preferencesRepository.setActiveRouteAndModel(
+                InferenceRoute.ON_DEVICE,
+                DefaultModels.ON_DEVICE_DEFAULT_ID,
+            )
+            executePreparedTurn(
+                rawPrompt = item.rawPrompt,
+                outboundText = item.rawPrompt,
+                attachments = emptyList(),
+                redactionCount = 0,
+                preparedCloud = null,
+                routeOverride = InferenceRoute.ON_DEVICE,
+                modelIdOverride = DefaultModels.ON_DEVICE_DEFAULT_ID,
+            )
+        }
+    }
+
+    fun drainOfflineOutboxIfOnline() {
+        val initialQueue = host.state.queuedOfflinePrompts
+        if (initialQueue.isEmpty() || !host.state.networkStatus.isOnline) return
+        if (!host.state.preferences.privacyState.allowedConnectionsPolicy.allowsRemoteAi) return
+        if (!outboxDrainInFlight.compareAndSet(false, true)) return
+
+        host.scope.launch {
+            try {
+                val total = host.state.queuedOfflinePrompts.size
+                var completed = 0
+                while (host.state.networkStatus.isOnline &&
+                    host.state.preferences.privacyState.allowedConnectionsPolicy.allowsRemoteAi
+                ) {
+                    val nextItem = host.state.queuedOfflinePrompts.firstOrNull() ?: break
+                    if (host.state.isStreamingChat) {
+                        streamingJob?.join()
+                    }
+                    if (!host.state.networkStatus.isOnline) break
+
+                    host.container.notificationCoordinator.updateOfflineOutboxSync(completed, total)
+                    val remaining = host.state.queuedOfflinePrompts.filterNot { it.id == nextItem.id }
+                    host.updateState { state ->
+                        val targetThreadId = if (state.threads.any { it.id == nextItem.threadId }) nextItem.threadId else state.activeThreadId
+                        state.copy(queuedOfflinePrompts = remaining, activeThreadId = targetThreadId)
+                    }
+                    persistOfflineOutbox(remaining)
+
+                    dispatchQueuedCloudPrompt(nextItem)
+                    streamingJob?.join()
+                    completed++
+                    host.container.notificationCoordinator.updateOfflineOutboxSync(completed, total)
+                }
+                if (completed > 0) {
+                    host.postSnackbar("Synced $completed queued prompt${if (completed == 1) "" else "s"} after reconnect")
+                }
+            } finally {
+                host.container.notificationCoordinator.updateOfflineOutboxSync(0, 0)
+                outboxDrainInFlight.set(false)
+            }
+        }
+    }
+
+    private fun dispatchQueuedCloudPrompt(item: QueuedOfflinePrompt) {
+        val state = host.state
+        val prefs = state.preferences
+        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
+        val decision = PrivacyShieldPolicy.prepareOutbound(
+            rawText = item.rawPrompt,
+            redactionMap = redactionMap,
+            isCloudRoute = item.route.isCloud,
+            privacyShieldEnabled = shieldEnabled,
+            customEntities = prefs.customPrivateEntities,
+            allowTripwireOverride = false,
+        )
+        if (decision is PrivacyShieldPolicy.OutboundDecision.BlockedByTripwire) {
+            host.updateState { it.copy(pendingTripwireHits = decision.hits) }
+            return
+        }
+        val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
+        val activeThread = state.threads.firstOrNull { it.id == item.threadId }
+            ?: state.activeThread
+            ?: createDefaultThread(prefs)
+        val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
+        val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
+        val wireMessages = listOf(
+            CloudWireMessage("0-system", "system", cloudSystem),
+            CloudWireMessage("final-user", "user", ready.outboundText),
+        )
+        val preparedCloud = if (item.route.isCloud) {
+            PreparedCloudRequest.build(
+                threadId = activeThread.id,
+                route = item.route,
+                modelName = item.modelId,
+                wireMessages = wireMessages,
+                outgoingText = ready.outboundText,
+                redactionEntries = redactionMap.snapshot(),
+                priorTurnCount = 0,
+                excludedLocalTurnCount = 0,
+            )
+        } else null
+        executePreparedTurn(
+            rawPrompt = item.rawPrompt,
+            outboundText = ready.outboundText,
+            attachments = emptyList(),
+            redactionCount = ready.redactionCount,
+            preparedCloud = preparedCloud,
+            routeOverride = item.route,
+            modelIdOverride = item.modelId,
+        )
     }
 
     fun selectThread(threadId: String) {
@@ -219,10 +377,39 @@ class ChatStore(
 
         val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
         val activeThread = state.activeThread ?: createDefaultThread(prefs)
+        val networkPosture = state.networkStatus.posture
+
+        // Offline Resilience: never lose a cloud prompt on a plane, elevator, or subway tunnel.
+        // Seal into Tink-encrypted offline outbox for auto-sync on reconnect or 1-tap local execution.
+        if (route.isCloud && !networkPosture.isOnline) {
+            val queued = QueuedOfflinePrompt(
+                id = "q_${System.currentTimeMillis()}",
+                threadId = activeThread.id,
+                rawPrompt = rawPrompt,
+                route = route,
+                modelId = prefs.activeModelId,
+                queuedAtEpochMs = System.currentTimeMillis(),
+            )
+            _composerText.value = ""
+            host.scope.launch {
+                val updatedQueue = host.state.queuedOfflinePrompts + queued
+                host.updateState {
+                    it.copy(
+                        pendingAttachments = emptyList(),
+                        pendingTripwireHits = null,
+                        queuedOfflinePrompts = updatedQueue,
+                    )
+                }
+                persistOfflineOutbox(updatedQueue)
+                host.postSnackbar("Offline · Queued for reconnect (or tap Run Local)")
+            }
+            return
+        }
 
         // Build exact wire messages for cloud review & transmission:
         // - NEVER sends USER.md or MEMORY.md to cloud!
         // - Per-thread local-to-cloud privacy boundary: excludes prior local-only turns
+        // - Low-bandwidth compact context: trims history turns on constrained / 2G / satellite links
         val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
         var excludedLocalTurnCount = 0
         val cloudEligibleHistory = if (route.isCloud) {
@@ -248,7 +435,7 @@ class ChatStore(
                     idx++
                 }
             }
-            kept.takeLast(8)
+            kept.takeLast(networkPosture.maxCloudHistoryTurns)
         } else {
             activeThread.messages.takeLast(8)
         }
@@ -324,12 +511,19 @@ class ChatStore(
         attachments: List<ChatAttachment>,
         redactionCount: Int,
         preparedCloud: PreparedCloudRequest?,
+        routeOverride: InferenceRoute? = null,
+        modelIdOverride: String? = null,
     ) {
         val state = host.state
         val prefs = state.preferences
-        val route = prefs.activeRoute
+        val route = routeOverride ?: prefs.activeRoute
+        val targetModelId = modelIdOverride ?: prefs.activeModelId
         val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
         val activeThread = state.activeThread ?: createDefaultThread(prefs)
+        val networkPosture = state.networkStatus.posture
+        val effectiveCloudParams = prefs.inferenceParameters.copy(
+            maxTokens = networkPosture.recommendedMaxOutputTokens(prefs.inferenceParameters.maxTokens),
+        )
 
         _composerText.value = ""
         host.updateState {
@@ -375,7 +569,7 @@ class ChatStore(
             content = "",
             redactionCount = redactionCount,
             route = route,
-            modelId = prefs.activeModelId,
+            modelId = targetModelId,
             toolTraces = initialToolTraces,
             createdAtEpochMs = now + 1,
             isStreaming = true,
@@ -385,7 +579,7 @@ class ChatStore(
         val threadWithPending = activeThread.copy(
             title = updatedTitle,
             route = route,
-            modelId = prefs.activeModelId,
+            modelId = targetModelId,
             messages = activeThread.messages + userMsg + assistantPlaceholder,
             updatedAtEpochMs = now,
         )
@@ -449,7 +643,7 @@ class ChatStore(
             var sentReceipt: SentCloudReceipt? = null
             var errorMsg: String? = null
             var actualRoute: InferenceRoute = route
-            var actualModelId: String = prefs.activeModelId
+            var actualModelId: String = targetModelId
             var usedCloudRedaction: Boolean = route.isCloud
 
             fun currentTokensPerSecond(): Double? {
@@ -590,7 +784,7 @@ class ChatStore(
 
             suspend fun streamOnDeviceTier() {
                 val model = state.availableModels.firstOrNull {
-                    it.route == InferenceRoute.ON_DEVICE && it.id == prefs.activeModelId
+                    it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                 } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
                 actualRoute = InferenceRoute.ON_DEVICE
                 actualModelId = model.id
@@ -661,7 +855,7 @@ class ChatStore(
                                 auth = auth,
                                 modelId = cloudModelId,
                                 messages = msgs,
-                                parameters = prefs.inferenceParameters,
+                                parameters = effectiveCloudParams,
                                 tools = cloudToolDefs,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = escalatedPrepared.toSentReceipt() },
                             )
@@ -675,7 +869,7 @@ class ChatStore(
                                 apiKey = apiKey,
                                 modelId = cloudModelId,
                                 messages = msgs,
-                                parameters = prefs.inferenceParameters,
+                                parameters = effectiveCloudParams,
                                 tools = cloudToolDefs,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = escalatedPrepared.toSentReceipt() },
                             )
@@ -690,14 +884,14 @@ class ChatStore(
                     InferenceRoute.VENICE_TEE -> {
                         val auth = host.resolveVeniceAuth()
                             ?: throw IllegalStateException("Add a Venice API key in Settings or sign in with Privy for x402 wallet auth.")
-                        val selectedModel = state.availableModels.firstOrNull { it.id == prefs.activeModelId }
+                        val selectedModel = state.availableModels.firstOrNull { it.id == targetModelId }
                         val advertisedTools = if (selectedModel?.supportsTools == false) emptyList() else cloudToolDefs
                         runCloudToolLoop(openAiMessages, advertisedTools) { msgs ->
                             host.container.veniceClient.streamChat(
                                 auth = auth,
-                                modelId = prefs.activeModelId,
+                                modelId = targetModelId,
                                 messages = msgs,
-                                parameters = prefs.inferenceParameters,
+                                parameters = effectiveCloudParams,
                                 tools = advertisedTools,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
                             )
@@ -710,9 +904,9 @@ class ChatStore(
                             host.container.boundlessClient.streamChat(
                                 gatewayUrl = prefs.boundlessGatewayUrl,
                                 apiKey = apiKey,
-                                modelId = prefs.activeModelId,
+                                modelId = targetModelId,
                                 messages = msgs,
-                                parameters = prefs.inferenceParameters,
+                                parameters = effectiveCloudParams,
                                 tools = cloudToolDefs,
                                 onRequestSent = { if (sentReceipt == null) sentReceipt = preparedCloud?.toSentReceipt() },
                             )
@@ -727,13 +921,13 @@ class ChatStore(
                             host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
                         }
                         val onDeviceModel = state.availableModels.firstOrNull {
-                            it.route == InferenceRoute.ON_DEVICE && it.id == prefs.activeModelId
+                            it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                         } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
                         val onDeviceFile = host.container.onDeviceInferenceEngine.modelFile(onDeviceModel.id, onDeviceModel)
                         val onDeviceInstalled = onDeviceFile.exists() && onDeviceFile.length() > 0L
                         val telemetry = host.container.deviceTelemetry.snapshot()
                         val onDeviceGateClear = OnDeviceInferenceEngine.checkLoadGate(onDeviceModel, telemetry) == null
-                        val selectedCloakModel = prefs.activeModelId.takeIf {
+                        val selectedCloakModel = targetModelId.takeIf {
                             route == InferenceRoute.CLOAK_DESKTOP && it != DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
                         }
 
@@ -754,7 +948,8 @@ class ChatStore(
                                 onDeviceLoadGateClear = onDeviceGateClear,
                                 veniceConfigured = state.veniceKeySaved || host.resolveVeniceAuth() != null,
                                 boundlessConfigured = state.boundlessKeySaved,
-                                allowCloudEscalation = !prefs.reviewBeforeCloudSend &&
+                                allowCloudEscalation = networkPosture.isOnline &&
+                                    !prefs.reviewBeforeCloudSend &&
                                     prefs.privacyState.allowedConnectionsPolicy.allowsRemoteAi,
                             )
                         )

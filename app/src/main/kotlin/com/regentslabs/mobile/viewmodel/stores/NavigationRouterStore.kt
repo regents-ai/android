@@ -24,6 +24,7 @@ class NavigationRouterStore(
     private val onPairCloakDesktop: (RegentUniversalQR.Payload.CloakPairing) -> Unit,
     private val onClearPendingCloudReview: () -> Unit,
     private val onAppendSharedText: (String) -> Unit,
+    private val onCreateNewThread: () -> Unit,
 ) {
     private val qrDecisionInFlight = AtomicBoolean(false)
     fun openModal(modal: ActiveModalSheet) = host.openModal(modal)
@@ -54,6 +55,11 @@ class NavigationRouterStore(
             RegentsAppLink.OpenChat -> {
                 dismissModal()
                 host.emitEffect(RegentsUiEffect.SwitchTab(0))
+            }
+            RegentsAppLink.OpenNewChat -> {
+                dismissModal()
+                host.emitEffect(RegentsUiEffect.SwitchTab(0))
+                onCreateNewThread()
             }
             RegentsAppLink.OpenWallet -> {
                 dismissModal()
@@ -117,6 +123,15 @@ class NavigationRouterStore(
         host.emitEffect(RegentsUiEffect.SwitchTab(0))
         onAppendSharedText(trimmed)
         host.postSnackbar("Shared text added to private chat composer")
+    }
+
+    fun handleIncomingProcessText(selectedText: String) {
+        val trimmed = selectedText.trim().take(8_000)
+        if (trimmed.isEmpty()) return
+        dismissModal()
+        host.emitEffect(RegentsUiEffect.SwitchTab(0))
+        onAppendSharedText(trimmed)
+        host.postSnackbar("Loaded selection into Regents Chat")
     }
 
     private fun fetchQrAuthChallenge(payload: RegentUniversalQR.Payload.RegentsAuth) {

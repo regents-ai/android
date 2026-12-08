@@ -19,6 +19,7 @@ import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.core.model.PreparedCloudRequest
+import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampOptions
 import com.regentslabs.mobile.core.model.RampTransaction
@@ -155,6 +156,7 @@ data class RegentsUiState(
     val serverAccount: RegentsAccountSummary? = null,
     val smartAccountAddress: String? = null,
     val smartAccountUsdc: BaseUSDC = BaseUSDC.ZERO,
+    val walletSnapshotCachedAtMs: Long? = null,
     val connectedVaults: List<WalletSummaryItem> = emptyList(),
     val activityFeed: List<UnifiedActivityItem> = emptyList(),
     val buyRampOptions: RampOptions? = null,
@@ -176,6 +178,7 @@ data class RegentsUiState(
     val threads: List<ChatThread> = emptyList(),
     val activeThreadId: String? = null,
     val pendingAttachments: List<ChatAttachment> = emptyList(),
+    val queuedOfflinePrompts: List<QueuedOfflinePrompt> = emptyList(),
     val availableModels: List<ModelDescriptor> = DefaultModels.curatedModels,
     val isStreamingChat: Boolean = false,
     val speakingMessageId: String? = null,

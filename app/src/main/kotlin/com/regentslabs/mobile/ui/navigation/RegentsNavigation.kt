@@ -45,6 +45,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -223,7 +224,17 @@ fun RegentsRootApp(
 
             Scaffold(
                 containerColor = Color.Transparent,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = RegentColors.Surface,
+                            contentColor = RegentColors.Chrome,
+                            actionColor = activeChapter.key,
+                            shape = CircleShape,
+                        )
+                    }
+                },
                 topBar = {
                     if (currentKey == RegentsNavKey.MainTabs) {
                         RegentsMainTopBar(
@@ -288,6 +299,8 @@ fun RegentsRootApp(
                                         pairedCloak = state.preferences.pairedCloakDevice,
                                         cloakMeshModels = state.cloakMeshModels,
                                         pendingTripwireHits = state.pendingTripwireHits,
+                                        networkStatus = state.networkStatus,
+                                        queuedOfflinePrompts = state.queuedOfflinePrompts,
                                         onComposerChange = viewModel::updateComposerText,
                                         onSelectThread = viewModel::selectThread,
                                         onNewThread = viewModel::createNewThread,
@@ -308,6 +321,9 @@ fun RegentsRootApp(
                                         },
                                         onTogglePrivacyShield = viewModel::setPrivacyShieldEnabled,
                                         onSelectCloakMeshModel = viewModel::selectCloakMeshModel,
+                                        onSwitchToOnDevice = viewModel::switchToOnDeviceNow,
+                                        onRunQueuedLocally = viewModel::runQueuedPromptLocally,
+                                        onRemoveQueuedPrompt = viewModel::removeQueuedPrompt,
                                     )
 
                                     1 -> WalletTabScreen(
@@ -326,6 +342,8 @@ fun RegentsRootApp(
                                         showExpressFundingBanner = !state.preferences.expressFundingDismissed,
                                         isRefreshing = state.isRefreshing,
                                         settlementBurstKey = state.settlementBurstKey,
+                                        networkStatus = state.networkStatus,
+                                        walletSnapshotCachedAtMs = state.walletSnapshotCachedAtMs,
                                         onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
                                         onRefresh = viewModel::refreshAllLiveData,
                                         onOpenSend = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend())) },
@@ -405,6 +423,7 @@ fun RegentsRootApp(
                                     biometricStatusLabel = BiometricGate.capabilityLabel(context),
                                     hasGuardianBackup = state.cloakGuardianBundle != null || state.hasSealedGuardianBackup,
                                     telemetry = state.telemetry ?: return@entry,
+                                    networkStatus = state.networkStatus,
                                     localModelStates = state.localModelStates,
                                     userMdContent = state.userMdContent,
                                     memoryMdContent = state.memoryMdContent,

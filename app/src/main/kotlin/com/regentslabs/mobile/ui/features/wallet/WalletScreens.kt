@@ -75,9 +75,12 @@ import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.core.model.NetworkPosture
+import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
+import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentActionDisc
 import com.regentslabs.mobile.ui.components.RegentBalanceGlow
@@ -123,6 +126,8 @@ fun WalletTabScreen(
     showExpressFundingBanner: Boolean,
     isRefreshing: Boolean,
     settlementBurstKey: Any?,
+    networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
+    walletSnapshotCachedAtMs: Long? = null,
     onOpenSignIn: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSend: () -> Unit,
@@ -207,6 +212,22 @@ fun WalletTabScreen(
                             color = chapter.key,
                             maxLines = 1,
                             modifier = Modifier.alignByBaseline(),
+                        )
+                    }
+                    if (networkStatus.posture.isLowBandwidth) {
+                        val badgeText = when (networkStatus.posture) {
+                            NetworkPosture.OFFLINE -> {
+                                val age = walletSnapshotCachedAtMs?.let { ts ->
+                                    OfflineWalletSnapshot(cachedAtEpochMs = ts).freshnessLabel()
+                                }
+                                if (age != null) "Offline · Cached $age" else "Offline · Local snapshot"
+                            }
+                            else -> "Low bandwidth · Compact sync"
+                        }
+                        Text(
+                            text = badgeText,
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.TextMuted,
                         )
                     }
                 }

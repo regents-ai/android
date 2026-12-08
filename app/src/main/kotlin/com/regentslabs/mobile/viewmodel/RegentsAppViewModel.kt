@@ -57,9 +57,7 @@ class RegentsAppViewModel(
         RegentsUiState(
             privyConfigured = container.authManager.isPrivyConfigured,
             telemetry = container.deviceTelemetry.snapshot(),
-            localModelStates = DefaultModels.curatedModels
-                .filter { it.route == InferenceRoute.ON_DEVICE }
-                .map { container.onDeviceInferenceEngine.inspectState(it) },
+            networkStatus = container.networkMonitor.status.value,
         )
     )
     val uiState: StateFlow<RegentsUiState> = _uiState.asStateFlow()
@@ -94,6 +92,7 @@ class RegentsAppViewModel(
         onPairCloakDesktop = { payload -> cloakStore.pairCloakDesktop(payload) },
         onClearPendingCloudReview = { chatStore.clearPendingCloudReview() },
         onAppendSharedText = { shared -> chatStore.appendSharedText(shared) },
+        onCreateNewThread = { chatStore.createNewThread() },
     )
 
     val composerText: StateFlow<String>
@@ -133,6 +132,7 @@ class RegentsAppViewModel(
                     if (status.isPreviewSession) {
                         walletStore.seedLocalPreviewStateIfEmpty()
                     } else {
+                        walletStore.hydrateOfflineSnapshot()
                         walletStore.refreshAllLiveData()
                     }
                     host.syncHomeScreenWidget()
@@ -169,7 +169,17 @@ class RegentsAppViewModel(
 
     private fun observeHardwareAndStorage() {
         viewModelScope.launch {
-            container.networkMonitor.status.collect { net -> _uiState.update { it.copy(networkStatus = net) } }
+            var wasOffline = !container.networkMonitor.status.value.isOnline
+            container.networkMonitor.status.collect { net ->
+                _uiState.update { it.copy(networkStatus = net) }
+                if (wasOffline && net.isOnline) {
+                    chatStore.drainOfflineOutboxIfOnline()
+                    if (_uiState.value.isSignedIn && !_uiState.value.isPreviewSession) {
+                        walletStore.refreshAllLiveData()
+                    }
+                }
+                wasOffline = !net.isOnline
+            }
         }
         viewModelScope.launch {
             container.speechController.speakingMessageId.collect { id -> _uiState.update { it.copy(speakingMessageId = id) } }
@@ -242,6 +252,12 @@ class RegentsAppViewModel(
                     runCatching { host.json.decodeFromString<CloakVaultGuardianBundle>(raw) }.getOrNull()
                 }
             }
+            val modelStates = withContext(Dispatchers.IO) {
+                DefaultModels.curatedModels
+                    .filter { it.route == InferenceRoute.ON_DEVICE }
+                    .map { container.onDeviceInferenceEngine.inspectState(it) }
+            }
+            chatStore.hydrateOfflineOutbox()
             _uiState.update {
                 it.copy(
                     veniceKeySaved = veniceSet,
@@ -250,6 +266,7 @@ class RegentsAppViewModel(
                     memoryMdContent = memoryMd,
                     cloakGuardianBundle = guardianBundle,
                     hasSealedGuardianBackup = hasSealedGuardian,
+                    localModelStates = modelStates,
                 )
             }
         }
@@ -298,6 +315,10 @@ class RegentsAppViewModel(
     fun handleAppDeepLink(rawUri: String) = routerStore.handleAppDeepLink(rawUri)
     fun handleQrOrDeepLink(rawPayload: String) = routerStore.handleQrOrDeepLink(rawPayload)
     fun handleIncomingShareText(sharedText: String) = routerStore.handleIncomingShareText(sharedText)
+    fun handleIncomingProcessText(selectedText: String) = routerStore.handleIncomingProcessText(selectedText)
+    fun switchToOnDeviceNow() = chatStore.switchToOnDeviceNow()
+    fun runQueuedPromptLocally(promptId: String) = chatStore.runQueuedPromptLocally(promptId)
+    fun removeQueuedPrompt(promptId: String) = chatStore.removeQueuedPrompt(promptId)
     fun submitQrAuthDecision(activity: FragmentActivity?, challengeId: String, approved: Boolean) =
         routerStore.submitQrAuthDecision(activity, challengeId, approved)
 
@@ -420,7 +441,7 @@ class RegentsAppViewModel(
 
     override fun onCleared() {
         chatStore.cancelActiveJobs()
-        container.onDeviceInferenceEngine.close()
+        container.closeInferenceEngineIfInitialized()
         container.cloakNsdDiscovery.stopDiscovery()
         container.speechController.shutdown()
     }

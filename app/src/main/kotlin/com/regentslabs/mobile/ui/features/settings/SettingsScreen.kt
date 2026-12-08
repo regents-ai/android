@@ -1,5 +1,9 @@
 package com.regentslabs.mobile.ui.features.settings
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.graphics.drawable.Icon
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -35,14 +39,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.regentslabs.mobile.R
+import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
+import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import com.regentslabs.mobile.data.local.RegentsPreferences
+import com.regentslabs.mobile.system.RegentsPrivacyTileService
+import com.regentslabs.mobile.system.RegentsQuickChatTileService
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
@@ -65,6 +76,7 @@ fun SettingsScreen(
     biometricStatusLabel: String,
     hasGuardianBackup: Boolean,
     telemetry: DeviceTelemetrySnapshot,
+    networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
     localModelStates: List<OnDeviceInferenceEngine.ModelDownloadState>,
     userMdContent: String,
     memoryMdContent: String,
@@ -91,7 +103,41 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    val context = LocalContext.current
     val privacyState = preferences.privacyState
+    var tileRequestStatus by remember { mutableStateOf<String?>(null) }
+
+    fun requestAddQuickSettingsTile(
+        serviceClass: Class<*>,
+        label: String,
+        iconRes: Int,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val sbm = context.getSystemService(StatusBarManager::class.java)
+            if (sbm == null) {
+                tileRequestStatus = "Add \"$label\" manually from Quick Settings edit."
+                return
+            }
+            runCatching {
+                sbm.requestAddTileService(
+                    ComponentName(context, serviceClass),
+                    label,
+                    Icon.createWithResource(context, iconRes),
+                    ContextCompat.getMainExecutor(context),
+                ) { resultCode ->
+                    tileRequestStatus = when (resultCode) {
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "$label pinned to Quick Settings."
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "$label is already in Quick Settings."
+                        else -> "Pin cancelled — you can add $label anytime from Quick Settings edit."
+                    }
+                }
+            }.onFailure {
+                tileRequestStatus = "Add \"$label\" from Quick Settings edit."
+            }
+        } else {
+            tileRequestStatus = "Swipe down Quick Settings -> Edit and drag \"$label\" onto your shade."
+        }
+    }
 
     var entitiesText by remember(preferences.customPrivateEntities) {
         mutableStateOf(preferences.customPrivateEntities.joinToString(", "))
@@ -360,6 +406,74 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            item {
+                RegentCard {
+                    RegentSectionEyebrow("Android Quick Access & Link Posture", accent = chapter.key)
+                    Spacer(Modifier.height(6.dp))
+                    RegentMetricRow(
+                        label = "Link Posture",
+                        value = networkStatus.statusPillLabel,
+                        valueColor = when (networkStatus.posture) {
+                            NetworkPosture.OFFLINE -> RegentColors.Error
+                            NetworkPosture.CONSTRAINED -> RegentColors.Warning
+                            else -> RegentColors.Success
+                        },
+                    )
+                    if (networkStatus.downstreamKbps > 0) {
+                        RegentMetricRow(
+                            label = "Estimated Downstream",
+                            value = if (networkStatus.downstreamKbps >= 1000) {
+                                "${"%.1f".format(Locale.US, networkStatus.downstreamKbps / 1000.0)} Mbps"
+                            } else {
+                                "${networkStatus.downstreamKbps} kbps"
+                            },
+                            mono = true,
+                        )
+                    }
+                    RegentMetricRow(
+                        label = "Live Updates (API 36)",
+                        value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) "Active" else "Ongoing notification",
+                        valueColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) RegentColors.Success else RegentColors.TextMuted,
+                    )
+                    RegentMetricRow(
+                        label = "Ask Regents Menu",
+                        value = "Highlight text in any app",
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RegentSecondaryButton(
+                            text = "Pin Privacy Tile",
+                            onClick = {
+                                requestAddQuickSettingsTile(
+                                    serviceClass = RegentsPrivacyTileService::class.java,
+                                    label = "Regents Privacy",
+                                    iconRes = R.drawable.ic_qs_privacy_shield,
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        RegentSecondaryButton(
+                            text = "Pin Chat Tile",
+                            onClick = {
+                                requestAddQuickSettingsTile(
+                                    serviceClass = RegentsQuickChatTileService::class.java,
+                                    label = "Regents Chat",
+                                    iconRes = R.drawable.ic_qs_regents_crown,
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (tileRequestStatus != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(text = tileRequestStatus.orEmpty(), style = RegentType.Caption, color = chapter.key)
                     }
                 }
             }

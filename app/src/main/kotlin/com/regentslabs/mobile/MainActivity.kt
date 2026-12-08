@@ -24,6 +24,7 @@ import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsAppViewModel
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -40,7 +41,9 @@ class MainActivity : FragmentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        publishDynamicLauncherShortcuts()
+        lifecycleScope.launch(Dispatchers.IO) {
+            publishDynamicLauncherShortcuts()
+        }
         observeWindowSecurityAndEffects()
         handleIncomingIntent(intent)
 
@@ -100,6 +103,13 @@ class MainActivity : FragmentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         when (intent.action) {
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                if (!selectedText.isNullOrBlank()) {
+                    viewModel.handleIncomingProcessText(selectedText)
+                }
+            }
+
             Intent.ACTION_SEND -> {
                 if (intent.type?.startsWith("text/") == true) {
                     val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)

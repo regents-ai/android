@@ -9,8 +9,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -18,26 +21,28 @@ import com.regentslabs.mobile.MainActivity
 import com.regentslabs.mobile.R
 
 /**
- * Android ongoing live-progress & approval notification coordinator mirroring
- * `RegentsLiveActivityCoordinator.swift` (iOS ActivityKit Live Activities).
+ * Android ongoing live-progress & approval notification coordinator leveraging
+ * **Android 16 (API 36) `Notification.ProgressStyle` Live Updates** for multi-segment
+ * model downloads and offline chat outbox syncing, with clean fallbacks on API 28–35.
  */
 class RegentsNotificationCoordinator(private val context: Context) {
 
     private val appContext = context.applicationContext
     private val manager = NotificationManagerCompat.from(appContext)
+    private val systemManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
     init {
         ensureChannels()
     }
 
     private fun ensureChannels() {
-        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val nm = systemManager ?: return
         val liveChannel = NotificationChannel(
             CHANNEL_LIVE_ACTIVITY,
             "Live Activity & Downloads",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Ongoing progress for on-device model downloads and private inference."
+            description = "Ongoing Android Live Updates for on-device model downloads and offline sync."
             setShowBadge(false)
         }
         val approvalsChannel = NotificationChannel(
@@ -66,21 +71,104 @@ class RegentsNotificationCoordinator(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun updateModelDownloadProgress(modelId: String, progressPercent: Int, statusText: String) {
         if (!canNotify()) return
+        val pct = progressPercent.coerceIn(0, 100)
+        val nm = systemManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && nm != null) {
+            runCatching {
+                val notif = buildAndroid16DownloadLiveUpdate(modelId, pct, statusText)
+                nm.notify(NOTIF_ID_DOWNLOAD, notif)
+            }.onSuccess { return }
+        }
         val notif = NotificationCompat.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_qs_regents_crown)
             .setContentTitle("Downloading $modelId")
             .setContentText(statusText)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setOngoing(progressPercent < 100)
+            .setOngoing(pct < 100)
             .setOnlyAlertOnce(true)
-            .setProgress(100, progressPercent.coerceIn(0, 100), progressPercent == 0)
+            .setProgress(100, pct, pct == 0)
             .setContentIntent(launchIntent("regentsmobile://settings"))
             .build()
         runCatching { manager.notify(NOTIF_ID_DOWNLOAD, notif) }
     }
 
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun buildAndroid16DownloadLiveUpdate(
+        modelId: String,
+        progressPercent: Int,
+        statusText: String,
+    ): Notification {
+        // 3-stage Live Update journey: Connect (10) -> Download Weights (80) -> SHA-256 Verify (10)
+        val style = Notification.ProgressStyle()
+            .setProgress(progressPercent)
+            .setProgressSegments(
+                listOf(
+                    Notification.ProgressStyle.Segment(10).setColor(COLOR_LILAC),
+                    Notification.ProgressStyle.Segment(80).setColor(COLOR_LILAC),
+                    Notification.ProgressStyle.Segment(10).setColor(COLOR_MINT),
+                )
+            )
+            .setProgressTrackerIcon(Icon.createWithResource(appContext, R.drawable.ic_qs_regents_crown))
+
+        return Notification.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
+            .setSmallIcon(R.drawable.ic_qs_regents_crown)
+            .setContentTitle("Downloading $modelId")
+            .setContentText(statusText)
+            .setShortCriticalText("$progressPercent%")
+            .setStyle(style)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setOngoing(progressPercent < 100)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(launchIntent("regentsmobile://settings"))
+            .build()
+    }
+
     fun clearModelDownloadProgress() {
         runCatching { manager.cancel(NOTIF_ID_DOWNLOAD) }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun updateOfflineOutboxSync(completed: Int, total: Int) {
+        if (!canNotify()) return
+        if (total <= 0 || completed >= total) {
+            runCatching { manager.cancel(NOTIF_ID_OFFLINE_SYNC) }
+            return
+        }
+        val pct = ((completed * 100) / total).coerceIn(5, 99)
+        val nm = systemManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && nm != null) {
+            runCatching {
+                val style = Notification.ProgressStyle()
+                    .setProgress(pct)
+                    .setProgressSegments(
+                        listOf(
+                            Notification.ProgressStyle.Segment(100).setColor(COLOR_MINT),
+                        )
+                    )
+                    .setProgressTrackerIcon(Icon.createWithResource(appContext, R.drawable.ic_qs_regents_crown))
+                val notif = Notification.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
+                    .setSmallIcon(R.drawable.ic_qs_regents_crown)
+                    .setContentTitle("Syncing queued Regents chats")
+                    .setContentText("$completed of $total sent after reconnect")
+                    .setShortCriticalText("$completed/$total")
+                    .setStyle(style)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(launchIntent("regentsmobile://chat"))
+                    .build()
+                nm.notify(NOTIF_ID_OFFLINE_SYNC, notif)
+            }.onSuccess { return }
+        }
+        val notif = NotificationCompat.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
+            .setSmallIcon(R.drawable.ic_qs_regents_crown)
+            .setContentTitle("Syncing queued Regents chats")
+            .setContentText("$completed of $total sent after reconnect")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(total, completed, false)
+            .setContentIntent(launchIntent("regentsmobile://chat"))
+            .build()
+        runCatching { manager.notify(NOTIF_ID_OFFLINE_SYNC, notif) }
     }
 
     @SuppressLint("MissingPermission")
@@ -90,13 +178,13 @@ class RegentsNotificationCoordinator(private val context: Context) {
             return
         }
         val publicVersion = NotificationCompat.Builder(appContext, CHANNEL_APPROVALS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_qs_regents_crown)
             .setContentTitle("Regents")
             .setContentText("New activity waiting for review")
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
         val notif = NotificationCompat.Builder(appContext, CHANNEL_APPROVALS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_qs_regents_crown)
             .setContentTitle("$count Regents Approval${if (count == 1) "" else "s"} Waiting")
             .setContentText(summary)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -123,5 +211,8 @@ class RegentsNotificationCoordinator(private val context: Context) {
         private const val CHANNEL_APPROVALS = "regents_approvals"
         private const val NOTIF_ID_DOWNLOAD = 3001
         private const val NOTIF_ID_APPROVALS = 3002
+        private const val NOTIF_ID_OFFLINE_SYNC = 3003
+        private val COLOR_LILAC = Color.rgb(0x96, 0x8E, 0xF1)
+        private val COLOR_MINT = Color.rgb(0xAB, 0xFA, 0xF2)
     }
 }

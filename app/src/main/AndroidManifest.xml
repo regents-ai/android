@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -30,6 +31,7 @@
         android:name=".RegentsApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -111,6 +113,43 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+
+        <!-- Android-exclusive System-Wide Text Selection Action ("Ask Regents" next to Copy/Paste in EVERY app) -->
+        <activity-alias
+            android:name=".AskRegentsProcessTextActivity"
+            android:exported="true"
+            android:label="Ask Regents"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Android-exclusive Quick Settings Tile: 1-tap 4-Shield Universal Privacy Mode -->
+        <service
+            android:name=".system.RegentsPrivacyTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_privacy_shield"
+            android:label="Regents Privacy"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Android-exclusive Quick Settings Tile: 1-tap Instant Offline/Private Chat -->
+        <service
+            android:name=".system.RegentsQuickChatTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_regents_crown"
+            android:label="Regents Chat"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Regents Base USDC & Quick Actions Home Screen Widget -->
         <receiver

@@ -23,6 +23,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.ModelDescriptor
+import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.ParallelRangeDownloader
@@ -65,7 +66,28 @@ class NetworkMonitor(context: Context) {
         val isOnWifiOrEthernet: Boolean = false,
         val isUnmetered: Boolean = false,
         val transportLabel: String = "Online",
-    )
+        val posture: NetworkPosture = NetworkPosture.FAST_UNMETERED,
+        val downstreamKbps: Int = 0,
+        val upstreamKbps: Int = 0,
+        val isDataSaverActive: Boolean = false,
+        val isBandwidthConstrained: Boolean = false,
+    ) {
+        val statusPillLabel: String
+            get() = when (posture) {
+                NetworkPosture.OFFLINE -> "Offline · Local AI ready"
+                NetworkPosture.CONSTRAINED -> {
+                    val reason = when {
+                        isBandwidthConstrained -> "Constrained link"
+                        isDataSaverActive -> "Data Saver"
+                        downstreamKbps in 1..999 -> "Slow link (${downstreamKbps} kbps)"
+                        else -> "Low bandwidth"
+                    }
+                    "$reason · Compact cloud"
+                }
+                NetworkPosture.METERED -> "$transportLabel · Metered"
+                NetworkPosture.FAST_UNMETERED -> transportLabel
+            }
+    }
 
     private val _status = MutableStateFlow(readCurrentStatus())
     val status: StateFlow<Status> = _status.asStateFlow()
@@ -97,22 +119,47 @@ class NetworkMonitor(context: Context) {
         val active = connectivityManager.activeNetwork
         val caps = connectivityManager.getNetworkCapabilities(active)
         val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        val isValidated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
         val wifiOrLan = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
         val unmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true &&
             !connectivityManager.isActiveNetworkMetered
+        val isCongested = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) == false
+        val isBandwidthConstrained = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED) == false
+        } else {
+            false
+        }
+        val isDataSaverActive = connectivityManager.restrictBackgroundStatus ==
+            ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        val downstreamKbps = caps?.linkDownstreamBandwidthKbps ?: 0
+        val upstreamKbps = caps?.linkUpstreamBandwidthKbps ?: 0
+        val posture = NetworkPosture.classify(
+            hasInternet = hasInternet,
+            isValidated = isValidated,
+            isUnmetered = unmetered,
+            isCongested = isCongested,
+            isBandwidthConstrained = isBandwidthConstrained,
+            isDataSaverActive = isDataSaverActive,
+            downstreamKbps = downstreamKbps,
+        )
         val label = when {
-            !hasInternet -> "Offline"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            !posture.isOnline -> "Offline"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
             else -> "Online"
         }
         return Status(
-            isOnline = hasInternet,
+            isOnline = posture.isOnline,
             isOnWifiOrEthernet = wifiOrLan,
             isUnmetered = unmetered,
             transportLabel = label,
+            posture = posture,
+            downstreamKbps = downstreamKbps,
+            upstreamKbps = upstreamKbps,
+            isDataSaverActive = isDataSaverActive,
+            isBandwidthConstrained = isBandwidthConstrained,
         )
     }
 }
@@ -410,7 +457,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val cm = connectivityManager ?: return false
         val active = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
+        if (cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED)
+        ) {
+            return false
+        }
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) &&
             !cm.isActiveNetworkMetered
     }
 
