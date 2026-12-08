@@ -227,8 +227,8 @@ class FeedbackSubmitterTest {
     }
 
     @Test
-    fun `all 9 screen help topics have complete contextual content within Sentinel limits`() {
-        assertEquals(9, RegentHelpTopic.entries.size)
+    fun `all 19 screen and sheet help topics have complete contextual content within Sentinel limits`() {
+        assertEquals(19, RegentHelpTopic.entries.size)
         for (topic in RegentHelpTopic.entries) {
             assertTrue(topic.screenTitle.isNotBlank())
             assertTrue(topic.activeViewTag.length <= FeedbackSubmitter.MAX_ACTIVE_VIEW_CHARACTERS)

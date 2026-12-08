@@ -38,6 +38,7 @@ data class RegentsPreferences(
     val biometricAppLockEnabled: Boolean = false,
     val pairedCloakDevice: CloakPairedDevice? = null,
     val expressFundingDismissed: Boolean = false,
+    val dismissedTrioSetupGuide: Boolean = false,
     val readAloudEnabled: Boolean = false,
     val reducedMotionOverride: Boolean = false,
     val selectedTabIndex: Int = 0,
@@ -96,6 +97,7 @@ class PreferencesRepository(
             biometricAppLockEnabled = prefs[KEY_BIOMETRIC_LOCK] ?: false,
             pairedCloakDevice = pairedCloak,
             expressFundingDismissed = prefs[KEY_EXPRESS_FUNDING_DISMISSED] ?: false,
+            dismissedTrioSetupGuide = prefs[KEY_DISMISSED_TRIO_SETUP_GUIDE] ?: false,
             readAloudEnabled = prefs[KEY_READ_ALOUD] ?: false,
             reducedMotionOverride = prefs[KEY_REDUCED_MOTION_OVERRIDE] ?: false,
             selectedTabIndex = prefs[KEY_SELECTED_TAB]?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
@@ -191,6 +193,10 @@ class PreferencesRepository(
         context.regentsDataStore.edit { it[KEY_EXPRESS_FUNDING_DISMISSED] = dismissed }
     }
 
+    suspend fun setDismissedTrioSetupGuide(dismissed: Boolean) {
+        context.regentsDataStore.edit { it[KEY_DISMISSED_TRIO_SETUP_GUIDE] = dismissed }
+    }
+
     suspend fun setReadAloudEnabled(enabled: Boolean) {
         context.regentsDataStore.edit { it[KEY_READ_ALOUD] = enabled }
     }
@@ -221,6 +227,7 @@ class PreferencesRepository(
         private val KEY_PAIRED_CLOAK_JSON = stringPreferencesKey("paired_cloak_device_json")
         private val KEY_PAIRED_CLOAK_ENC = stringPreferencesKey("paired_cloak_device_enc")
         private val KEY_EXPRESS_FUNDING_DISMISSED = booleanPreferencesKey("express_funding_dismissed")
+        private val KEY_DISMISSED_TRIO_SETUP_GUIDE = booleanPreferencesKey("dismissed_trio_setup_guide")
         private val KEY_READ_ALOUD = booleanPreferencesKey("read_aloud_enabled")
         private val KEY_REDUCED_MOTION_OVERRIDE = booleanPreferencesKey("reduced_motion_override")
         private val KEY_SELECTED_TAB = stringPreferencesKey("selected_tab_index")

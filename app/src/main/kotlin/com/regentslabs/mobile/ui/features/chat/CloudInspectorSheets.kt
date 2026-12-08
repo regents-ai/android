@@ -42,6 +42,7 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -58,6 +59,7 @@ import java.util.Locale
 fun PreSendCloudReviewSheet(
     prepared: PreparedCloudRequest,
     onApproveAndSend: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -66,15 +68,22 @@ fun PreSendCloudReviewSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Review Cloud Request",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item {
                 RegentSectionEyebrow("Review Cloud Request", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
@@ -131,6 +140,7 @@ fun PreSendCloudReviewSheet(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -142,6 +152,7 @@ fun PreSendCloudReviewSheet(
 @Composable
 fun SentCloudReceiptSheet(
     receipt: SentCloudReceipt,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -150,15 +161,22 @@ fun SentCloudReceiptSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "What Regents Sent",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item {
                 RegentSectionEyebrow("Immutable Cloud Receipt", accent = RegentColors.Success)
                 Spacer(Modifier.height(4.dp))
@@ -195,6 +213,7 @@ fun SentCloudReceiptSheet(
                     Text(msg.content, style = RegentType.Mono)
                 }
             }
+            }
         }
     }
 }
@@ -210,6 +229,7 @@ fun SamplingControlsSheet(
     guarantees: List<ActiveGuarantee>,
     onUpdateParameters: (InferenceParameters) -> Unit,
     onSelectSystemPreset: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -222,15 +242,22 @@ fun SamplingControlsSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Sampling & Security",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item {
                 RegentSectionEyebrow("Generation & Security Controls", accent = chapter.key)
             }
@@ -340,6 +367,7 @@ fun SamplingControlsSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

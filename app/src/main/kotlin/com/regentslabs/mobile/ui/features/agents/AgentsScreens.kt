@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -54,6 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -89,6 +91,7 @@ import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -122,6 +125,7 @@ fun AgentsTabScreen(
     onDeleteAgent: (AgentRecord) -> Unit,
     onOpenScreenshotSearch: () -> Unit,
     onOpenWritingTraining: () -> Unit,
+    onOpenCloakOrTrio: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
 
@@ -158,22 +162,26 @@ fun AgentsTabScreen(
                 }
             }
         }
-        // 1. Techtree -> Tweet Writer (Unboxed hairline row)
+        // 1. Techtree -> Tweet Writer (Coming Soon — 1:1 parity with iOS Build 24)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 RegentSectionEyebrow(text = "Techtree", accent = chapter.key)
-                AgentsLinkRow(
-                    title = "Tweet Writer",
-                    icon = Icons.Rounded.EditNote,
-                    onClick = onOpenWritingTraining,
-                )
+                TweetWriterComingSoonRow()
             }
         }
 
-        // 2. Cloak Desktop -> Find screenshots (Unboxed hairline row)
+        // 2. Cloak Desktop -> Pair Cloak Desktop & Web + Find screenshots (Unboxed hairline rows)
         item {
+            val confirmedCloak = pairedCloak?.takeIf { it.confirmed }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
+                AgentsLinkRow(
+                    title = confirmedCloak?.deviceName ?: "Pair Cloak Desktop & Web",
+                    icon = Icons.Rounded.Devices,
+                    badge = confirmedCloak?.activeTransport ?: "Guide",
+                    badgePositive = confirmedCloak != null,
+                    onClick = onOpenCloakOrTrio,
+                )
                 AgentsLinkRow(
                     title = "Find screenshots",
                     icon = Icons.Rounded.ImageSearch,
@@ -225,9 +233,61 @@ fun AgentsTabScreen(
 }
 
 @Composable
+private fun TweetWriterComingSoonRow() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(0.72f),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = null,
+                    tint = RegentColors.TextMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "Tweet Writer",
+                    style = RegentType.SemiBold.copy(fontSize = 15.sp),
+                    color = RegentColors.TextMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Coming Soon",
+                    style = RegentType.MonoSmall.copy(fontSize = 10.sp),
+                    color = RegentColors.TextMuted,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(RegentColors.Track)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+            Text(
+                text = "Trains a personal writing model on Techtree from your best posts, then downloads to Inkling & Cloak so your local AI drafts tweets and replies in your exact voice — privately on-device. Payments aren’t live yet.",
+                style = RegentType.Body14.copy(fontSize = 13.sp),
+                color = RegentColors.TextMuted,
+            )
+        }
+        RegentDivider(tone = RegentDividerTone.RULE)
+    }
+}
+
+@Composable
 private fun AgentsLinkRow(
     title: String,
     icon: ImageVector,
+    badge: String? = null,
+    badgePositive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -252,6 +312,20 @@ private fun AgentsLinkRow(
                 color = chapter.key,
                 modifier = Modifier.weight(1f),
             )
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    style = RegentType.MonoSmall.copy(fontSize = 11.sp),
+                    color = if (badgePositive) RegentColors.Success else RegentColors.TextMuted,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (badgePositive) RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha)
+                            else RegentColors.Track,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
@@ -412,6 +486,7 @@ fun PairAgentSheet(
     isBusy: Boolean,
     onConfirmCode: (String) -> Unit,
     onGenerateCode: (name: String, kind: AgentKind) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -424,16 +499,23 @@ fun PairAgentSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            RegentSectionEyebrow(text = "Pair Agent", accent = chapter.key)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Pair Agent",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                RegentSectionEyebrow(text = "Pair Agent", accent = chapter.key)
             Text(text = "Connect an agent with a one-time SIWA code", style = RegentType.Display, color = chapter.key)
 
             OutlinedTextField(
@@ -493,6 +575,7 @@ fun PairAgentSheet(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -504,6 +587,7 @@ fun AgentSpendPolicySheet(
     currentPolicy: RegentSpendPolicy,
     isSaving: Boolean,
     onSave: (RegentSpendPolicy) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -526,16 +610,23 @@ fun AgentSpendPolicySheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            RegentSectionEyebrow(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Spend Guardrails",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RegentSectionEyebrow(
                 text = agent?.let { "Guardrails · ${it.name}" } ?: "Global Spend Guardrails",
                 accent = chapter.key,
             )
@@ -593,6 +684,7 @@ fun AgentSpendPolicySheet(
                 onClick = { onSave(previewPolicy) },
                 modifier = Modifier.fillMaxWidth(),
             )
+            }
         }
     }
 }

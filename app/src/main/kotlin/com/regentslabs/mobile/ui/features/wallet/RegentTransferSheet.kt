@@ -49,6 +49,7 @@ import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentSlideToSignControl
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -78,25 +79,40 @@ fun RegentTransferSheet(
     onTopUpVenice: (amount: BaseUSDC) -> Unit,
     onApprovePaymentRequest: (PaymentRequestRecord) -> Unit,
     onDeclinePaymentRequest: (PaymentRequestRecord) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+
+    val sheetTitle = when (mode) {
+        is RegentTransferMode.DirectSend -> "Send Base USDC"
+        is RegentTransferMode.CloakRefill -> "Refill Cloak"
+        RegentTransferMode.VeniceTopUp -> "Venice Top-Up"
+        is RegentTransferMode.PaymentRequest -> "Payment Request"
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = sheetTitle,
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Box(contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 4.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 when (mode) {
                     is RegentTransferMode.DirectSend -> DirectSendContent(
                         initialRecipient = mode.initialRecipient,
@@ -155,6 +171,7 @@ fun RegentTransferSheet(
                 }
             }
             RegentSettlementBurst(triggerKey = settlementBurstKey)
+            }
         }
     }
 }

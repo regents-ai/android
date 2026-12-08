@@ -34,6 +34,7 @@ import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentSlideToSignControl
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -56,6 +57,7 @@ fun RegentApprovalSheet(
     settlementBurstKey: Any?,
     onQrDecision: (challenge: RegentQrSignInChallenge, approved: Boolean) -> Unit,
     onCloakDecision: (approval: CloakPendingApproval, approved: Boolean) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -86,17 +88,24 @@ fun RegentApprovalSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Approval",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Box(contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 4.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
                 when (target) {
                     is RegentApprovalTarget.QrSignIn -> {
                         val challenge = target.challenge
@@ -283,6 +292,7 @@ fun RegentApprovalSheet(
                 }
             }
             RegentSettlementBurst(triggerKey = settlementBurstKey)
+            }
         }
     }
 }

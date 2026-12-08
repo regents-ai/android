@@ -1,5 +1,7 @@
 package com.regentslabs.mobile.core
 
+import com.regentslabs.mobile.core.model.AgentKind
+import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.EvmAddress
@@ -7,14 +9,18 @@ import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.RegentsApiClient
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
+import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceAuth
 import com.regentslabs.mobile.core.network.VenicePrivateClient
 import com.regentslabs.mobile.core.network.VeniceWalletSigner
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -227,6 +233,109 @@ class RegentsApiClientTest {
             val chatReq = server.takeRequest()
             assertTrue(chatReq.headers["sign-in-with-x"]!!.isNotBlank())
             assertTrue(chatReq.body!!.utf8().contains("\"include_venice_system_prompt\":false"))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `decodes live SIWA pairing code omitting name and kind plus paired-createdAt agent contract`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // 1. Live POST /mobile/agents/pairing-codes omits name and kind
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body("""{"code":"ABCD-EFGH","expiresAt":"2026-12-08T18:10:00.000Z"}""")
+                    .build(),
+            )
+            // 2. Live GET /mobile/agents returns paired (Bool) + createdAt
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "agents": [
+                            {
+                              "id": "ag_live_1",
+                              "name": "Contessa Android",
+                              "kind": "other",
+                              "walletAddress": "0x1111111111111111111111111111111111111111",
+                              "paired": true,
+                              "createdAt": "2026-12-08T18:05:00.000Z",
+                              "usdcBalance": "42.50"
+                            },
+                            {
+                              "id": "ag_live_2",
+                              "name": "Watch Wallet",
+                              "kind": "muse",
+                              "walletAddress": "0x2222222222222222222222222222222222222222",
+                              "paired": false,
+                              "createdAt": "2026-12-08T18:06:00.000Z",
+                              "usdcBalance": null
+                            }
+                          ],
+                          "balancesAvailable": true
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+            // 3. Live POST /mobile/agents/pairing-codes/{code}/confirm returns paired + createdAt
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "agent": {
+                            "id": "ag_live_3",
+                            "name": "Hermes CLI",
+                            "kind": "hermes",
+                            "walletAddress": "0x3333333333333333333333333333333333333333",
+                            "paired": true,
+                            "createdAt": "2026-12-08T18:07:00.000Z"
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+
+            val client = RegentsApiClient(
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                client = RegentsHttpFactory.createEphemeralClient(allowLanCleartext = true),
+                accessTokenProvider = { "privy_token" },
+            )
+
+            val issued = client.createPairingCode(name = "Contessa Android", kind = AgentKind.OTHER)
+            assertEquals("ABCD-EFGH", issued.code)
+            assertEquals("2026-12-08T18:10:00.000Z", issued.expiresAt)
+            assertEquals("", issued.name)
+
+            val list = client.listAgents()
+            assertTrue(list.balancesAvailable)
+            assertEquals(2, list.agents.size)
+            assertTrue(list.agents[0].isPaired)
+            assertEquals("Paired", list.agents[0].effectiveTrustLabel)
+            assertEquals("2026-12-08T18:05:00.000Z", list.agents[0].effectiveAddedAt)
+            assertEquals(BaseUSDC(42_500_000L), list.agents[0].balanceUsdc)
+            assertFalse(list.agents[1].isPaired)
+            assertEquals("Address only", list.agents[1].effectiveTrustLabel)
+            assertNull(list.agents[1].balanceUsdc)
+
+            val confirmed = client.confirmPairing("ABCD-EFGH")
+            assertEquals("ag_live_3", confirmed.id)
+            assertTrue(confirmed.isPaired)
+            assertEquals(AgentKind.HERMES, confirmed.agentKind)
+
+            // Round-trip serialization preserves paired + createdAt/addedAt semantics
+            val encoded = RegentsJson.default.encodeToString(list.agents[0])
+            val decoded = RegentsJson.default.decodeFromString<AgentRecord>(encoded)
+            assertEquals(list.agents[0], decoded)
+            assertTrue(decoded.isPaired)
         } finally {
             server.close()
         }

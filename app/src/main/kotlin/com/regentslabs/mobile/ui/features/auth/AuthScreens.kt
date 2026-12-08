@@ -65,6 +65,7 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -97,6 +98,7 @@ fun SignInSheet(
     onScanQr: () -> Unit,
     onContinueLocalSession: () -> Unit,
     onResetOtp: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -145,7 +147,7 @@ fun SignInSheet(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Sheet Top Toolbar ("Close" on leading edge — matching iOS NavigationStack cancellationAction)
+                // Sheet Top Toolbar ("Close" + "?" on leading edge — matching iOS Build 24 SignInView)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -159,6 +161,7 @@ fun SignInSheet(
                             color = RegentColors.Chrome,
                         )
                     }
+                    RegentHelpButton(onClick = onOpenHelp)
                 }
 
                 Column(

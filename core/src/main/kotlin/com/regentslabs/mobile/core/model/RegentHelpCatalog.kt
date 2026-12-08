@@ -1,9 +1,9 @@
 package com.regentslabs.mobile.core.model
 
 /**
- * Contextual per-screen help catalog for Regents Android (paired 1:1 with iOS).
- * Each screen opens the Help & Feedback sheet pre-populated for the active view
- * and tags outbound feedback submissions with [activeViewTag] (<= 80 chars).
+ * Contextual per-screen and per-sheet help catalog for Regents Android (1:1 parity with iOS Build 24).
+ * Each screen and modal opens the Help & Feedback sheet pre-populated for the active view
+ * and tags outbound Sentinel feedback submissions with [activeViewTag] (<= 80 chars).
  */
 data class HelpTip(
     val title: String,
@@ -20,60 +20,92 @@ enum class RegentHelpTopic(
     CHAT(
         screenTitle = "Chat",
         activeViewTag = "Android · Chat",
-        summary = "Private AI chat across on-device Gemma 3 (offline), paired Cloak Desktop mesh models, Venice Private/TEE, and Boundless MPP.",
+        summary = "Private AI conversations powered by on-device Gemma 3 (offline), paired Cloak Desktop mesh models, Venice Private/TEE, and Boundless MPP.",
         privacyNote = "On-device chats send 0 bytes off your phone. Cloud chats run Secret Tripwire and Privacy Shield redaction before anything leaves.",
         tips = listOf(
-            HelpTip("Switch models anytime", "Tap the top pill to swap between Offline On-Device, Cloak Desktop LAN/Tailscale, Venice, and Boundless."),
+            HelpTip("Switch models anytime", "Tap the top pill to swap between Offline On-Device, Cloak Desktop LAN/Tailscale, Venice Private, and Boundless MPP."),
             HelpTip("Offline resilience", "Prompts sent with no signal queue safely in the offline outbox — run them locally right away or send when back online."),
-            HelpTip("Attach docs & inspect sends", "Attach PDFs/text/images locally, review outbound cloud prompts before sending, and inspect exact receipts."),
+            HelpTip("Attach docs & inspect sends", "Attach PDFs/text/images locally, review outbound cloud prompts before sending, and inspect exact immutable receipts."),
             HelpTip("Cloak Control Deck", "Open the ⋯ menu to manage your paired desktop, pull transcripts, or tune sampling and system prompts."),
         ),
     ),
     WALLET(
         screenTitle = "Base Wallet",
         activeViewTag = "Android · Base Wallet",
-        summary = "Your gasless Base Smart Account USDC vault, connected Venice/Cloak balances, deposits, cash outs, and transaction activity.",
+        summary = "Your gasless Base Smart Account USDC vault, connected Venice/Cloak balances, Coinbase funding, cash outs, and transaction activity.",
         privacyNote = "Every transfer and top-up requires explicit biometric Slide-to-Sign confirmation. Keys remain hardware-backed in Keystore & Privy TEE.",
         tips = listOf(
+            HelpTip("Gasless Base Smart Account", "Base USDC transfers are sponsored by the CDP Paymaster — you don't need ETH for gas."),
             HelpTip("Send, Receive & Fund", "Use the action discs to send Base USDC, share your receive QR, or fund/cash out with Coinbase."),
-            HelpTip("Balance Shield", "Tap the eye icon at the top right to mask balances across the wallet, activity rows, and home-screen widget."),
-            HelpTip("Connected Vaults", "Expand Connected Vaults to inspect Boundless Tempo, Surplus Base, Venice DIEM, and paired Cloak Desktop balances."),
+            HelpTip("Balance Privacy Shield", "Tap the eye icon at the top right to mask balances across the wallet, activity rows, and home-screen widget."),
             HelpTip("Universal QR Scanner", "Tap the top-left QR icon to pay a Base 0x address, approve a regents.sh sign-in, or pair Cloak Desktop."),
         ),
     ),
     AGENTS(
         screenTitle = "Agents",
         activeViewTag = "Android · Agents",
-        summary = "Manage SIWA-paired AI agents, enforce daily USDC spend guardrails, pause spending, and launch Cloak/Techtree agent tools.",
+        summary = "Pair AI agents via one-time SIWA codes, track Base balances, enforce daily spend guardrails, and search paired desktop folders.",
         privacyNote = "Paired agents use scoped SIWA keys and can never move your funds without matching your per-agent guardrail or biometric approval.",
         tips = listOf(
-            HelpTip("Pair a new agent", "Tap + at the top right to enter a SIWA pairing code or scan a pairing QR from your agent CLI or regents.sh."),
-            HelpTip("Spend guardrails", "Tap any agent to set daily auto-approve caps, biometric thresholds, or pause an agent immediately."),
-            HelpTip("Cloak Screenshot Search", "Search local screenshots on your paired Cloak Desktop over LAN or Tailscale without uploading them to any cloud."),
-            HelpTip("Tweet Writer", "Start or check Techtree tweet-writer-v5 writing model training orders linked to your Regents account."),
+            HelpTip("Pair a new agent", "Tap + at the top right to enter a one-time SIWA pairing code or scan a pairing QR from your agent CLI or regents.sh."),
+            HelpTip("Spend guardrails", "Tap any agent to set daily auto-approve caps, biometric thresholds, or pause spending immediately."),
+            HelpTip("Cloak Desktop & Screenshots", "Connect Cloak Desktop to run larger local models and search approved desktop folders over LAN or Tailscale."),
         ),
     ),
     REQUESTS(
         screenTitle = "Requests",
         activeViewTag = "Android · Requests",
-        summary = "Your biometric approval queue for pending agent USDC payment requests and Cloak Desktop remote signing prompts.",
-        privacyNote = "Nothing settles automatically above your guardrail — every queued request shows exact recipient, amount, and policy status before you slide to sign.",
+        summary = "Every agent payment request and Cloak Desktop remote signing prompt waits here for your explicit review and biometric Slide-to-Sign.",
+        privacyNote = "Nothing settles automatically above your guardrail — every queued request shows exact recipient, amount, and policy status before you sign.",
         tips = listOf(
-            HelpTip("Review before sliding", "Tap any pending request to inspect the merchant/agent, amount, and spend-policy check before approving or declining."),
-            HelpTip("Cloak remote approvals", "When paired with Cloak Desktop, high-trust desktop approvals surface here so you can approve or deny from your phone."),
+            HelpTip("Review before sliding", "Tap any pending request to inspect the merchant/agent, amount, calldata check, and spend-policy status before approving or declining."),
+            HelpTip("Cloak remote approvals", "When paired with Cloak Desktop, high-trust desktop approvals surface here so you can co-sign or reject from Android."),
             HelpTip("Pull latest queue", "Tap the refresh icon at the top right to fetch newly arrived requests when moving off low-signal networks."),
+        ),
+    ),
+    CONTROL_DECK(
+        screenTitle = "Control Deck",
+        activeViewTag = "Android · Control Deck",
+        summary = "Inspect device RAM and thermal telemetry, switch paired Cloak Desktop models, control CloakDoor apps and idle earn, and hand off chat threads.",
+        privacyNote = "Desktop communication runs LAN-first or over your private Tailscale tailnet with mutual HMAC authentication — never proxied through third-party clouds.",
+        tips = listOf(
+            HelpTip("Desktop mesh models", "Refresh and pick any model installed on your Mac, Windows, or Linux Cloak Desktop directly from Android."),
+            HelpTip("Remote safety controls", "Pause CloakDoor connected apps, stop idle earn, or lock your desktop to Local Only in one tap."),
+            HelpTip("Push & pull threads", "Hand off your active mobile thread to desktop or pull desktop transcripts onto Android over encrypted LAN."),
         ),
     ),
     SETTINGS(
         screenTitle = "Settings & Privacy",
         activeViewTag = "Android · Settings & Privacy",
-        summary = "Control Universal Privacy Mode, custom redaction terms, local encrypted memory, offline models, Quick Settings tiles, and device health.",
+        summary = "Control Universal Privacy Mode, Biometric App Lock, custom redaction terms, local encrypted memory, offline models, Quick Settings tiles, and diagnostics.",
         privacyNote = "All settings, API keys, and USER.md / MEMORY.md files are encrypted locally with Android Keystore AES-256-GCM.",
         tips = listOf(
             HelpTip("Master Privacy Mode", "Toggle Master Privacy Mode to engage all 4 shields at once — turning it off restores your previous custom baseline."),
             HelpTip("Local offline models", "Download Gemma 3 4B weights over Wi-Fi (with automatic metered-cellular warnings) for 100% airplane-mode inference."),
             HelpTip("Quick Settings tiles", "Pin Instant Private Chat and Privacy Lock tiles right into Android's notification shade for 1-tap access."),
             HelpTip("Local memory docs", "Edit USER.md and MEMORY.md locally so your assistant remembers preferences without storing them in the cloud."),
+        ),
+    ),
+    MODEL_PICKER(
+        screenTitle = "Models",
+        activeViewTag = "Android · Model Picker",
+        summary = "Switch between On-Device Gemma 3 (offline), paired Cloak Desktop models, Venice Private/TEE, and Boundless MPP.",
+        privacyNote = "Local routes never touch the internet; cloud routes honor Privacy Shield redaction and Secret Tripwire protection.",
+        tips = listOf(
+            HelpTip("On-Device Offline", "Runs directly on Android with LiteRT-LM once downloaded — zero internet required."),
+            HelpTip("Paired Cloak Desktop", "Stream larger local models (Qwen, Llama, MLX/llama.cpp) from your paired computer over Wi-Fi or Tailscale."),
+            HelpTip("Venice & Boundless", "Private/TEE cloud inference guarded by Pre-Send Privacy Shield and optional Review Before Send."),
+        ),
+    ),
+    GUARDIAN_VAULT(
+        screenTitle = "Cloak Vault Guardian",
+        activeViewTag = "Android · Cloak Vault Guardian",
+        summary = "Holds an HMAC-SHA256 verified, encrypted .cloakvault recovery backup from your paired Cloak Desktop sealed in Android Keystore.",
+        privacyNote = "The sealed bundle stays encrypted inside Android hardware Keystore and requires biometric verification before displaying an offline recovery QR.",
+        tips = listOf(
+            HelpTip("Sync from desktop", "Tap Sync Now while on LAN or Tailscale with Cloak Desktop to store an encrypted recovery snapshot."),
+            HelpTip("Offline QR recovery", "Verify with biometrics to display the offline .cloakvault QR if you ever need to restore your desktop vault."),
+            HelpTip("Delete anytime", "Remove the local recovery backup from Android Keystore whenever you want with Delete Backup."),
         ),
     ),
     UNIFIED_ACTIVITY(
@@ -87,36 +119,106 @@ enum class RegentHelpTopic(
             HelpTip("Verify on BaseScan", "Tap any settled on-chain entry to inspect its verified transaction hash on BaseScan."),
         ),
     ),
+    SIGN_IN(
+        screenTitle = "Sign In",
+        activeViewTag = "Android · Sign In",
+        summary = "Sign in with Google, Passkey, email, or SMS to open your Base Smart Account. On-device chat needs no sign-in.",
+        privacyNote = "You can dismiss Sign In anytime to chat privately on-device or pair Cloak Desktop without creating a cloud account.",
+        tips = listOf(
+            HelpTip("Chat without signing in", "Close this sheet anytime to use On-Device offline chat or scan a Cloak Desktop pairing QR."),
+            HelpTip("Instant Base Smart Account", "Signing in with Google, Passkey, Email, or SMS opens your gasless Base Smart Account and syncs paired agents."),
+        ),
+    ),
+    TRANSFER(
+        screenTitle = "Transfers",
+        activeViewTag = "Android · Send & Pay",
+        summary = "Send gasless Base USDC, top up Venice x402, refill Cloak Desktop rails, or co-sign an agent payment request.",
+        privacyNote = "Every outbound ERC-20 calldata payload is verified locally against the Base USDC contract before biometric Slide-to-Sign.",
+        tips = listOf(
+            HelpTip("Deliberate Slide-to-Sign", "Every Base USDC transfer requires an intentional drag gesture plus biometric confirmation."),
+            HelpTip("Shortfall assistance", "If your Smart Account balance is short, Regents calculates the exact top-up needed before sending."),
+        ),
+    ),
+    FUNDING(
+        screenTitle = "Funding",
+        activeViewTag = "Android · Add or Cash Out",
+        summary = "Add Base USDC or cash out to debit card or bank via Coinbase hosted checkout straight to your Smart Account.",
+        privacyNote = "Checkout URLs are strictly pinned to https://pay.coinbase.com and off-ramp sell transfers verify destination, asset, and expiry on-device.",
+        tips = listOf(
+            HelpTip("Coinbase Onramp & Receive QR", "Fund Base USDC via Google Pay, Debit Card, Coinbase Balance, ACH, or send directly to your Base Receive QR."),
+            HelpTip("Verified Cash Out Quotes", "Review live payout quotes and explicitly co-sign sell transfers before any USDC leaves your Smart Account."),
+        ),
+    ),
+    SPEND_POLICY(
+        screenTitle = "Spend Guardrails",
+        activeViewTag = "Android · Spend Guardrails",
+        summary = "Bound what an agent can request with daily auto-approve caps, biometric thresholds, or an instant fail-closed spend pause.",
+        privacyNote = "Spend guardrails are enforced server-side and verified on-device before signing any agent request.",
+        tips = listOf(
+            HelpTip("Daily Cap & Biometric Threshold", "Keep daily auto-approve at \$0 to require your explicit biometric confirmation on every single request."),
+            HelpTip("Instant Spend Pause", "Toggle Pause all spending to immediately block all new payment requests for this agent."),
+        ),
+    ),
     SCREENSHOT_SEARCH(
         screenTitle = "Find Screenshots",
         activeViewTag = "Android · Screenshot Search",
         summary = "Privately search screenshots stored on your paired Cloak Desktop over your local network or Tailscale.",
         privacyNote = "Queries and preview thumbnails travel directly between your phone and your paired desktop — never via a third-party search index.",
         tips = listOf(
-            HelpTip("Pick a folder scope", "Tap Folders to refresh authorized desktop folders, or search across all authorized screenshot folders at once."),
+            HelpTip("Approved folders only", "Only directories you explicitly granted in Cloak Desktop are searchable from Android."),
             HelpTip("On-demand previews", "Tap a match to fetch its preview image on demand to conserve mobile bandwidth."),
-            HelpTip("Requires Cloak Desktop", "Pair Cloak Desktop from the Chat Cloak Control Deck if no desktop is connected yet."),
+            HelpTip("Requires Cloak Desktop", "Pair Cloak Desktop from Connect Devices or Cloak Control Deck if no desktop is connected yet."),
+        ),
+    ),
+    CONNECTED_VAULTS(
+        screenTitle = "Connected Vaults",
+        activeViewTag = "Android · Connected Vaults",
+        summary = "Monitor your Base Smart Account alongside Venice Private Cloud credit and paired Cloak Desktop rails in one place.",
+        privacyNote = "Vault balances stay local; Shielded rail notes and spending keys never leave Cloak Desktop.",
+        tips = listOf(
+            HelpTip("All rails in one view", "Inspect your Base Smart Account, linked vaults, and paired Cloak Surplus, Venice, Boundless, Arc, and Shielded balances."),
+            HelpTip("Fast refills", "Refill your paired desktop Base rail directly from your Smart Account with gasless USDC."),
+        ),
+    ),
+    ACCOUNT_CARD(
+        screenTitle = "Account",
+        activeViewTag = "Android · Regents Account",
+        summary = "Inspect your unified Regents identity, Keyfleet Key verification, linked Base wallets, and authenticated devices.",
+        privacyNote = "Your private keys remain hardware-backed on your device; regents.sh web sessions are approved per-challenge with biometrics.",
+        tips = listOf(
+            HelpTip("Unified Regents Identity", "View your handle, Keyfleet Key fingerprint, Smart Account address, and paired devices in one card."),
+            HelpTip("QR Web Sign-In", "Scan a regents.sh sign-in QR to approve desktop web sessions with biometric confirmation."),
+        ),
+    ),
+    APPROVAL(
+        screenTitle = "Approvals",
+        activeViewTag = "Android · Remote Approval",
+        summary = "Review and cryptographically co-sign desktop spend, private money rails, or passwordless regents.sh QR sign-in challenges.",
+        privacyNote = "Fail-closed Private Money guards automatically block unverified ASP roots and clearnet Post-Quantum frames from approval.",
+        tips = listOf(
+            HelpTip("Biometric hardware co-signing", "Approvals require explicit Slide-to-Sign and Android hardware biometric verification before sending."),
+            HelpTip("Fail-closed Private Money guards", "Unverified Privacy Pools v2 ASP roots and clearnet PQ frames are hard-blocked before you can approve."),
+        ),
+    ),
+    TRIO_SETUP(
+        screenTitle = "Connect Devices",
+        activeViewTag = "Android · Connect Devices",
+        summary = "Connect your Android phone, Cloak Desktop (Mac, Windows, or Linux), and regents.sh web app at your own pace.",
+        privacyNote = "Every connection is 100% optional and reversible. You can run Regents Mobile standalone or offline anytime.",
+        tips = listOf(
+            HelpTip("Pair Cloak Desktop over Wi-Fi or Tailscale", "Open Cloak on Mac, Windows, or Linux, click Pair Mobile to show a 5-minute QR, then scan it from Regents Mobile."),
+            HelpTip("Passwordless regents.sh Web Sign-In", "Open regents.sh/account in your browser, choose Sign in with Mobile QR, and approve with biometrics — your keys never leave your phone."),
+            HelpTip("Completely optional", "Skip or hide the onboarding card anytime, and reopen this guide from Control Deck, Settings, or ? Help."),
         ),
     ),
     WRITING_TRAINING(
         screenTitle = "Tweet Writer",
         activeViewTag = "Android · Tweet Writer",
-        summary = "Create and track Techtree tweet-writer-v5 writing adapter training orders tied to your Regents identity.",
-        privacyNote = "Draft orders open on your verified Techtree account page so you control which writing samples are uploaded.",
+        summary = "Personal writing model training on Techtree (coming soon) that downloads to Inkling & Cloak so your local AI writes in your voice on-device.",
+        privacyNote = "Writing adapters run privately on-device once downloaded; payments are not live yet.",
         tips = listOf(
-            HelpTip("Start a draft order", "Tap Start Draft Order to initialize a new tweet-writer-v5 run, then upload samples on Techtree."),
-            HelpTip("Track live status", "Tap Refresh to update order progress or tap any order row to open its full status page."),
-        ),
-    ),
-    GUARDIAN_VAULT(
-        screenTitle = "Cloak Vault Guardian",
-        activeViewTag = "Android · Cloak Vault Guardian",
-        summary = "Holds an HMAC-SHA256 verified, encrypted .cloakvault recovery backup from your paired Cloak Desktop sealed in Android Keystore.",
-        privacyNote = "The sealed bundle stays encrypted inside Android hardware Keystore and requires biometric verification before displaying an offline recovery QR.",
-        tips = listOf(
-            HelpTip("Sync from desktop", "Tap Sync Now while on LAN or Tailscale with Cloak Desktop to store an encrypted recovery snapshot."),
-            HelpTip("Offline QR recovery", "Verify with biometrics to display the offline .cloakvault QR if you ever need to restore your desktop vault."),
-            HelpTip("Delete anytime", "Remove the local recovery backup from Android Keystore whenever you want with Delete Backup."),
+            HelpTip("Coming Soon", "Payments for Techtree Tweet Writer training aren't live yet. Your local AI chat and Cloak Desktop features work today."),
+            HelpTip("On-device voice privacy", "Once available, trained adapters download directly to Inkling & Cloak so drafts stay private on your hardware."),
         ),
     ),
 }

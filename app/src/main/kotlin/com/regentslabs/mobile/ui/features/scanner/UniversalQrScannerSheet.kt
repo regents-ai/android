@@ -61,6 +61,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -82,6 +83,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun UniversalQrScannerSheet(
     onPayloadScanned: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -147,19 +149,37 @@ fun UniversalQrScannerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Scan QR",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+                trailing = {
+                    if (hasCameraPermission && boundCamera != null) {
+                        IconButton(
+                            onClick = {
+                                torchEnabled = !torchEnabled
+                                boundCamera?.cameraControl?.enableTorch(torchEnabled)
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                contentDescription = "Toggle flashlight",
+                                tint = if (torchEnabled) chapter.key else RegentColors.TextMuted,
+                            )
+                        }
+                    }
+                },
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 4.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column {
                     RegentSectionEyebrow(text = "Universal Scanner", accent = chapter.key)
@@ -168,21 +188,6 @@ fun UniversalQrScannerSheet(
                         style = RegentType.Caption,
                     )
                 }
-                if (hasCameraPermission && boundCamera != null) {
-                    IconButton(
-                        onClick = {
-                            torchEnabled = !torchEnabled
-                            boundCamera?.cameraControl?.enableTorch(torchEnabled)
-                        },
-                    ) {
-                        Icon(
-                            imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                            contentDescription = "Toggle flashlight",
-                            tint = if (torchEnabled) chapter.key else RegentColors.TextMuted,
-                        )
-                    }
-                }
-            }
 
             if (hasCameraPermission) {
                 CameraQrPreview(
@@ -288,6 +293,7 @@ fun UniversalQrScannerSheet(
 
             statusMessage?.let { msg ->
                 Text(text = msg, style = RegentType.Caption, color = RegentColors.Warning)
+            }
             }
         }
     }

@@ -438,6 +438,21 @@ class RegentsAppViewModel(
         viewModelScope.launch { container.preferencesRepository.setExpressFundingDismissed(true) }
     }
 
+    fun setDismissedTrioSetupGuide(dismissed: Boolean, notify: Boolean = true) {
+        viewModelScope.launch {
+            container.preferencesRepository.setDismissedTrioSetupGuide(dismissed)
+            if (notify) {
+                host.postSnackbar(
+                    if (dismissed) {
+                        "Setup guide hidden. Reopen anytime from Control Deck or ? Help."
+                    } else {
+                        "Setup card restored on Chat."
+                    },
+                )
+            }
+        }
+    }
+
     fun saveCustomPrivateEntities(entities: List<String>) {
         viewModelScope.launch {
             container.preferencesRepository.setCustomPrivateEntities(entities)

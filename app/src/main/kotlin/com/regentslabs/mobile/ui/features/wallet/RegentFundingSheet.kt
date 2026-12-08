@@ -35,6 +35,7 @@ import com.regentslabs.mobile.ui.components.RegentQuickAmountBar
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -58,6 +59,7 @@ fun RegentFundingSheet(
     onSignOfframpTransfer: (RampTransaction) -> Unit = {},
     onOpenCoinbaseApp: () -> Unit,
     onOpenReceiveQr: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -90,15 +92,22 @@ fun RegentFundingSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = if (isBuy) "Add Base USDC" else "Cash Out",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 4.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             when (mode) {
                 RegentFundingMode.Onboarding -> {
                     RegentSectionEyebrow(text = "Express Base Funding", accent = chapter.key)
@@ -245,6 +254,7 @@ fun RegentFundingSheet(
                     text = "Latest ${latest.direction.wire}: ${latest.parsedAmount.formattedDollars()} · ${latest.status}",
                     style = RegentType.Caption,
                 )
+            }
             }
         }
     }

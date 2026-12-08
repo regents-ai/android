@@ -38,11 +38,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Shield
@@ -141,6 +143,52 @@ fun RegentHelpButton(
                 style = RegentType.SemiBold.copy(fontSize = 13.sp, lineHeight = 14.sp),
                 color = chapter.key,
             )
+        }
+    }
+}
+
+/**
+ * Consistent modal sheet top toolbar matching iOS Build 24:
+ * Leading `Close` + compact `?` help button, centered nav title, optional trailing action.
+ */
+@Composable
+fun RegentSheetToolbar(
+    title: String,
+    onDismiss: () -> Unit,
+    onOpenHelp: () -> Unit,
+    dismissLabel: String = "Close",
+    dismissEnabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Row(
+            modifier = Modifier.align(Alignment.CenterStart),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onDismiss, enabled = dismissEnabled) {
+                Text(
+                    text = dismissLabel,
+                    style = RegentType.Medium,
+                    color = RegentColors.Chrome,
+                )
+            }
+            RegentHelpButton(onClick = onOpenHelp)
+        }
+        Text(
+            text = title,
+            style = RegentType.NavTitle,
+            color = RegentColors.Chrome,
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.Center),
+        )
+        if (trailing != null) {
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                trailing()
+            }
         }
     }
 }
@@ -320,6 +368,7 @@ fun HelpAndFeedbackSheet(
     initialScreenPng: ByteArray?,
     onSubmitFeedback: suspend (FeedbackSubmissionRequest) -> Result<FeedbackSubmissionReceipt>,
     onOpenUrl: (String) -> Unit,
+    onOpenTrioSetup: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -934,6 +983,74 @@ fun HelpAndFeedbackSheet(
                         style = RegentType.Caption,
                         color = RegentColors.TextMuted,
                     )
+
+                    RegentDivider(tone = RegentDividerTone.RULE)
+
+                    // --- Section 3: Resources (1:1 parity with iOS Build 24) ---
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RegentSectionEyebrow("Resources", accent = chapter.key)
+                        RegentCard {
+                            if (topic != RegentHelpTopic.TRIO_SETUP) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onDismiss()
+                                            onOpenTrioSetup()
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Devices,
+                                        contentDescription = null,
+                                        tint = chapter.key,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Connect Phone, Desktop & Web",
+                                        style = RegentType.Medium.copy(fontSize = 14.sp),
+                                        color = RegentColors.Chrome,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "3-Step Guide",
+                                        style = RegentType.MonoSmall,
+                                        color = chapter.key,
+                                    )
+                                }
+                                RegentDivider(tone = RegentDividerTone.BORDER)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenUrl(FeedbackSubmitter.DOCS_URL) }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = RegentColors.Chrome,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Regents Documentation",
+                                    style = RegentType.Medium.copy(fontSize = 14.sp),
+                                    color = RegentColors.Chrome,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = RegentColors.TextMuted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -30,11 +30,16 @@ class AgentsStore(
                     kind = kind.wire,
                 )
             } else {
-                runCatching { host.container.apiClient.createPairingCode(name, kind) }.getOrElse {
+                val issued = runCatching { host.container.apiClient.createPairingCode(name, kind) }.getOrElse {
                     host.updateState { s -> s.copy(isSubmittingAction = false) }
                     host.postSnackbar("Could not create pairing code: ${it.message}")
                     return@launch
                 }
+                // Live server omits `name` and `kind` from POST /mobile/agents/pairing-codes — preserve user input locally.
+                issued.copy(
+                    name = issued.name.ifBlank { name.ifBlank { kind.displayName } },
+                    kind = issued.kind.ifBlank { kind.wire },
+                )
             }
             host.updateState { it.copy(isSubmittingAction = false, generatedPairingCode = record) }
         }

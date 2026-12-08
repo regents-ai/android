@@ -266,6 +266,7 @@ class FeedbackSubmitter(
 
     companion object {
         const val PRODUCTION_ENDPOINT = "https://sentinel.regents.sh/api/feedback"
+        const val DOCS_URL = "https://regents.sh/docs"
         const val PATCHBAY_URL = "https://regents.sh/patchbay/cloak"
         const val SUPPORT_EMAIL = "build@regents.sh"
         const val MAX_DIRECT_IMAGES = 4

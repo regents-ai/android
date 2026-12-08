@@ -22,7 +22,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
@@ -104,6 +104,7 @@ import com.regentslabs.mobile.ui.features.requests.RequestsTabScreen
 import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
 import com.regentslabs.mobile.ui.features.settings.SettingsScreen
 import com.regentslabs.mobile.ui.features.shared.RegentApprovalSheet
+import com.regentslabs.mobile.ui.features.shared.RegentTrioConnectSheet
 import com.regentslabs.mobile.ui.features.wallet.ConnectedVaultsSheet
 import com.regentslabs.mobile.ui.features.wallet.ReceiveUsdcSheet
 import com.regentslabs.mobile.ui.features.wallet.RegentFundingSheet
@@ -186,10 +187,16 @@ fun RegentsRootApp(
         else -> RegentHelpTopic.CHAT
     }
 
+    var activeHelpOverlay by remember { mutableStateOf<ActiveModalSheet.HelpAndFeedback?>(null) }
+
     fun openHelpFor(topic: RegentHelpTopic = currentHelpTopic) {
         captureWindowScreenshot(activity) { png ->
-            viewModel.openModal(ActiveModalSheet.HelpAndFeedback(topic = topic, initialScreenPng = png))
+            activeHelpOverlay = ActiveModalSheet.HelpAndFeedback(topic = topic, initialScreenPng = png)
         }
+    }
+
+    val hasLocalModelInstalled = remember(state.localModelStates) {
+        state.localModelStates.any { it.installed }
     }
 
     val backdropStyle = when {
@@ -329,6 +336,11 @@ fun RegentsRootApp(
                                         pendingTripwireHits = state.pendingTripwireHits,
                                         networkStatus = state.networkStatus,
                                         queuedOfflinePrompts = state.queuedOfflinePrompts,
+                                        isSignedIn = state.isSignedIn,
+                                        hasLocalModelInstalled = hasLocalModelInstalled,
+                                        account = state.currentAccount,
+                                        discoveredCloakServices = state.discoveredCloakServices,
+                                        dismissedTrioSetupGuide = state.preferences.dismissedTrioSetupGuide,
                                         onComposerChange = viewModel::updateComposerText,
                                         onSelectThread = viewModel::selectThread,
                                         onNewThread = viewModel::createNewThread,
@@ -352,6 +364,9 @@ fun RegentsRootApp(
                                         onSwitchToOnDevice = viewModel::switchToOnDeviceNow,
                                         onRunQueuedLocally = viewModel::runQueuedPromptLocally,
                                         onRemoveQueuedPrompt = viewModel::removeQueuedPrompt,
+                                        onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
+                                        onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                                        onDismissTrioCard = { viewModel.setDismissedTrioSetupGuide(dismissed = true, notify = true) },
                                     )
 
                                     1 -> WalletTabScreen(
@@ -424,6 +439,15 @@ fun RegentsRootApp(
                                             viewModel.refreshWritingOrders()
                                             backStack.add(RegentsNavKey.WritingTraining)
                                         },
+                                        onOpenCloakOrTrio = {
+                                            viewModel.openModal(
+                                                if (state.preferences.pairedCloakDevice?.confirmed == true) {
+                                                    ActiveModalSheet.CloakControlDeck
+                                                } else {
+                                                    ActiveModalSheet.TrioSetup
+                                                },
+                                            )
+                                        },
                                     )
 
                                     else -> RequestsTabScreen(
@@ -478,6 +502,7 @@ fun RegentsRootApp(
                                     onDeleteLocalModel = viewModel::deleteLocalModel,
                                     onClearDiagnostics = viewModel::clearExitDiagnostics,
                                     onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
+                                    onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                                     onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
                                     onSignOut = {
                                         while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
@@ -564,6 +589,7 @@ fun RegentsRootApp(
                     onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onContinueLocalSession = viewModel::startLocalWorkspaceSession,
                     onResetOtp = viewModel::resetOtpFlow,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.SIGN_IN) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -573,11 +599,13 @@ fun RegentsRootApp(
                     onSelectThread = viewModel::selectThread,
                     onNewThread = viewModel::createNewThread,
                     onDeleteThread = viewModel::deleteThread,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CHAT) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 ActiveModalSheet.UniversalScanner -> UniversalQrScannerSheet(
                     onPayloadScanned = viewModel::handleQrOrDeepLink,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -588,6 +616,9 @@ fun RegentsRootApp(
                         })
                         add(CommandPaletteAction("send", "Send Base USDC", "Slide-to-Sign ERC-20 transfer on Base 8453", "Wallet", Icons.Rounded.Payments) {
                             viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
+                        })
+                        add(CommandPaletteAction("trio", "Connect Phone, Desktop & Web", "3-step guide to pair Cloak Desktop and regents.sh", "Guide", Icons.Rounded.Devices) {
+                            viewModel.openModal(ActiveModalSheet.TrioSetup)
                         })
                         add(CommandPaletteAction("sampling", "Sampling & Security Rail", "Temperature, presets, system prompt & guarantees", "Chat", Icons.Rounded.Tune) {
                             viewModel.openModal(ActiveModalSheet.SamplingControls)
@@ -602,10 +633,6 @@ fun RegentsRootApp(
                         add(CommandPaletteAction("guardian", "Cloak Vault Guardian", "Verify, sync & export .cloakvault QR offline", "Security", Icons.Rounded.Shield) {
                             backStack.add(RegentsNavKey.GuardianVault)
                         })
-                        add(CommandPaletteAction("writing", "Writing Model Training", "Techtree tweet-writer-v5 orders", "Agents", Icons.Rounded.EditNote) {
-                            viewModel.refreshWritingOrders()
-                            backStack.add(RegentsNavKey.WritingTraining)
-                        })
                         add(CommandPaletteAction("settings", "Settings & Privacy", "4-shield Privacy Mode, Keystore keys & memory", "System", Icons.Rounded.Settings) {
                             backStack.add(RegentsNavKey.Settings)
                         })
@@ -613,6 +640,7 @@ fun RegentsRootApp(
                             openHelpFor()
                         })
                     },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CHAT) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -625,6 +653,7 @@ fun RegentsRootApp(
                         telemetry = tel,
                         veniceConfigured = state.veniceKeySaved,
                         onSelect = viewModel::setActiveRouteAndModel,
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.MODEL_PICKER) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
@@ -635,17 +664,20 @@ fun RegentsRootApp(
                     guarantees = state.activeGuarantees,
                     onUpdateParameters = viewModel::updateInferenceParameters,
                     onSelectSystemPreset = viewModel::selectSystemPromptPreset,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CHAT) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 is ActiveModalSheet.PreSendCloudReview -> PreSendCloudReviewSheet(
                     prepared = modal.prepared,
                     onApproveAndSend = viewModel::approveReviewedCloudSend,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CHAT) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 is ActiveModalSheet.SentCloudReceiptDetail -> SentCloudReceiptSheet(
                     receipt = modal.receipt,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CHAT) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -662,6 +694,7 @@ fun RegentsRootApp(
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onStartScanLan = viewModel::startLanDiscovery,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = { viewModel.syncCloakGuardianVault(activity) },
                     onRefreshModels = viewModel::refreshCloakModels,
@@ -676,6 +709,7 @@ fun RegentsRootApp(
                         backStack.add(RegentsNavKey.ScreenshotSearch)
                     },
                     onUnpair = viewModel::unpairCloakDesktop,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -688,6 +722,7 @@ fun RegentsRootApp(
                         veniceBalance = state.veniceBalance,
                         boundlessGatewayUrl = state.preferences.boundlessGatewayUrl,
                         onRefreshCloudStatus = viewModel::refreshCloudStatus,
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
@@ -713,6 +748,7 @@ fun RegentsRootApp(
                         onTopUpVenice = { amt -> viewModel.topUpVeniceX402(activity, amt) },
                         onApprovePaymentRequest = { req -> viewModel.approvePaymentRequest(activity, req) },
                         onDeclinePaymentRequest = viewModel::declinePaymentRequest,
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.TRANSFER) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
@@ -728,6 +764,7 @@ fun RegentsRootApp(
                     onSignOfframpTransfer = { ramp -> viewModel.signOfframpTransfer(activity, ramp) },
                     onOpenCoinbaseApp = viewModel::openCoinbaseApp,
                     onOpenReceiveQr = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.FUNDING) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -741,6 +778,7 @@ fun RegentsRootApp(
                     onCloakDecision = { app, approved ->
                         viewModel.submitCloakApprovalDecision(activity, app, approved)
                     },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.APPROVAL) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -748,6 +786,7 @@ fun RegentsRootApp(
                     ReceiveUsdcSheet(
                         smartAccountAddress = addr,
                         onShareAddress = { viewModel.shareText("Base USDC Address", it) },
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.WALLET) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
@@ -762,6 +801,31 @@ fun RegentsRootApp(
                     onRefreshCloakWallets = viewModel::syncCloakWallets,
                     onToggleCloakAppsPaused = viewModel::setCloakAppsPaused,
                     onRefillCloakTarget = viewModel::openCloakRefill,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.CONNECTED_VAULTS) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                ActiveModalSheet.TrioSetup -> RegentTrioConnectSheet(
+                    isSignedIn = state.isSignedIn,
+                    smartAccountAddress = state.smartAccountAddress,
+                    hasLocalModelInstalled = hasLocalModelInstalled,
+                    pairedCloak = state.preferences.pairedCloakDevice,
+                    account = state.currentAccount,
+                    discoveredCloakServices = state.discoveredCloakServices,
+                    dismissedCard = state.preferences.dismissedTrioSetupGuide,
+                    onStartLanDiscovery = viewModel::startLanDiscovery,
+                    onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onOpenControlDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
+                    onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
+                    onOpenSettings = {
+                        viewModel.dismissModal()
+                        if (backStack.lastOrNull() != RegentsNavKey.Settings) backStack.add(RegentsNavKey.Settings)
+                    },
+                    onOpenUrl = viewModel::openExternalUrl,
+                    onSetDismissedCard = { dismissed ->
+                        viewModel.setDismissedTrioSetupGuide(dismissed = dismissed, notify = !dismissed)
+                    },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -771,6 +835,7 @@ fun RegentsRootApp(
                     isBusy = state.isSubmittingAction,
                     onConfirmCode = viewModel::confirmAgentPairingCode,
                     onGenerateCode = viewModel::generateAgentPairingCode,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.AGENTS) },
                     onDismiss = viewModel::dismissModal,
                 )
 
@@ -781,6 +846,7 @@ fun RegentsRootApp(
                         currentPolicy = policy,
                         isSaving = state.isSubmittingAction,
                         onSave = viewModel::saveSpendPolicy,
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.SPEND_POLICY) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
@@ -790,10 +856,27 @@ fun RegentsRootApp(
                     initialScreenPng = modal.initialScreenPng,
                     onSubmitFeedback = viewModel::submitFeedback,
                     onOpenUrl = viewModel::openExternalUrl,
+                    onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                     onDismiss = viewModel::dismissModal,
                 )
 
                 null -> Unit
+            }
+
+            // Independent Help & Feedback sheet overlay — stacks cleanly above any active modal sheet
+            // without dismissing underlying form state (1:1 with iOS Build 24 .sheet(item: $router.helpPresentation))
+            activeHelpOverlay?.let { help ->
+                HelpAndFeedbackSheet(
+                    topic = help.topic,
+                    initialScreenPng = help.initialScreenPng,
+                    onSubmitFeedback = viewModel::submitFeedback,
+                    onOpenUrl = viewModel::openExternalUrl,
+                    onOpenTrioSetup = {
+                        activeHelpOverlay = null
+                        viewModel.openModal(ActiveModalSheet.TrioSetup)
+                    },
+                    onDismiss = { activeHelpOverlay = null },
+                )
             }
 
             if (state.isAppLocked) {

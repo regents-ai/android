@@ -110,6 +110,7 @@ sealed interface ActiveModalSheet {
     data class Approval(val target: RegentApprovalTarget) : ActiveModalSheet
     data object ReceiveUsdc : ActiveModalSheet
     data object ConnectedVaults : ActiveModalSheet
+    data object TrioSetup : ActiveModalSheet
     data class PairAgent(val initialCode: String = "") : ActiveModalSheet
     data class AgentSpendPolicy(val agent: AgentRecord?) : ActiveModalSheet
     data class HelpAndFeedback(

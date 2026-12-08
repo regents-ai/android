@@ -97,6 +97,7 @@ import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -864,6 +865,7 @@ fun ActivityRowCard(
 fun ReceiveUsdcSheet(
     smartAccountAddress: String,
     onShareAddress: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -884,19 +886,25 @@ fun ReceiveUsdcSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            Text("Receive on Base", style = RegentType.NavTitle, color = RegentColors.Chrome)
-            Text(
-                text = "Send USDC or ETH on Base Mainnet only.",
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Receive on Base",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 8.dp, bottom = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Text(
+                    text = "Send USDC or ETH on Base Mainnet only.",
                 style = RegentType.Body,
                 color = chapter.key,
                 textAlign = TextAlign.Center,
@@ -924,6 +932,7 @@ fun ReceiveUsdcSheet(
                 onClick = { onShareAddress(smartAccountAddress) },
                 modifier = Modifier.fillMaxWidth(),
             )
+            }
         }
     }
 }
@@ -940,6 +949,7 @@ fun ConnectedVaultsSheet(
     onRefreshCloakWallets: () -> Unit,
     onToggleCloakAppsPaused: (Boolean) -> Unit = {},
     onRefillCloakTarget: (CloakRefillTarget) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -948,15 +958,22 @@ fun ConnectedVaultsSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Connected Vaults",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item { RegentSectionEyebrow(text = "Connected vaults", accent = chapter.key) }
             item {
                 RegentCard(borderColor = chapter.key.copy(alpha = 0.35f)) {
@@ -1050,6 +1067,7 @@ fun ConnectedVaultsSheet(
                         )
                     }
                 }
+            }
             }
         }
     }

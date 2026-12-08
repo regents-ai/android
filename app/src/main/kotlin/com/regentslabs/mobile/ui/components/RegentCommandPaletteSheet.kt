@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.RegentCommandPaletteMatcher
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -53,6 +54,7 @@ data class CommandPaletteAction(
 @Composable
 fun RegentCommandPaletteSheet(
     actions: List<CommandPaletteAction>,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -75,15 +77,22 @@ fun RegentCommandPaletteSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-        ) {
-            RegentSectionEyebrow(text = "Command Palette", accent = chapter.key)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Quick Actions",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 4.dp, bottom = 28.dp),
+            ) {
+                RegentSectionEyebrow(text = "Command Palette", accent = chapter.key)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
@@ -130,6 +139,7 @@ fun RegentCommandPaletteSheet(
                         }
                     }
                 }
+            }
             }
         }
     }

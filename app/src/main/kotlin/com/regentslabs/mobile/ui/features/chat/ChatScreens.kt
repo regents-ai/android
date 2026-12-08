@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Lock
@@ -97,6 +98,7 @@ import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
+import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.security.RedactionMap
@@ -116,6 +118,8 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
+import com.regentslabs.mobile.ui.features.shared.RegentTrioSetupCard
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -146,6 +150,11 @@ fun ChatTabScreen(
     pendingTripwireHits: List<SecretTripwire.TripwireHit>?,
     networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
     queuedOfflinePrompts: List<QueuedOfflinePrompt> = emptyList(),
+    isSignedIn: Boolean = false,
+    hasLocalModelInstalled: Boolean = false,
+    account: RegentsAccountSummary = RegentsAccountSummary(),
+    discoveredCloakServices: List<DiscoveredCloakService> = emptyList(),
+    dismissedTrioSetupGuide: Boolean = false,
     onComposerChange: (String) -> Unit,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
@@ -167,6 +176,9 @@ fun ChatTabScreen(
     onSwitchToOnDevice: () -> Unit = {},
     onRunQueuedLocally: (String) -> Unit = {},
     onRemoveQueuedPrompt: (String) -> Unit = {},
+    onOpenTrioSetup: () -> Unit = {},
+    onOpenScanner: () -> Unit = {},
+    onDismissTrioCard: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
     val listState = rememberLazyListState()
@@ -387,6 +399,15 @@ fun ChatTabScreen(
             EmptyChatWelcome(
                 route = activeRoute,
                 hasLocalMemory = hasLocalMemory,
+                isSignedIn = isSignedIn,
+                hasLocalModelInstalled = hasLocalModelInstalled,
+                pairedCloak = pairedCloak,
+                account = account,
+                discoveredCloakServices = discoveredCloakServices,
+                dismissedTrioSetupGuide = dismissedTrioSetupGuide,
+                onOpenTrioSetup = onOpenTrioSetup,
+                onOpenScanner = onOpenScanner,
+                onDismissTrioCard = onDismissTrioCard,
                 onPickSuggestion = onComposerChange,
                 modifier = Modifier
                     .weight(1f)
@@ -701,6 +722,15 @@ private data class ChatPromptSuggestion(
 private fun EmptyChatWelcome(
     route: InferenceRoute,
     hasLocalMemory: Boolean,
+    isSignedIn: Boolean,
+    hasLocalModelInstalled: Boolean,
+    pairedCloak: CloakPairedDevice?,
+    account: RegentsAccountSummary,
+    discoveredCloakServices: List<DiscoveredCloakService>,
+    dismissedTrioSetupGuide: Boolean,
+    onOpenTrioSetup: () -> Unit,
+    onOpenScanner: () -> Unit,
+    onDismissTrioCard: () -> Unit,
     onPickSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -751,6 +781,19 @@ private fun EmptyChatWelcome(
                     RegentStatusPill(label = "Local memory active", color = RegentColors.Success)
                 }
             }
+
+            RegentTrioSetupCard(
+                isSignedIn = isSignedIn,
+                hasLocalModelInstalled = hasLocalModelInstalled,
+                pairedCloak = pairedCloak,
+                account = account,
+                discoveredCloakServices = discoveredCloakServices,
+                dismissed = dismissedTrioSetupGuide,
+                compact = true,
+                onOpenTrioGuide = onOpenTrioSetup,
+                onOpenScanner = onOpenScanner,
+                onDismissCard = onDismissTrioCard,
+            )
 
             RegentHairlineList(items = suggestions) { _, item ->
                 Row(
@@ -982,6 +1025,7 @@ fun ThreadListSheet(
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
     onDeleteThread: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -991,6 +1035,7 @@ fun ThreadListSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
         Column(
@@ -999,21 +1044,17 @@ fun ThreadListSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                TextButton(onClick = onDismiss) {
-                    Text("Done", style = RegentType.Medium, color = RegentColors.Chrome)
-                }
-                Text("Encrypted Chats", style = RegentType.NavTitle, color = RegentColors.Chrome)
-                IconButton(onClick = { onNewThread(); onDismiss() }) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = RegentColors.Chrome)
-                }
-            }
+            RegentSheetToolbar(
+                title = "Encrypted Chats",
+                dismissLabel = "Done",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+                trailing = {
+                    IconButton(onClick = { onNewThread(); onDismiss() }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = RegentColors.Chrome)
+                    }
+                },
+            )
 
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1078,6 +1119,7 @@ fun ModelPickerSheet(
     telemetry: DeviceTelemetrySnapshot,
     veniceConfigured: Boolean,
     onSelect: (InferenceRoute, String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -1088,15 +1130,22 @@ fun ModelPickerSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 24.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            RegentSheetToolbar(
+                title = "Models",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
             item {
                 RegentSectionEyebrow(text = "Inference Route & Model", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
@@ -1155,6 +1204,7 @@ fun ModelPickerSheet(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1174,6 +1224,7 @@ fun CloakControlDeckSheet(
     canPushActiveThread: Boolean,
     onStartScanLan: () -> Unit,
     onPairViaQr: () -> Unit,
+    onOpenTrioSetup: () -> Unit = {},
     onSyncWallets: () -> Unit,
     onSyncGuardian: () -> Unit,
     onRefreshModels: () -> Unit = {},
@@ -1185,6 +1236,7 @@ fun CloakControlDeckSheet(
     onPullTranscript: (CloakTranscript) -> Unit,
     onOpenScreenshotSearch: () -> Unit,
     onUnpair: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -1194,15 +1246,22 @@ fun CloakControlDeckSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            RegentSheetToolbar(
+                title = "Control Deck",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item {
                 RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
@@ -1419,6 +1478,13 @@ fun CloakControlDeckSheet(
                                 onClick = onStartScanLan,
                             )
                         }
+                        Spacer(Modifier.height(10.dp))
+                        RegentSecondaryButton(
+                            text = "3-Step Desktop & Web Guide",
+                            icon = Icons.Rounded.Devices,
+                            onClick = { onDismiss(); onOpenTrioSetup() },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -1455,6 +1521,7 @@ fun CloakControlDeckSheet(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1469,6 +1536,7 @@ fun InferenceInspectorSheet(
     veniceBalance: VeniceAccountBalance?,
     boundlessGatewayUrl: String,
     onRefreshCloudStatus: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -1477,15 +1545,22 @@ fun InferenceInspectorSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 28.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            RegentSheetToolbar(
+                title = "Runtime Inspector",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 28.dp),
+            ) {
             item { RegentSectionEyebrow(text = "Chat privacy & runtime", accent = chapter.key) }
             item {
                 RegentCard {
@@ -1534,6 +1609,7 @@ fun InferenceInspectorSheet(
                         RegentMetricRow(label = entry.placeholder, value = entry.original, mono = true)
                     }
                 }
+            }
             }
         }
     }

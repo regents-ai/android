@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
@@ -102,6 +103,7 @@ fun SettingsScreen(
     onDeleteLocalModel: (String) -> Unit,
     onClearDiagnostics: () -> Unit,
     onOpenGuardian: () -> Unit,
+    onOpenTrioSetup: () -> Unit = {},
     onOpenSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onOpenHelp: () -> Unit = {},
@@ -286,6 +288,18 @@ fun SettingsScreen(
                         onCheckedChange = onReduceMotionChange,
                     )
                     Spacer(Modifier.height(12.dp))
+                    val pairedDevice = preferences.pairedCloakDevice
+                    RegentSecondaryButton(
+                        text = if (pairedDevice?.confirmed == true) {
+                            "Connect Phone, Desktop & Web (${pairedDevice.deviceName})"
+                        } else {
+                            "Connect Phone, Desktop & Web (Guide)"
+                        },
+                        icon = Icons.Rounded.Devices,
+                        onClick = onOpenTrioSetup,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
                     RegentSecondaryButton(
                         text = if (hasGuardianBackup) "Cloak Vault Guardian (Synced)" else "Cloak Vault Guardian",
                         icon = Icons.Rounded.Shield,
