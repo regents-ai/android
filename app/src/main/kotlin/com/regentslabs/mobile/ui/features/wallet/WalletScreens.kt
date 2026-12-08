@@ -96,6 +96,7 @@ import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -1061,6 +1062,7 @@ fun UnifiedActivityScreen(
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onOpenBaseScanUrl: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -1083,7 +1085,8 @@ fun UnifiedActivityScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome)
                 }
-                Text(text = "Unified Activity", style = RegentType.NavTitle)
+                RegentHelpButton(onClick = onOpenHelp)
+                Text(text = "Unified Activity", style = RegentType.NavTitle, modifier = Modifier.padding(start = 4.dp))
             }
             Row {
                 TextButton(onClick = onExportCsv) { Text("CSV", color = chapter.key) }

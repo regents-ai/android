@@ -88,6 +88,7 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -607,6 +608,7 @@ fun ScreenshotSearchScreen(
     onSearch: (query: String, folderId: String?) -> Unit,
     onLoadPreview: (searchId: String, resultId: String) -> Unit,
     onClearSearch: (searchId: String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -621,7 +623,8 @@ fun ScreenshotSearchScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome) }
-                Text("Find screenshots", style = RegentType.NavTitle)
+                RegentHelpButton(onClick = onOpenHelp)
+                Text("Find screenshots", style = RegentType.NavTitle, modifier = Modifier.padding(start = 4.dp))
             }
             if (pairedDevice != null) {
                 TextButton(onClick = onRefreshFolders) { Text("Folders", color = chapter.key) }
@@ -730,6 +733,7 @@ fun WritingModelTrainingScreen(
     onRefresh: () -> Unit,
     onCreateDraftOrder: () -> Unit,
     onOpenOrderUrl: (String) -> Unit,
+    onOpenHelp: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -742,7 +746,8 @@ fun WritingModelTrainingScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome) }
-                Text("Tweet Writer", style = RegentType.NavTitle)
+                RegentHelpButton(onClick = onOpenHelp)
+                Text("Tweet Writer", style = RegentType.NavTitle, modifier = Modifier.padding(start = 4.dp))
             }
             TextButton(onClick = onRefresh) { Text("Refresh", color = chapter.key) }
         }

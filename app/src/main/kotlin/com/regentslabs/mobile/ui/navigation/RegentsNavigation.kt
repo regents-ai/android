@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Computer
@@ -72,6 +74,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.RampDirection
+import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
@@ -94,6 +97,9 @@ import com.regentslabs.mobile.ui.features.chat.SamplingControlsSheet
 import com.regentslabs.mobile.ui.features.chat.SentCloudReceiptSheet
 import com.regentslabs.mobile.ui.features.chat.ThreadListSheet
 import com.regentslabs.mobile.ui.features.cloak.CloakVaultGuardianScreen
+import com.regentslabs.mobile.ui.features.help.HelpAndFeedbackSheet
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
+import com.regentslabs.mobile.ui.features.help.captureWindowScreenshot
 import com.regentslabs.mobile.ui.features.requests.RequestsTabScreen
 import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
 import com.regentslabs.mobile.ui.features.settings.SettingsScreen
@@ -163,6 +169,27 @@ fun RegentsRootApp(
         ?: state.preferences.activeModelId
     val compactModelTitle = remember(activeModelName) {
         activeModelName.substringBefore(" (").trim().ifBlank { activeModelName }
+    }
+
+    val currentHelpTopic = when (currentKey) {
+        RegentsNavKey.MainTabs -> when (selectedTabIndex) {
+            0 -> RegentHelpTopic.CHAT
+            1 -> RegentHelpTopic.WALLET
+            2 -> RegentHelpTopic.AGENTS
+            else -> RegentHelpTopic.REQUESTS
+        }
+        RegentsNavKey.Settings -> RegentHelpTopic.SETTINGS
+        RegentsNavKey.UnifiedActivity -> RegentHelpTopic.UNIFIED_ACTIVITY
+        RegentsNavKey.ScreenshotSearch -> RegentHelpTopic.SCREENSHOT_SEARCH
+        RegentsNavKey.WritingTraining -> RegentHelpTopic.WRITING_TRAINING
+        RegentsNavKey.GuardianVault -> RegentHelpTopic.GUARDIAN_VAULT
+        else -> RegentHelpTopic.CHAT
+    }
+
+    fun openHelpFor(topic: RegentHelpTopic = currentHelpTopic) {
+        captureWindowScreenshot(activity) { png ->
+            viewModel.openModal(ActiveModalSheet.HelpAndFeedback(topic = topic, initialScreenPng = png))
+        }
     }
 
     val backdropStyle = when {
@@ -260,6 +287,7 @@ fun RegentsRootApp(
                             onOpenGlobalGuardrails = { viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(null)) },
                             onRefreshRequests = viewModel::refreshAllLiveData,
                             onOpenSettings = { backStack.add(RegentsNavKey.Settings) },
+                            onOpenHelp = { openHelpFor() },
                         )
                     }
                 },
@@ -455,6 +483,7 @@ fun RegentsRootApp(
                                         while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                                         viewModel.signOut()
                                     },
+                                    onOpenHelp = { openHelpFor(RegentHelpTopic.SETTINGS) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -466,6 +495,7 @@ fun RegentsRootApp(
                                     onExportCsv = viewModel::exportActivityCsv,
                                     onExportJson = viewModel::exportActivityJson,
                                     onOpenBaseScanUrl = viewModel::openExternalUrl,
+                                    onOpenHelp = { openHelpFor(RegentHelpTopic.UNIFIED_ACTIVITY) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -481,6 +511,7 @@ fun RegentsRootApp(
                                     onSearch = viewModel::searchScreenshots,
                                     onLoadPreview = viewModel::loadScreenshotPreview,
                                     onClearSearch = viewModel::clearScreenshotSearch,
+                                    onOpenHelp = { openHelpFor(RegentHelpTopic.SCREENSHOT_SEARCH) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -493,6 +524,7 @@ fun RegentsRootApp(
                                     onRefresh = viewModel::refreshWritingOrders,
                                     onCreateDraftOrder = viewModel::createWritingModelDraft,
                                     onOpenOrderUrl = viewModel::openExternalUrl,
+                                    onOpenHelp = { openHelpFor(RegentHelpTopic.WRITING_TRAINING) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -507,6 +539,7 @@ fun RegentsRootApp(
                                     onSyncNow = { viewModel.syncCloakGuardianVault(activity) },
                                     onVerifyBiometric = { viewModel.verifyGuardianBiometric(activity) },
                                     onDeleteBackup = viewModel::deleteGuardianBackup,
+                                    onOpenHelp = { openHelpFor(RegentHelpTopic.GUARDIAN_VAULT) },
                                     onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
                                 )
                             }
@@ -575,6 +608,9 @@ fun RegentsRootApp(
                         })
                         add(CommandPaletteAction("settings", "Settings & Privacy", "4-shield Privacy Mode, Keystore keys & memory", "System", Icons.Rounded.Settings) {
                             backStack.add(RegentsNavKey.Settings)
+                        })
+                        add(CommandPaletteAction("help", "Help & Send Feedback", "Guide for this view + direct feedback & screenshot", "System", Icons.AutoMirrored.Rounded.HelpOutline) {
+                            openHelpFor()
                         })
                     },
                     onDismiss = viewModel::dismissModal,
@@ -749,6 +785,14 @@ fun RegentsRootApp(
                     )
                 }
 
+                is ActiveModalSheet.HelpAndFeedback -> HelpAndFeedbackSheet(
+                    topic = modal.topic,
+                    initialScreenPng = modal.initialScreenPng,
+                    onSubmitFeedback = viewModel::submitFeedback,
+                    onOpenUrl = viewModel::openExternalUrl,
+                    onDismiss = viewModel::dismissModal,
+                )
+
                 null -> Unit
             }
 
@@ -785,6 +829,7 @@ private fun RegentsMainTopBar(
     onOpenGlobalGuardrails: () -> Unit,
     onRefreshRequests: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenHelp: () -> Unit,
 ) {
     var chatMenuExpanded by remember { mutableStateOf(false) }
     var agentMenuExpanded by remember { mutableStateOf(false) }
@@ -796,19 +841,20 @@ private fun RegentsMainTopBar(
             .height(52.dp)
             .padding(horizontal = 8.dp),
     ) {
-        // Leading slot
+        // Leading slot (every tab keeps the compact `?` help button near the top-left)
         Row(
             modifier = Modifier.align(Alignment.CenterStart),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (selectedTabIndex) {
-                0 -> IconButton(onClick = onOpenThreads) {
+                0 -> IconButton(onClick = onOpenThreads, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Chat threads", tint = RegentColors.Chrome)
                 }
-                1 -> IconButton(onClick = onOpenScanner) {
+                1 -> IconButton(onClick = onOpenScanner, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Scan Universal QR", tint = RegentColors.Chrome)
                 }
             }
+            RegentHelpButton(onClick = onOpenHelp)
         }
 
         // Center slot
@@ -816,6 +862,7 @@ private fun RegentsMainTopBar(
             when (selectedTabIndex) {
                 0 -> Row(
                     modifier = Modifier
+                        .widthIn(max = 188.dp)
                         .clip(CircleShape)
                         .background(RegentColors.Scrim)
                         .clickable(onClick = onOpenModelPicker)

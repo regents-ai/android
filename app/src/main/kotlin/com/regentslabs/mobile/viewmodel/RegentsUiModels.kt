@@ -23,6 +23,7 @@ import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampOptions
 import com.regentslabs.mobile.core.model.RampTransaction
+import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
@@ -111,6 +112,10 @@ sealed interface ActiveModalSheet {
     data object ConnectedVaults : ActiveModalSheet
     data class PairAgent(val initialCode: String = "") : ActiveModalSheet
     data class AgentSpendPolicy(val agent: AgentRecord?) : ActiveModalSheet
+    data class HelpAndFeedback(
+        val topic: RegentHelpTopic,
+        val initialScreenPng: ByteArray? = null,
+    ) : ActiveModalSheet
 }
 
 sealed interface RegentsUiEffect {

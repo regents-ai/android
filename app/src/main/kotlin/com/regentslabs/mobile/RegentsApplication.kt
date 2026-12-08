@@ -2,8 +2,10 @@ package com.regentslabs.mobile
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Build
 import com.regentslabs.mobile.core.network.BoundlessMppClient
 import com.regentslabs.mobile.core.network.CloakCompanionClient
+import com.regentslabs.mobile.core.network.FeedbackSubmitter
 import com.regentslabs.mobile.core.network.RegentsApiClient
 import com.regentslabs.mobile.core.network.VenicePrivateClient
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
@@ -47,6 +49,9 @@ class RegentsAppContainer(val application: Application) {
     val veniceClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { VenicePrivateClient() }
     val boundlessClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { BoundlessMppClient() }
     val cloakClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { CloakCompanionClient() }
+    val feedbackSubmitter by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        FeedbackSubmitter(userAgentRelease = "Android ${Build.VERSION.RELEASE}")
+    }
 
     fun closeInferenceEngineIfInitialized() {
         if (onDeviceEngineLazy.isInitialized()) {

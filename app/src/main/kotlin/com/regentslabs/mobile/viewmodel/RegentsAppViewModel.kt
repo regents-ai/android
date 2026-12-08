@@ -25,6 +25,8 @@ import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.network.FeedbackSubmissionReceipt
+import com.regentslabs.mobile.core.network.FeedbackSubmissionRequest
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.security.SecureVaultStore
@@ -359,6 +361,12 @@ class RegentsAppViewModel(
     fun cancelLocalModelDownload() = chatStore.cancelLocalModelDownload()
     fun deleteLocalModel(modelId: String) = chatStore.deleteLocalModel(modelId)
     fun clearExitDiagnostics() = chatStore.clearExitDiagnostics()
+
+    suspend fun submitFeedback(request: FeedbackSubmissionRequest): Result<FeedbackSubmissionReceipt> =
+        runCatching {
+            val policy = _uiState.value.preferences.privacyState.allowedConnectionsPolicy
+            container.feedbackSubmitter.submit(request, connectionsPolicy = policy)
+        }
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
     fun syncCloakWallets() = cloakStore.syncCloakWallets()

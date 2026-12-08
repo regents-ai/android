@@ -85,6 +85,28 @@ object SecretTripwire {
 
     fun hasSecrets(text: String): Boolean = scan(text).isNotEmpty()
 
+    data class ScrubResult(
+        val scrubbedText: String,
+        val scrubbedCount: Int,
+    )
+
+    /**
+     * Replaces every detected secret match with a deterministic `[REDACTED_<RULE>]` marker
+     * so users can safely scrub accidental keys/tokens before submitting feedback.
+     */
+    fun scrub(text: String): ScrubResult {
+        if (text.isBlank()) return ScrubResult(text, 0)
+        var current = text
+        var count = 0
+        for ((rule, regex) in rulePatterns) {
+            current = regex.replace(current) {
+                count += 1
+                "[REDACTED_${rule.id.uppercase()}]"
+            }
+        }
+        return ScrubResult(scrubbedText = current, scrubbedCount = count)
+    }
+
     private fun maskPreview(raw: String): String {
         val compact = raw.replace('\n', ' ').trim()
         return if (compact.length <= 12) {

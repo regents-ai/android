@@ -63,6 +63,7 @@ import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.features.auth.RegentsAccountCard
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -103,6 +104,7 @@ fun SettingsScreen(
     onOpenGuardian: () -> Unit,
     onOpenSignIn: () -> Unit,
     onSignOut: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -202,7 +204,8 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome) }
-            Text("Settings & Privacy", style = RegentType.Title)
+            RegentHelpButton(onClick = onOpenHelp)
+            Text("Settings & Privacy", style = RegentType.Title, modifier = Modifier.padding(start = 4.dp))
         }
 
         LazyColumn(

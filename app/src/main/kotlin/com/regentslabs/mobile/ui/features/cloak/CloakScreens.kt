@@ -39,6 +39,7 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentType
@@ -53,6 +54,7 @@ fun CloakVaultGuardianScreen(
     onSyncNow: () -> Unit,
     onVerifyBiometric: () -> Unit,
     onDeleteBackup: () -> Unit,
+    onOpenHelp: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -68,7 +70,8 @@ fun CloakVaultGuardianScreen(
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome)
             }
-            Text("Cloak Vault Guardian", style = RegentType.Title)
+            RegentHelpButton(onClick = onOpenHelp)
+            Text("Cloak Vault Guardian", style = RegentType.Title, modifier = Modifier.padding(start = 4.dp))
         }
 
         LazyColumn(
