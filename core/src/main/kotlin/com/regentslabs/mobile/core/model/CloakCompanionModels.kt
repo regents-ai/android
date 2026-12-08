@@ -264,9 +264,64 @@ data class CloakWalletsSummaryResponse(
 // MARK: - Remote Biometric Approvals (`GET /v1/approvals/pending`, `POST /v1/approvals/:id/decision`)
 
 @Serializable
+enum class CloakRemoteApprovalKind(
+    val wire: String,
+    val label: String,
+    val isPrivateMoneyRail: Boolean,
+) {
+    ARC_BRIDGE("arc_bridge", "Arc Cross-Rail Bridge", false),
+    SHIELDED_WITHDRAWAL("shielded_withdrawal", "Shielded Withdrawal", true),
+    SPEND_CAP_OVERRIDE("spend_cap_override", "Daily Cap Override", false),
+    WALLET_TRANSFER("wallet_transfer", "Local Wallet Transfer", false),
+    RAILGUN_SHIELDED("railgun_shielded", "RAILGUN Shielded", true),
+    PRIVACY_POOLS_V2("privacy_pools_v2", "Privacy Pools v2", true),
+    ZKAPI_CREDENTIAL("zkapi_credential", "zkAPI Anon Credential", true),
+    PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true);
+
+    companion object {
+        fun parse(raw: String?): CloakRemoteApprovalKind =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: WALLET_TRANSFER
+    }
+}
+
+@Serializable
+data class CloakApprovalPrivacyMetadata(
+    val protocolBadge: String? = null,
+    val aspStatus: String? = null,
+    val aspRoot: String? = null,
+    val proofCommitment: String? = null,
+    val relayerFeeFormatted: String? = null,
+    val pqScheme: String? = null,
+    val frameNonce: Long? = null,
+    val torRouted: Boolean? = null,
+    val spendGuardrailCap: String? = null,
+    val formalModelRef: String? = null,
+) {
+    val isAspPending: Boolean
+        get() = aspStatus?.trim()?.equals("pending", ignoreCase = true) == true
+
+    val isAspVerified: Boolean
+        get() = aspStatus?.trim()?.equals("verified", ignoreCase = true) == true
+
+    val shortAspRoot: String?
+        get() = shortenHex(aspRoot)
+
+    val shortProofCommitment: String?
+        get() = shortenHex(proofCommitment)
+
+    companion object {
+        private fun shortenHex(raw: String?): String? {
+            val v = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (v.length <= 16) return v
+            return "${v.take(10)}…${v.takeLast(6)}"
+        }
+    }
+}
+
+@Serializable
 data class CloakPendingApproval(
     val id: String,
-    val kind: String = "wallet_transfer", // arc_bridge | shielded_withdrawal | spend_cap_override | wallet_transfer
+    val kind: String = "wallet_transfer",
     val title: String,
     val summary: String = "",
     val detail: String = "",
@@ -281,7 +336,14 @@ data class CloakPendingApproval(
     val createdAt: String? = null,
     val expiresAt: String? = null,
     val challengeNonce: String = "",
+    val privacyMetadata: CloakApprovalPrivacyMetadata? = null,
 ) {
+    val resolvedKind: CloakRemoteApprovalKind
+        get() = CloakRemoteApprovalKind.parse(kind)
+
+    val isPrivateMoneyRail: Boolean
+        get() = resolvedKind.isPrivateMoneyRail
+
     val effectiveDetail: String
         get() = summary.ifBlank { detail.ifBlank { reason } }
 
@@ -289,10 +351,24 @@ data class CloakPendingApproval(
         get() = if (amountMicroUSD > 0L) BaseUSDC(amountMicroUSD) else formattedAmount?.let { BaseUSDC.parse(it) }
 
     fun isExpired(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
-        if (status.equals("expired", ignoreCase = true)) return true
+        if (status.equals("expired", ignoreCase = true) || status.equals("cancelled", ignoreCase = true)) return true
         val exp = expiresAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: return false
         return exp <= nowEpochMs
     }
+
+    /**
+     * Fail-closed Pillar 3 mobile guardrails matching iOS Build 23 (`CloakCompanionModels.swift`):
+     * - Blocks approving a Privacy Pools v2 request while the Association Set (ASP) root is pending.
+     * - Blocks approving a Post-Quantum Frame transaction flagged as non-Tor clearnet.
+     */
+    val safetyBlockReason: String?
+        get() = when {
+            resolvedKind == CloakRemoteApprovalKind.PRIVACY_POOLS_V2 && privacyMetadata?.isAspPending == true ->
+                "Blocked: Privacy Pools v2 Association Set (ASP) root is still pending verification."
+            resolvedKind == CloakRemoteApprovalKind.PQ_FRAME_TX && privacyMetadata?.torRouted == false ->
+                "Blocked: Post-quantum Frame transactions cannot bypass Cloak's Tor circuit."
+            else -> null
+        }
 }
 
 @Serializable
@@ -314,6 +390,37 @@ data class CloakRemoteApprovalDecisionRequest(
             "Biometric verification is required before approving a Cloak Desktop action."
         }
         require(challengeNonce.isNotBlank()) { "Missing approval challenge nonce." }
+    }
+
+    companion object {
+        const val APPROVAL_SIGNATURE_PREFIX = "ecdsa-p256-sha256="
+
+        fun canonicalSigningPayload(
+            approvalId: String,
+            challengeNonce: String,
+            decision: String,
+        ): ByteArray = "${approvalId.trim().lowercase(Locale.US)}|${challengeNonce.trim()}|${decision.trim().lowercase(Locale.US)}"
+            .toByteArray(Charsets.UTF_8)
+
+        fun verifyEcdsaP256Signature(
+            signatureHeader: String?,
+            approvalId: String,
+            challengeNonce: String,
+            decision: String,
+            publicKey: java.security.PublicKey,
+        ): Boolean {
+            val raw = signatureHeader?.trim() ?: return false
+            if (!raw.startsWith(APPROVAL_SIGNATURE_PREFIX)) return false
+            val derBytes = runCatching {
+                Base64.getDecoder().decode(raw.removePrefix(APPROVAL_SIGNATURE_PREFIX))
+            }.getOrNull() ?: return false
+            return runCatching {
+                val verifier = java.security.Signature.getInstance("SHA256withECDSA")
+                verifier.initVerify(publicKey)
+                verifier.update(canonicalSigningPayload(approvalId, challengeNonce, decision))
+                verifier.verify(derBytes)
+            }.getOrDefault(false)
+        }
     }
 }
 
@@ -351,13 +458,18 @@ data class CloakVaultGuardianEnvelope(
         if (version < 1) {
             return CloakVaultGuardianBundle.VerificationResult.Invalid("Unsupported vault version $version.")
         }
-        if (kdf.isBlank() || rounds < CloakVaultGuardianBundle.MIN_KDF_ROUNDS) {
-            return CloakVaultGuardianBundle.VerificationResult.Invalid("Weak KDF parameters (rounds=$rounds).")
+        if (kdf != CloakVaultGuardianBundle.EXPECTED_KDF ||
+            rounds < CloakVaultGuardianBundle.MIN_KDF_ROUNDS ||
+            rounds > CloakVaultGuardianBundle.MAX_KDF_ROUNDS
+        ) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid("Weak or invalid KDF parameters (kdf=$kdf, rounds=$rounds).")
         }
         val salt = runCatching { Base64.getDecoder().decode(saltBase64) }.getOrNull()
             ?: return CloakVaultGuardianBundle.VerificationResult.Invalid("Invalid Base64 KDF salt.")
-        if (salt.size < CloakVaultGuardianBundle.MIN_SALT_BYTES) {
-            return CloakVaultGuardianBundle.VerificationResult.Invalid("KDF salt shorter than 16 bytes.")
+        if (salt.size != CloakVaultGuardianBundle.REQUIRED_SALT_BYTES) {
+            return CloakVaultGuardianBundle.VerificationResult.Invalid(
+                "Invalid KDF salt length (${salt.size} bytes; expected ${CloakVaultGuardianBundle.REQUIRED_SALT_BYTES})."
+            )
         }
         val cipher = runCatching { Base64.getDecoder().decode(ciphertextBase64) }.getOrNull()
             ?: return CloakVaultGuardianBundle.VerificationResult.Invalid("Invalid Base64 ciphertext.")
@@ -436,8 +548,10 @@ data class CloakVaultGuardianBundle(
 
     companion object {
         const val EXPECTED_FORMAT = "regents-cloak-wallet-vault"
+        const val EXPECTED_KDF = "pbkdf2-hmac-sha512"
         const val MIN_KDF_ROUNDS = 100_000
-        const val MIN_SALT_BYTES = 16
+        const val MAX_KDF_ROUNDS = 5_000_000
+        const val REQUIRED_SALT_BYTES = 32
         const val MIN_CIPHERTEXT_BYTES = 28
 
         private val compactJson = RegentsJson.default

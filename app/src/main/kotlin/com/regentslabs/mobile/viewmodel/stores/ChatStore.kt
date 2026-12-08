@@ -11,6 +11,7 @@ import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakStreamEvent
 import com.regentslabs.mobile.core.model.CloudWireMessage
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
 import com.regentslabs.mobile.core.model.HybridRouteTier
@@ -951,6 +952,8 @@ class ChatStore(
                                 allowCloudEscalation = networkPosture.isOnline &&
                                     !prefs.reviewBeforeCloudSend &&
                                     prefs.privacyState.allowedConnectionsPolicy.allowsRemoteAi,
+                                isInternetOnline = state.networkStatus.isOnline,
+                                isLocalWiFiAvailable = state.networkStatus.isOnWifiOrEthernet,
                             )
                         )
 
@@ -1089,7 +1092,10 @@ class ChatStore(
         }
     }
 
-    fun downloadLocalModel(modelId: String) {
+    fun downloadLocalModel(
+        modelId: String,
+        networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
+    ) {
         val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
         modelDownloadJob?.cancel()
         host.container.onDeviceInferenceEngine.cancelActiveDownload()
@@ -1099,6 +1105,7 @@ class ChatStore(
                 host.container.onDeviceInferenceEngine.downloadModel(
                     descriptor = descriptor,
                     allowUnverifiedChecksum = descriptor.sha256.isNullOrBlank(),
+                    networkPolicy = networkPolicy,
                 ).collect { progressState ->
                     finalVerified = progressState.checksumVerified
                     host.updateState { s ->
@@ -1123,11 +1130,36 @@ class ChatStore(
             } catch (e: Exception) {
                 host.container.notificationCoordinator.clearModelDownloadProgress()
                 refreshLocalModelStates()
-                host.postSnackbar("Download stopped: ${e.message}")
+                host.postSnackbar(e.message ?: "Download paused.")
             } finally {
                 modelDownloadJob = null
             }
         }
+    }
+
+    fun waitForWifiModelDownload(modelId: String) {
+        host.container.onDeviceInferenceEngine.cancelActiveDownload()
+        modelDownloadJob?.cancel()
+        modelDownloadJob = null
+        host.container.notificationCoordinator.clearModelDownloadProgress()
+        refreshLocalModelStates()
+        host.updateState { s ->
+            s.copy(
+                localModelStates = s.localModelStates.map { st ->
+                    if (st.modelId == modelId && !st.installed) {
+                        st.copy(
+                            downloading = false,
+                            statusLabel = if (st.installedBytes > 0L) {
+                                "Waiting for Wi-Fi (${st.installedBytes / (1024 * 1024)} MB saved)"
+                            } else {
+                                "Waiting for Wi-Fi"
+                            },
+                        )
+                    } else st
+                }
+            )
+        }
+        host.postSnackbar("Waiting for Wi-Fi · Download paused with progress preserved")
     }
 
     fun cancelLocalModelDownload() {

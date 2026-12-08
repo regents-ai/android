@@ -5,6 +5,9 @@ import com.regentslabs.mobile.core.model.CloakDesktopPlatform
 import com.regentslabs.mobile.core.model.CloakEarnProviderStatus
 import com.regentslabs.mobile.core.model.CloakEarnStatus
 import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalKind
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
@@ -12,7 +15,11 @@ import com.regentslabs.mobile.core.model.CloakVaultGuardianEnvelope
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
+import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -29,12 +36,12 @@ class CloakCompanionTest {
 
     @Test
     fun `verifies nested cloakvault guardian envelope checksum, rejects weak params, and exports QR restore`() {
-        val salt = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
+        val salt = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
         val cipher = Base64.getEncoder().encodeToString(ByteArray(32) { (it + 1).toByte() })
         val env = CloakVaultGuardianEnvelope(
             format = CloakVaultGuardianBundle.EXPECTED_FORMAT,
             version = 1,
-            kdf = "pbkdf2-hmac-sha512",
+            kdf = CloakVaultGuardianBundle.EXPECTED_KDF,
             rounds = 600_000,
             saltBase64 = salt,
             ciphertextBase64 = cipher,
@@ -52,9 +59,175 @@ class CloakCompanionTest {
         assertEquals(CloakVaultGuardianBundle.VerificationResult.Valid, valid.verify())
         assertTrue(valid.qrRestorePayloadString().contains("regents-cloak-wallet-vault"))
 
+        // Build 22 Guardian KDF hardening assertions: rounds range, exact KDF, exact 32-byte salt
+        val shortSaltEnv = env.copy(saltBase64 = Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() }))
+        assertTrue(valid.copy(envelope = shortSaltEnv, envelopeSHA256 = shortSaltEnv.computeCanonicalSha256()).verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
+        val wrongKdfEnv = env.copy(kdf = "pbkdf2-hmac-sha256")
+        assertTrue(valid.copy(envelope = wrongKdfEnv, envelopeSHA256 = wrongKdfEnv.computeCanonicalSha256()).verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
+        val hugeRoundsEnv = env.copy(rounds = 9_000_000)
+        assertTrue(valid.copy(envelope = hugeRoundsEnv, envelopeSHA256 = hugeRoundsEnv.computeCanonicalSha256()).verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
         assertTrue(valid.copy(envelope = env.copy(rounds = 10_000)).verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
         assertTrue(valid.copy(envelopeSHA256 = "0".repeat(64)).verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
         assertTrue(valid.copy(deviceName = "/Users/sean/Mac").verify() is CloakVaultGuardianBundle.VerificationResult.Invalid)
+    }
+
+    @Test
+    fun `decodes Pillar 3 private-money approvals and enforces Build 23 fail-closed ASP and Tor guards`() {
+        val rawJson = """
+            {
+              "approvals": [
+                {
+                  "id": "11111111-1111-1111-1111-111111111111",
+                  "kind": "railgun_shielded",
+                  "title": "RAILGUN Shielded Transfer",
+                  "summary": "Unshield 25 USDC to Base",
+                  "amountMicroUSD": 25000000,
+                  "formattedAmount": "$25.00 USDC",
+                  "sourceRail": "railgun",
+                  "destinationRail": "base",
+                  "reason": "RAILGUN shielded operation requires biometric co-sign",
+                  "deviceName": "Mac Studio",
+                  "status": "pending",
+                  "createdAt": "2026-12-07T23:00:00Z",
+                  "expiresAt": "2026-12-09T23:05:00Z",
+                  "challengeNonce": "nonce-rg-1",
+                  "privacyMetadata": {
+                    "protocolBadge": "RAILGUN v3",
+                    "proofCommitment": "0x1234567890abcdef1234567890abcdef",
+                    "relayerFeeFormatted": "$0.12 USDC",
+                    "torRouted": true,
+                    "spendGuardrailCap": "$50.00 / day"
+                  }
+                },
+                {
+                  "id": "22222222-2222-2222-2222-222222222222",
+                  "kind": "privacy_pools_v2",
+                  "title": "Privacy Pools v2 Handoff",
+                  "summary": "Base ppUSDC -> x402 withdrawal",
+                  "amountMicroUSD": 12000000,
+                  "formattedAmount": "$12.00 ppUSDC",
+                  "sourceRail": "privacy_pools_v2",
+                  "destinationRail": "x402",
+                  "reason": "ASP-verified withdrawal",
+                  "deviceName": "Mac Studio",
+                  "status": "pending",
+                  "createdAt": "2026-12-07T23:00:00Z",
+                  "expiresAt": "2026-12-09T23:05:00Z",
+                  "challengeNonce": "nonce-pp-2",
+                  "privacyMetadata": {
+                    "protocolBadge": "Privacy Pools v2",
+                    "aspStatus": "pending",
+                    "aspRoot": "0xaabbccddeeff00112233445566778899",
+                    "formalModelRef": "PrivacyPoolsV2Lifecycle.tla"
+                  }
+                },
+                {
+                  "id": "33333333-3333-3333-3333-333333333333",
+                  "kind": "zkapi_credential",
+                  "title": "Mint zkAPI Anon Credential",
+                  "summary": "Blinded one-time credential over Tor",
+                  "amountMicroUSD": 5000000,
+                  "formattedAmount": "$5.00 ETH",
+                  "sourceRail": "zkapi",
+                  "destinationRail": "tor_anon",
+                  "reason": "Anonymous credential issuance",
+                  "deviceName": "Linux Rig",
+                  "status": "pending",
+                  "createdAt": "2026-12-07T23:00:00Z",
+                  "expiresAt": "2026-12-09T23:05:00Z",
+                  "challengeNonce": "nonce-zk-3",
+                  "privacyMetadata": {
+                    "protocolBadge": "zkAPI Blinded",
+                    "proofCommitment": "0xfeedfacecafebeef1122334455667788",
+                    "torRouted": true
+                  }
+                },
+                {
+                  "id": "44444444-4444-4444-4444-444444444444",
+                  "kind": "pq_frame_tx",
+                  "title": "Post-Quantum Frame Tx",
+                  "summary": "EIP-8141 LeanSPHINCS frame",
+                  "amountMicroUSD": 10000000,
+                  "formattedAmount": "$10.00 USDC",
+                  "sourceRail": "pq_frames",
+                  "destinationRail": "base",
+                  "reason": "PQ Frame co-sign",
+                  "deviceName": "Windows PC",
+                  "status": "pending",
+                  "createdAt": "2026-12-07T23:00:00Z",
+                  "expiresAt": "2026-12-09T23:05:00Z",
+                  "challengeNonce": "nonce-pq-4",
+                  "privacyMetadata": {
+                    "protocolBadge": "EIP-8141 · LeanSPHINCS-128s",
+                    "pqScheme": "LeanSPHINCS-128s",
+                    "frameNonce": 7,
+                    "torRouted": false,
+                    "formalModelRef": "PqFramesAccountLifecycle.tla"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = RegentsJson.default.decodeFromString<CloakPendingApprovalsResponse>(rawJson)
+        assertEquals(4, decoded.approvals.size)
+
+        val rg = decoded.approvals[0]
+        assertEquals(CloakRemoteApprovalKind.RAILGUN_SHIELDED, rg.resolvedKind)
+        assertTrue(rg.isPrivateMoneyRail)
+        assertEquals(null, rg.safetyBlockReason)
+        assertEquals("0x12345678…abcdef", rg.privacyMetadata?.shortProofCommitment)
+
+        val pp = decoded.approvals[1]
+        assertEquals(CloakRemoteApprovalKind.PRIVACY_POOLS_V2, pp.resolvedKind)
+        assertTrue(pp.privacyMetadata?.isAspPending == true)
+        assertNotNull(pp.safetyBlockReason)
+
+        val zk = decoded.approvals[2]
+        assertEquals(CloakRemoteApprovalKind.ZKAPI_CREDENTIAL, zk.resolvedKind)
+        assertEquals(null, zk.safetyBlockReason)
+
+        val pq = decoded.approvals[3]
+        assertEquals(CloakRemoteApprovalKind.PQ_FRAME_TX, pq.resolvedKind)
+        assertEquals(7L, pq.privacyMetadata?.frameNonce)
+        assertNotNull(pq.safetyBlockReason)
+    }
+
+    @Test
+    fun `signs and verifies Build 22 device-bound ECDSA P-256 Cloak approval decisions`() {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val kp = kpg.generateKeyPair()
+        val approvalId = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        val nonce = "nonce-p256-test"
+        val decision = "approved"
+        val payload = CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(approvalId, nonce, decision)
+        assertEquals("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee|nonce-p256-test|approved", payload.toString(Charsets.UTF_8))
+
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(kp.private)
+        signer.update(payload)
+        val header = CloakRemoteApprovalDecisionRequest.APPROVAL_SIGNATURE_PREFIX +
+            Base64.getEncoder().encodeToString(signer.sign())
+
+        assertTrue(
+            CloakRemoteApprovalDecisionRequest.verifyEcdsaP256Signature(
+                signatureHeader = header,
+                approvalId = approvalId,
+                challengeNonce = nonce,
+                decision = decision,
+                publicKey = kp.public,
+            )
+        )
+        assertFalse(
+            CloakRemoteApprovalDecisionRequest.verifyEcdsaP256Signature(
+                signatureHeader = header,
+                approvalId = approvalId,
+                challengeNonce = "tampered-nonce",
+                decision = decision,
+                publicKey = kp.public,
+            )
+        )
     }
 
     @Test

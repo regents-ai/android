@@ -44,7 +44,8 @@ class RegentUniversalQrTest {
         )
         assertTrue(rejectedPublic is RegentUniversalQR.Payload.Unsupported)
         assertFalse(LanHostValidator.isAllowedCloakEndpoint("http://8.8.8.8:17654"))
-        assertTrue(LanHostValidator.isAllowedCloakEndpoint("http://100.88.12.5:17654"))
+        // Build 22 parity: CGNAT 100.64.0.0/10 is blocked from cleartext HTTP; Tailscale must use HTTPS *.ts.net
+        assertFalse(LanHostValidator.isAllowedCloakEndpoint("http://100.88.12.5:17654"))
         assertTrue(LanHostValidator.isAllowedCloakEndpoint("https://studio.tail1234.ts.net"))
     }
 

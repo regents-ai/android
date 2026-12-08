@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -21,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.CloakPendingApproval
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalKind
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.ui.components.RegentCard
@@ -89,6 +92,7 @@ fun RegentApprovalSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -146,9 +150,11 @@ fun RegentApprovalSheet(
                     is RegentApprovalTarget.CloakRemote -> {
                         val approval = target.approval
                         val expired = approval.isExpired(nowMs) || isExpiredByClock
+                        val safetyBlock = approval.safetyBlockReason
+                        val canApprove = !expired && safetyBlock == null
                         ApprovalHeaderRow(
-                            eyebrow = "Cloak Desktop Remote Approval",
-                            accent = RegentColors.Warning,
+                            eyebrow = if (approval.isPrivateMoneyRail) "Private Money Co-Sign" else "Cloak Desktop Remote Approval",
+                            accent = if (safetyBlock != null) RegentColors.Error else if (approval.isPrivateMoneyRail) chapter.key else RegentColors.Warning,
                             remainingSeconds = remainingSeconds,
                             expired = expired,
                         )
@@ -157,12 +163,78 @@ fun RegentApprovalSheet(
                             Text(text = approval.effectiveDetail, style = RegentType.Body, color = RegentColors.TextMuted)
                         }
 
+                        if (approval.isPrivateMoneyRail || approval.privacyMetadata != null) {
+                            val meta = approval.privacyMetadata
+                            RegentCard(containerColor = RegentColors.Bg) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RegentSectionEyebrow(
+                                        text = "Private Money Proof",
+                                        accent = if (safetyBlock != null) RegentColors.Error else chapter.key,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    meta?.protocolBadge?.trim()?.takeIf { it.isNotEmpty() }?.let { badge ->
+                                        RegentStatusPill(
+                                            label = badge,
+                                            color = if (safetyBlock != null) RegentColors.Error else chapter.key,
+                                        )
+                                    }
+                                }
+                                meta?.aspStatus?.trim()?.takeIf { it.isNotEmpty() }?.let { asp ->
+                                    RegentMetricRow(
+                                        label = "ASP status",
+                                        value = asp.replaceFirstChar { it.uppercase() },
+                                        valueColor = if (meta.isAspPending) RegentColors.Error else RegentColors.Success,
+                                        mono = true,
+                                    )
+                                }
+                                meta?.shortAspRoot?.let { root ->
+                                    RegentMetricRow("ASP root", root, mono = true)
+                                }
+                                meta?.shortProofCommitment?.let { commitment ->
+                                    val label = if (approval.resolvedKind == CloakRemoteApprovalKind.ZKAPI_CREDENTIAL) {
+                                        "Nullifier commitment"
+                                    } else {
+                                        "ZK proof digest"
+                                    }
+                                    RegentMetricRow(label, commitment, mono = true)
+                                }
+                                meta?.relayerFeeFormatted?.trim()?.takeIf { it.isNotEmpty() }?.let { fee ->
+                                    RegentMetricRow("Relayer fee", fee, mono = true)
+                                }
+                                meta?.pqScheme?.trim()?.takeIf { it.isNotEmpty() }?.let { pq ->
+                                    RegentMetricRow("PQ signature", pq, mono = true)
+                                }
+                                meta?.frameNonce?.let { nonce ->
+                                    RegentMetricRow("Frame nonce", "#$nonce", mono = true)
+                                }
+                                meta?.torRouted?.let { tor ->
+                                    RegentMetricRow(
+                                        label = "Network path",
+                                        value = if (tor) "Isolated Tor circuit" else "Clearnet (blocked)",
+                                        valueColor = if (tor) RegentColors.Success else RegentColors.Error,
+                                    )
+                                }
+                                meta?.spendGuardrailCap?.trim()?.takeIf { it.isNotEmpty() }?.let { cap ->
+                                    RegentMetricRow("Spend guardrail", cap, mono = true)
+                                }
+                                meta?.formalModelRef?.trim()?.takeIf { it.isNotEmpty() }?.let { modelRef ->
+                                    RegentMetricRow("TLA+ invariant", modelRef, mono = true)
+                                }
+                            }
+                        }
+
                         RegentCard(containerColor = RegentColors.Bg) {
-                            RegentMetricRow("Action Kind", approval.kind.replace('_', ' ').uppercase())
+                            RegentMetricRow("Action Kind", approval.resolvedKind.label)
                             RegentMetricRow("Desktop Device", approval.deviceName)
                             if (approval.sourceRail.isNotBlank()) RegentMetricRow("Source Rail", approval.sourceRail)
                             approval.destinationRail?.let { RegentMetricRow("Destination Rail", it) }
-                            approval.amount?.let { RegentMetricRow("Amount", it.formattedWithTicker(), mono = true) }
+                            approval.formattedAmount?.takeIf { it.isNotBlank() }?.let { formatted ->
+                                RegentMetricRow("Amount", formatted, mono = true)
+                            } ?: approval.amount?.let { RegentMetricRow("Amount", it.formattedWithTicker(), mono = true) }
                             approval.destinationAddress?.let {
                                 RegentMetricRow("Destination", EvmAddress.parse(it)?.shortened ?: it, mono = true)
                             }
@@ -171,12 +243,30 @@ fun RegentApprovalSheet(
                             }
                         }
 
-                        if (!expired) {
+                        if (safetyBlock != null) {
+                            RegentCard(containerColor = RegentColors.Error.copy(alpha = 0.14f)) {
+                                Text(
+                                    text = safetyBlock,
+                                    style = RegentType.Body14,
+                                    color = RegentColors.Error,
+                                )
+                            }
+                        } else if (approval.isPrivateMoneyRail) {
+                            Text(
+                                text = "Hardware biometrics co-sign only this single-use private-money intent. Shielded notes and spending keys never leave Cloak Desktop.",
+                                style = RegentType.Caption,
+                                color = RegentColors.Success,
+                            )
+                        }
+
+                        if (canApprove) {
                             RegentSlideToSignControl(
                                 label = "Slide to approve on ${approval.deviceName}",
                                 isLoading = isSubmitting,
                                 onCommit = { onCloakDecision(approval, true) },
                             )
+                        }
+                        if (!expired) {
                             RegentHoldToConfirmButton(
                                 label = "Hold to reject on ${approval.deviceName}",
                                 enabled = !isSubmitting,

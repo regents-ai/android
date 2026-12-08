@@ -52,6 +52,7 @@ class WalletStore(
     private val host: RegentsStoreHost,
     private val onStopActiveJobsForSignOut: () -> Unit,
     private val onRefreshCloak: (CloakPairedDevice) -> Unit,
+    private val onAppUnlocked: () -> Unit = {},
 ) {
     private var lastBackgroundTimestampMs: Long = 0L
     private val actionInFlight = AtomicBoolean(false)
@@ -75,7 +76,10 @@ class WalletStore(
     fun unlockAppWithBiometrics(activity: FragmentActivity?) {
         host.scope.launch {
             when (val res = BiometricGate.authenticate(activity, "Unlock Regents", "Confirm identity to continue")) {
-                BiometricGate.Result.Authenticated -> host.updateState { it.copy(isAppLocked = false) }
+                BiometricGate.Result.Authenticated -> {
+                    host.updateState { it.copy(isAppLocked = false) }
+                    onAppUnlocked()
+                }
                 BiometricGate.Result.Cancelled -> Unit
                 is BiometricGate.Result.Unavailable -> host.postSnackbar("Device authentication unavailable: ${res.reason}")
                 is BiometricGate.Result.Failed -> host.postSnackbar(res.message)
@@ -357,7 +361,8 @@ class WalletStore(
                     }
                 }
                 val activityJob = async {
-                    runCatching { host.container.apiClient.fetchUnifiedActivity() }.onSuccess { page ->
+                    val limit = host.state.networkStatus.posture.recommendedActivityPageLimit
+                    runCatching { host.container.apiClient.fetchUnifiedActivity(limit = limit) }.onSuccess { page ->
                         host.updateState { it.copy(activityFeed = page.items) }
                     }
                 }

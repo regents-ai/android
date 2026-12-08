@@ -30,7 +30,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.core.model.CloakPendingApproval
+import com.regentslabs.mobile.core.model.NetworkPosture
+import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
+import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -49,6 +52,8 @@ fun RequestsTabScreen(
     paymentRequests: List<PaymentRequestRecord>,
     cloakApprovals: List<CloakPendingApproval>,
     hideBalances: Boolean,
+    networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
+    walletSnapshotCachedAtMs: Long? = null,
     onOpenSignIn: () -> Unit,
     onViewAgents: () -> Unit,
     onRefresh: () -> Unit,
@@ -95,6 +100,34 @@ fun RequestsTabScreen(
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        if (networkStatus.posture.isLowBandwidth) {
+            item {
+                val label = when (networkStatus.posture) {
+                    NetworkPosture.OFFLINE -> {
+                        val age = walletSnapshotCachedAtMs?.let { OfflineWalletSnapshot(cachedAtEpochMs = it).freshnessLabel() }
+                        if (age != null) "Offline · Saved $age" else "Offline · Showing saved requests"
+                    }
+                    else -> "Low bandwidth · Compact sync"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(RegentColors.Surface)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(RegentColors.Warning),
+                    )
+                    Text(text = label, style = RegentType.MonoSmall, color = RegentColors.Chrome)
+                }
+            }
+        }
         if (cloakApprovals.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -148,6 +181,18 @@ private fun CloakApprovalHairlineRow(
     hideBalances: Boolean,
     onClick: () -> Unit,
 ) {
+    val chapter = LocalRegentChapter.current
+    val tone = when {
+        approval.safetyBlockReason != null -> RegentColors.Error
+        approval.isPrivateMoneyRail -> chapter.key
+        else -> RegentColors.Warning
+    }
+    val badgeLabel = when {
+        approval.safetyBlockReason != null -> "Blocked"
+        !approval.privacyMetadata?.protocolBadge.isNullOrBlank() -> approval.privacyMetadata?.protocolBadge.orEmpty().take(16)
+        approval.isPrivateMoneyRail -> approval.resolvedKind.label
+        else -> "Cloak"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -165,7 +210,7 @@ private fun CloakApprovalHairlineRow(
             Text(
                 text = approval.title,
                 style = RegentType.DisplayItem,
-                color = RegentColors.Warning,
+                color = tone,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -181,17 +226,19 @@ private fun CloakApprovalHairlineRow(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            approval.amount?.let { amt ->
+            val amountDisplay = approval.formattedAmount?.takeIf { it.isNotBlank() }
+                ?: approval.amount?.let { "${it.formattedDollars()} USDC" }
+            if (amountDisplay != null) {
                 Text(
-                    text = if (hideBalances) "••••" else "${amt.formattedDollars()} USDC",
+                    text = if (hideBalances) "••••" else amountDisplay,
                     style = RegentType.NumeralRowLarge,
-                    color = RegentColors.Warning,
+                    color = tone,
                 )
             }
             RequestStatusBadge(
-                label = "Cloak",
+                label = badgeLabel,
                 icon = Icons.Rounded.Computer,
-                tone = RegentColors.Warning,
+                tone = tone,
             )
         }
     }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -70,9 +71,12 @@ import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
 import com.regentslabs.mobile.core.model.EvmAddress
+import com.regentslabs.mobile.core.model.NetworkPosture
+import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.WritingModelOrder
+import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentDivider
@@ -106,6 +110,8 @@ fun AgentsTabScreen(
     pairedCloak: CloakPairedDevice?,
     writingOrdersCount: Int,
     hideBalances: Boolean,
+    networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
+    walletSnapshotCachedAtMs: Long? = null,
     onOpenSignIn: () -> Unit,
     onOpenPairAgent: () -> Unit,
     onOpenScanner: () -> Unit,
@@ -123,6 +129,34 @@ fun AgentsTabScreen(
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        if (networkStatus.posture.isLowBandwidth) {
+            item {
+                val label = when (networkStatus.posture) {
+                    NetworkPosture.OFFLINE -> {
+                        val age = walletSnapshotCachedAtMs?.let { OfflineWalletSnapshot(cachedAtEpochMs = it).freshnessLabel() }
+                        if (age != null) "Offline · Saved $age" else "Offline · Showing saved agents"
+                    }
+                    else -> "Low bandwidth · Compact sync"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CircleShape)
+                        .background(RegentColors.Surface)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(RegentColors.Warning),
+                    )
+                    Text(text = label, style = RegentType.MonoSmall, color = RegentColors.Chrome)
+                }
+            }
+        }
         // 1. Techtree -> Tweet Writer (Unboxed hairline row)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

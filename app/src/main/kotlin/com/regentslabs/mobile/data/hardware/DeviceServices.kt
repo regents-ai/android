@@ -21,13 +21,16 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.regentslabs.mobile.core.model.ChatAttachment
+import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.network.ChatCompletionChunk
+import com.regentslabs.mobile.core.network.OfflineNetworkException
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.ParallelRangeDownloader
 import com.regentslabs.mobile.core.network.ParallelRangePlanner
+import com.regentslabs.mobile.core.network.ParallelRangeProtocolException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.core.security.RegentsModelPathGuard
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
@@ -89,21 +92,27 @@ class NetworkMonitor(context: Context) {
             }
     }
 
-    private val _status = MutableStateFlow(readCurrentStatus())
+    private val _status = MutableStateFlow(readCurrentStatus().also { RegentsHttpFactory.setGlobalNetworkPosture(it.posture) })
     val status: StateFlow<Status> = _status.asStateFlow()
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _status.value = readCurrentStatus()
+            updateCurrentStatus()
         }
 
         override fun onLost(network: Network) {
-            _status.value = readCurrentStatus()
+            updateCurrentStatus()
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            _status.value = readCurrentStatus()
+            updateCurrentStatus()
         }
+    }
+
+    private fun updateCurrentStatus() {
+        val next = readCurrentStatus()
+        RegentsHttpFactory.setGlobalNetworkPosture(next.posture)
+        _status.value = next
     }
 
     init {
@@ -406,10 +415,14 @@ class LocalDocumentExtractor(private val context: Context) {
     }
 }
 
+class WaitingForWifiException(
+    message: String = "Waiting for Wi-Fi. Download paused with progress preserved.",
+) : IOException(message)
+
 /**
  * On-Device Model Manager + Inference Engine seam with resilient resumable HTTPS Range + `If-Range`/416
- * downloading, live byte progress emission, strict SHA-256 verification, hardware RAM/thermal gates,
- * and leak-free LiteRT-LM GPU/CPU lifecycle management.
+ * downloading, Build 23 Wait-for-Wi-Fi policy & parallel checkpoint preservation, live byte progress emission,
+ * strict SHA-256 verification, hardware RAM/thermal gates, and leak-free LiteRT-LM GPU/CPU lifecycle management.
  */
 class OnDeviceInferenceEngine(private val context: Context) {
 
@@ -562,6 +575,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
     fun downloadModel(
         descriptor: ModelDescriptor,
         allowUnverifiedChecksum: Boolean = false,
+        networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
     ): Flow<ModelDownloadState> = channelFlow {
         val url = descriptor.downloadUrl
             ?: throw IOException("No HTTPS download URL configured for ${descriptor.id}.")
@@ -570,12 +584,22 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
         val expectedSha = validateExpectedSha256(descriptor.sha256, allowUnverifiedChecksum, descriptor.id)
 
+        val currentPosture = RegentsHttpFactory.getGlobalNetworkPosture()
+        if (!currentPosture.isOnline) {
+            throw OfflineNetworkException("You're offline. Connect to Wi-Fi or cellular to download ${descriptor.id}.")
+        }
+        val allowMetered = networkPolicy == DownloadNetworkPolicy.ALLOW_METERED
+        if (!allowMetered && !isUnmeteredNetwork()) {
+            throw WaitingForWifiException("Waiting for Wi-Fi. Download paused with progress preserved.")
+        }
+
         val part = partFile(descriptor.id)
         val checkpoint = checkpointFile(descriptor.id)
         val etagMeta = etagFile(descriptor.id)
         val target = modelFile(descriptor.id, descriptor)
 
         val checkpointProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
+        val hasParallelCheckpoint = checkpoint.exists() && checkpointProgress != null
         var existingBytes = checkpointProgress?.first ?: if (part.exists()) part.length() else 0L
         var savedValidator = etagMeta.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -593,63 +617,98 @@ class OnDeviceInferenceEngine(private val context: Context) {
         var total = descriptor.sizeBytes ?: 0L
         val hasLegacySingleStreamPart = part.exists() && part.length() > 0L && !checkpoint.exists()
         var completedViaParallel = false
+        var serverRejectedRanges = false
+        val desiredStreams = if (isUnmeteredNetwork()) {
+            ParallelRangePlanner.DEFAULT_MAX_STREAMS
+        } else {
+            currentPosture.recommendedDownloadSegments.coerceAtLeast(1)
+        }
 
-        if (isUnmeteredNetwork() && !hasLegacySingleStreamPart) {
-            val head = runCatching {
-                parallelDownloader.probeHead(
+        if ((isUnmeteredNetwork() || (allowMetered && hasParallelCheckpoint) || (allowMetered && desiredStreams > 1)) &&
+            !hasLegacySingleStreamPart
+        ) {
+            when (
+                val probe = parallelDownloader.probeHeadDetailed(
                     url = url,
                     registerCall = { activeDownloadCalls.add(it) },
                     unregisterCall = { activeDownloadCalls.remove(it) },
                 )
-            }.getOrElse { err ->
-                if (err is CancellationException) throw err
-                null
-            }
-            if (head != null &&
-                head.acceptRangesBytes &&
-                head.totalBytes >= parallelDownloader.minParallelBytes
             ) {
-                total = head.totalBytes
-                parallelDownloader.downloadParallel(
-                    url = url,
-                    partFile = part,
-                    checkpointFile = checkpoint,
-                    head = head,
-                    registerCall = { activeDownloadCalls.add(it) },
-                    unregisterCall = { activeDownloadCalls.remove(it) },
-                    onProgress = { progress ->
-                        val frac = if (progress.totalBytes > 0L) {
-                            (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 0.99f)
-                        } else {
-                            0f
-                        }
-                        val streamNote = if (progress.activeStreams > 1) " · ${progress.activeStreams}×" else ""
-                        trySend(
-                            ModelDownloadState(
-                                modelId = descriptor.id,
-                                downloading = true,
-                                progress = frac,
-                                installedBytes = progress.downloadedBytes,
-                                totalBytes = progress.totalBytes,
-                                statusLabel = "Downloading ${(frac * 100).toInt()}% (${progress.downloadedBytes / (1024 * 1024)} MB$streamNote)",
+                is ParallelRangeDownloader.HeadProbeResult.Supported -> {
+                    val head = probe.head
+                    if (head.totalBytes >= parallelDownloader.minParallelBytes || hasParallelCheckpoint) {
+                        total = head.totalBytes
+                        try {
+                            parallelDownloader.downloadParallel(
+                                url = url,
+                                partFile = part,
+                                checkpointFile = checkpoint,
+                                head = head,
+                                maxStreamsOverride = desiredStreams,
+                                registerCall = { activeDownloadCalls.add(it) },
+                                unregisterCall = { activeDownloadCalls.remove(it) },
+                                onProgress = { progress ->
+                                    val frac = if (progress.totalBytes > 0L) {
+                                        (progress.downloadedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, 0.99f)
+                                    } else {
+                                        0f
+                                    }
+                                    val streamNote = if (progress.activeStreams > 1) " · ${progress.activeStreams}×" else ""
+                                    trySend(
+                                        ModelDownloadState(
+                                            modelId = descriptor.id,
+                                            downloading = true,
+                                            progress = frac,
+                                            installedBytes = progress.downloadedBytes,
+                                            totalBytes = progress.totalBytes,
+                                            statusLabel = "Downloading ${(frac * 100).toInt()}% (${progress.downloadedBytes / (1024 * 1024)} MB$streamNote)",
+                                        )
+                                    )
+                                },
                             )
-                        )
-                    },
-                )
-                downloaded = head.totalBytes
-                completedViaParallel = true
+                            downloaded = head.totalBytes
+                            completedViaParallel = true
+                        } catch (proto: ParallelRangeProtocolException) {
+                            // Server refused HTTP 206 or sent invalid Content-Range: mark unsupported and fall back.
+                            serverRejectedRanges = true
+                            checkpoint.delete()
+                            part.delete()
+                            existingBytes = 0L
+                            savedValidator = null
+                        }
+                    }
+                }
+                ParallelRangeDownloader.HeadProbeResult.Unsupported -> {
+                    serverRejectedRanges = true
+                }
+                is ParallelRangeDownloader.HeadProbeResult.TransientFailure -> {
+                    if (!allowMetered && !isUnmeteredNetwork()) {
+                        throw WaitingForWifiException()
+                    }
+                    if (hasParallelCheckpoint) {
+                        // Build 23 parity: preserve paused `.part.json` checkpoint on transient probe failure!
+                        throw probe.error
+                    }
+                }
             }
         }
 
         if (!completedViaParallel) {
-            // If a preallocated parallel `.part` + `.part.json` exists but we fell back to single-stream
-            // (e.g. switched to a metered network), discard the preallocated sparse file before single-stream resume.
-            if (checkpoint.exists()) {
+            if (!allowMetered && !isUnmeteredNetwork()) {
+                throw WaitingForWifiException()
+            }
+            if (hasParallelCheckpoint && !serverRejectedRanges) {
+                if (!allowMetered) {
+                    // Build 23 parity: never discard paused parallel Range progress without explicit metered opt-in.
+                    throw WaitingForWifiException()
+                }
                 checkpoint.delete()
                 part.delete()
                 etagMeta.delete()
                 existingBytes = 0L
                 savedValidator = null
+            } else if (!hasParallelCheckpoint && checkpoint.exists()) {
+                checkpoint.delete()
             }
 
             var attempt = 0

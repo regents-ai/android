@@ -443,6 +443,10 @@ class CloakCompanionStore(
             host.postSnackbar("Blocked: desktop approval is missing a required challenge nonce.")
             return
         }
+        if (approved && approval.safetyBlockReason != null) {
+            host.postSnackbar(approval.safetyBlockReason ?: "Blocked by Pillar 3 private-money safety guardrail.")
+            return
+        }
         if (!approvalInFlight.compareAndSet(false, true)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
@@ -451,7 +455,7 @@ class CloakCompanionStore(
                 if (approved) {
                     val bio = BiometricGate.authenticate(
                         activity,
-                        "Approve Desktop Action",
+                        if (approval.isPrivateMoneyRail) "Co-Sign Private Money Intent" else "Approve Desktop Action",
                         "Verify identity for ${approval.deviceName}",
                     )
                     if (bio !is BiometricGate.Result.Authenticated) {
@@ -466,11 +470,18 @@ class CloakCompanionStore(
                     biometricVerified = true
                 }
                 val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+                val decisionStr = if (approved) "approved" else "rejected"
+                val deviceSignature = host.container.secureVaultStore.signCloakApprovalDecision(
+                    approvalId = approval.id,
+                    challengeNonce = nonce,
+                    decision = decisionStr,
+                )
                 val decisionBody = CloakRemoteApprovalDecisionRequest(
-                    decision = if (approved) "approved" else "rejected",
+                    decision = decisionStr,
                     challengeNonce = nonce,
                     biometricVerified = biometricVerified,
                     decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    signature = deviceSignature,
                 )
                 runCatching { host.container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
                     .onSuccess {

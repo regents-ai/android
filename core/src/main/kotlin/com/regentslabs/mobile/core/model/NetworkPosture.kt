@@ -44,6 +44,40 @@ enum class NetworkPosture(val label: String) {
     val shouldSkipOptionalBackgroundSync: Boolean
         get() = this == OFFLINE || this == CONSTRAINED
 
+    /** Warns before multi-gigabyte on-device model downloads on metered or constrained links (Build 23 parity). */
+    val shouldWarnBeforeLargeDownload: Boolean
+        get() = this == METERED || this == CONSTRAINED
+
+    /** Adaptive read timeout for idempotent API GETs (longer on slow cellular/satellite links). */
+    val recommendedApiReadTimeoutMs: Long
+        get() = when (this) {
+            CONSTRAINED -> 25_000L
+            METERED -> 20_000L
+            else -> 15_000L
+        }
+
+    /** Adaptive parallel Range segment count to avoid TCP congestion thrashing on constrained/metered links. */
+    val recommendedDownloadSegments: Int
+        get() = when (this) {
+            OFFLINE -> 0
+            CONSTRAINED -> 1
+            METERED -> 2
+            FAST_UNMETERED -> 4
+        }
+
+    /** Adaptive page size for unified activity history on constrained links. */
+    val recommendedActivityPageLimit: Int
+        get() = if (this == CONSTRAINED) 25 else 50
+
+    /** Adaptive concurrency cap for secondary receipt polling during wallet refresh. */
+    val maxConcurrentSecondaryRequests: Int
+        get() = when (this) {
+            OFFLINE -> 0
+            CONSTRAINED -> 1
+            METERED -> 2
+            FAST_UNMETERED -> 5
+        }
+
     companion object {
         const val LOW_BANDWIDTH_THRESHOLD_KBPS = 250
 
@@ -64,6 +98,14 @@ enum class NetworkPosture(val label: String) {
             return if (isUnmetered) FAST_UNMETERED else METERED
         }
     }
+}
+
+@Serializable
+enum class DownloadNetworkPolicy {
+    /** Requires unconstrained Wi-Fi; pauses with checkpoints preserved on metered/constrained links. */
+    WIFI_ONLY,
+    /** Explicitly permits metered cellular or constrained transfers ("Download Anyway"). */
+    ALLOW_METERED,
 }
 
 /**

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.R
+import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
@@ -93,7 +95,8 @@ fun SettingsScreen(
     onSaveLocalMemory: (key: String, content: String) -> Unit,
     onSaveVeniceKey: (String) -> Unit,
     onSaveBoundlessConfig: (gatewayUrl: String, apiKey: String) -> Unit,
-    onDownloadLocalModel: (String) -> Unit,
+    onDownloadLocalModel: (String, DownloadNetworkPolicy) -> Unit,
+    onWaitForWifiModelDownload: (String) -> Unit = {},
     onCancelLocalModelDownload: () -> Unit,
     onDeleteLocalModel: (String) -> Unit,
     onClearDiagnostics: () -> Unit,
@@ -106,6 +109,51 @@ fun SettingsScreen(
     val context = LocalContext.current
     val privacyState = preferences.privacyState
     var tileRequestStatus by remember { mutableStateOf<String?>(null) }
+    var pendingMeteredModelId by remember { mutableStateOf<String?>(null) }
+
+    fun requestModelDownload(modelId: String) {
+        if (networkStatus.posture.shouldWarnBeforeLargeDownload) {
+            pendingMeteredModelId = modelId
+        } else {
+            onDownloadLocalModel(modelId, DownloadNetworkPolicy.WIFI_ONLY)
+        }
+    }
+
+    pendingMeteredModelId?.let { modelId ->
+        AlertDialog(
+            onDismissRequest = { pendingMeteredModelId = null },
+            containerColor = RegentColors.Surface,
+            titleContentColor = RegentColors.Chrome,
+            textContentColor = RegentColors.Prose,
+            title = { Text("Download model over cellular?", style = RegentType.Title) },
+            text = {
+                Text(
+                    text = "Local weights for $modelId are multi-gigabyte and may use significant cellular or Data Saver allowance. Choose \"Wait for Wi-Fi\" to keep partial progress preserved.",
+                    style = RegentType.Body14,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingMeteredModelId = null
+                        onDownloadLocalModel(modelId, DownloadNetworkPolicy.ALLOW_METERED)
+                    },
+                ) {
+                    Text("Download Anyway", color = RegentColors.Warning)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingMeteredModelId = null
+                        onWaitForWifiModelDownload(modelId)
+                    },
+                ) {
+                    Text("Wait for Wi-Fi", color = chapter.key)
+                }
+            },
+        )
+    }
 
     fun requestAddQuickSettingsTile(
         serviceClass: Class<*>,
@@ -392,7 +440,7 @@ fun SettingsScreen(
                                     state.installed -> IconButton(onClick = { onDeleteLocalModel(state.modelId) }) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete model", tint = RegentColors.Error)
                                     }
-                                    else -> IconButton(onClick = { onDownloadLocalModel(state.modelId) }) {
+                                    else -> IconButton(onClick = { requestModelDownload(state.modelId) }) {
                                         Icon(Icons.Rounded.Download, contentDescription = "Download model", tint = chapter.key)
                                     }
                                 }

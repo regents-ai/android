@@ -30,15 +30,21 @@ data class HybridCascadeInput(
     val boundlessConfigured: Boolean = false,
     val preferredCloudRoute: InferenceRoute = InferenceRoute.VENICE_TEE,
     val allowCloudEscalation: Boolean = true,
+    val isInternetOnline: Boolean = true,
+    val isLocalWiFiAvailable: Boolean = true,
 ) {
     val canUseOnDeviceLiteRt: Boolean
         get() = onDeviceWeightsInstalled && onDeviceLoadGateClear
 
     val canUseCloakLan: Boolean
-        get() = hasPairedCloak && cloakConfirmed && cloakHasLanEndpoint
+        get() = hasPairedCloak && cloakConfirmed && cloakHasLanEndpoint && isLocalWiFiAvailable
 
     val canUseCloakTailscale: Boolean
-        get() = hasPairedCloak && cloakConfirmed && cloakHasTailscaleEndpoint && policy == AllowedConnectionsPolicy.CLOUD_ALLOWED
+        get() = hasPairedCloak &&
+            cloakConfirmed &&
+            cloakHasTailscaleEndpoint &&
+            isInternetOnline &&
+            policy == AllowedConnectionsPolicy.CLOUD_ALLOWED
 }
 
 data class HybridCascadePlan(
@@ -56,16 +62,15 @@ data class HybridCascadePlan(
  * Pure, deterministic route planner for Regents Android 3.0 Automatic Hybrid Inference Cascade:
  * - Strictly honors [AllowedConnectionsPolicy.LOCAL_ONLY]: LAN-only Cloak Desktop + On-Device LiteRT-LM,
  *   zero Tailscale and zero cloud escalation.
- * - Prefers reachable paired Cloak Desktop / GPU Rig over live SSE (`/v1/chat/stream`), transparently
- *   falls back to On-Device LiteRT-LM when desktop is offline, and only escalates to Privacy-Shielded
- *   Cloud when allowed AND needed.
+ * - Honors live offline / Wi-Fi posture (matching iOS Build 23 `CloakHybridCascadePlanner`): skips LAN probes
+ *   when Wi-Fi is unavailable, skips Tailscale and cloud escalation when offline.
  */
 object HybridInferenceCascade {
 
     fun resolve(input: HybridCascadeInput): HybridCascadePlan {
         val localOnly = input.policy == AllowedConnectionsPolicy.LOCAL_ONLY
-        val allowTailscale = !localOnly
-        val allowsCloud = !localOnly
+        val allowTailscale = !localOnly && input.isInternetOnline
+        val allowsCloud = !localOnly && input.isInternetOnline
         val resolvedCloudRoute = if (allowsCloud) {
             when {
                 input.preferredRoute.isCloud -> input.preferredRoute
@@ -81,7 +86,7 @@ object HybridInferenceCascade {
 
         val steps = mutableListOf<HybridRouteTier>()
 
-        if (localOnly) {
+        if (localOnly || !input.isInternetOnline) {
             when (input.preferredRoute) {
                 InferenceRoute.ON_DEVICE -> {
                     if (input.canUseOnDeviceLiteRt) {
@@ -93,7 +98,7 @@ object HybridInferenceCascade {
                     }
                 }
                 else -> {
-                    // CLOAK_DESKTOP (or stale cloud preference under LOCAL_ONLY): LAN desktop -> On-Device LiteRT-LM
+                    // CLOAK_DESKTOP (or stale cloud preference offline / under LOCAL_ONLY): LAN desktop -> On-Device LiteRT-LM
                     if (input.canUseCloakLan) steps += HybridRouteTier.CLOAK_MESH_LAN
                     steps += HybridRouteTier.ON_DEVICE_LITERT
                 }

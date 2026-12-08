@@ -13,7 +13,10 @@ import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -194,6 +197,47 @@ class SecureVaultStore(private val context: Context) {
         keyGenerator.generateKey()
     }.getOrNull()
 
+    /**
+     * Signs a Cloak Desktop remote approval decision (`approvalId|challengeNonce|decision`) using a
+     * device-bound ECDSA P-256 key stored in Android Keystore (matching iOS Build 22 Secure Enclave P-256 signing).
+     */
+    suspend fun signCloakApprovalDecision(
+        approvalId: String,
+        challengeNonce: String,
+        decision: String,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val privateKey = ensureCloakApprovalEcPrivateKey() ?: return@withContext null
+            val payload = com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
+                approvalId = approvalId,
+                challengeNonce = challengeNonce,
+                decision = decision,
+            )
+            val signer = Signature.getInstance("SHA256withECDSA")
+            signer.initSign(privateKey)
+            signer.update(payload)
+            val derSig = signer.sign()
+            com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.APPROVAL_SIGNATURE_PREFIX +
+                Base64.encodeToString(derSig, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    private fun ensureCloakApprovalEcPrivateKey(): java.security.PrivateKey? = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getKey(CLOAK_APPROVAL_EC_ALIAS, null) as? java.security.PrivateKey)?.let { return it }
+
+        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            CLOAK_APPROVAL_EC_ALIAS,
+            KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
+        )
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .build()
+        kpg.initialize(spec)
+        kpg.generateKeyPair().private
+    }.getOrNull()
+
     private fun guardianFile(): File = File(context.noBackupFilesDir, GUARDIAN_FILE_NAME)
 
     companion object {
@@ -203,6 +247,7 @@ class SecureVaultStore(private val context: Context) {
         private const val TINK_PREFS_NAME = "regents_tink_keyset_prefs"
         private const val VAULT_PREFS_NAME = "regents_secure_vault_v1"
         private const val GUARDIAN_BIOMETRIC_ALIAS = "regents_cloak_guardian_bio_v2"
+        private const val CLOAK_APPROVAL_EC_ALIAS = "regents_cloak_approval_ec_p256_v1"
         private const val GUARDIAN_FILE_NAME = "cloak_vault_guardian.sealed"
         private const val GUARDIAN_AAD = "regents-cloak-guardian-v1"
         private const val BIO_V1_PREFIX = "bio-v1:"

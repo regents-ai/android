@@ -233,11 +233,22 @@ class ParallelRangeDownloader(
                 ?: lastModified?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    fun probeHead(
+    sealed interface HeadProbeResult {
+        data class Supported(val head: HeadProbe) : HeadProbeResult
+        data object Unsupported : HeadProbeResult
+        data class TransientFailure(val error: IOException) : HeadProbeResult
+    }
+
+    /**
+     * Distinguishes explicit lack of Range support (`Unsupported`) from transient transport/5xx errors
+     * (`TransientFailure`) so paused `.part.json` parallel checkpoints are NEVER wiped on flaky links
+     * (matching iOS Build 23 `InklingParallelRangeDownloader.probeRangeSupport`).
+     */
+    fun probeHeadDetailed(
         url: String,
         registerCall: (Call) -> Unit = {},
         unregisterCall: (Call) -> Unit = {},
-    ): HeadProbe? {
+    ): HeadProbeResult {
         val req = Request.Builder()
             .url(url)
             .head()
@@ -247,25 +258,48 @@ class ParallelRangeDownloader(
         registerCall(call)
         return try {
             call.execute().use { response ->
-                if (!response.isSuccessful) return null
-                val contentLength = response.header("Content-Length")?.trim()?.toLongOrNull() ?: return null
-                if (contentLength <= 0L) return null
+                if (!response.isSuccessful) {
+                    return if (RegentsRetryPolicy.isTransientHttpStatus(response.code)) {
+                        HeadProbeResult.TransientFailure(IOException("Transient HEAD HTTP ${response.code}"))
+                    } else {
+                        HeadProbeResult.Unsupported
+                    }
+                }
+                val contentLength = response.header("Content-Length")?.trim()?.toLongOrNull()
+                    ?: return HeadProbeResult.Unsupported
+                if (contentLength <= 0L) return HeadProbeResult.Unsupported
                 val acceptRanges = response.headers("Accept-Ranges")
                     .flatMap { it.split(',') }
                     .any { it.trim().equals("bytes", ignoreCase = true) }
-                HeadProbe(
-                    totalBytes = contentLength,
-                    acceptRangesBytes = acceptRanges,
-                    etag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() },
-                    lastModified = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() },
+                if (!acceptRanges) return HeadProbeResult.Unsupported
+                HeadProbeResult.Supported(
+                    HeadProbe(
+                        totalBytes = contentLength,
+                        acceptRangesBytes = true,
+                        etag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() },
+                        lastModified = response.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() },
+                    )
                 )
             }
         } catch (ce: CancellationException) {
             call.cancel()
             throw ce
+        } catch (io: IOException) {
+            HeadProbeResult.TransientFailure(io)
         } finally {
             unregisterCall(call)
         }
+    }
+
+    fun probeHead(
+        url: String,
+        registerCall: (Call) -> Unit = {},
+        unregisterCall: (Call) -> Unit = {},
+    ): HeadProbe? = when (val res = probeHeadDetailed(url, registerCall, unregisterCall)) {
+        is HeadProbeResult.Supported -> res.head
+        HeadProbeResult.Unsupported,
+        is HeadProbeResult.TransientFailure,
+        -> null
     }
 
     suspend fun downloadParallel(
@@ -273,6 +307,7 @@ class ParallelRangeDownloader(
         partFile: File,
         checkpointFile: File,
         head: HeadProbe,
+        maxStreamsOverride: Int = maxStreams,
         registerCall: (Call) -> Unit = {},
         unregisterCall: (Call) -> Unit = {},
         onProgress: suspend (ParallelProgress) -> Unit = {},
@@ -304,7 +339,10 @@ class ParallelRangeDownloader(
                 totalBytes = head.totalBytes,
                 etag = head.etag,
                 lastModified = head.lastModified,
-                segments = ParallelRangePlanner.planSegments(head.totalBytes, maxStreams),
+                segments = ParallelRangePlanner.planSegments(
+                    head.totalBytes,
+                    maxStreamsOverride.coerceIn(1, ParallelRangePlanner.DEFAULT_MAX_STREAMS),
+                ),
                 updatedAtEpochMs = System.currentTimeMillis(),
             ).also { ParallelRangePlanner.saveCheckpointAtomic(checkpointFile, it) }
         }

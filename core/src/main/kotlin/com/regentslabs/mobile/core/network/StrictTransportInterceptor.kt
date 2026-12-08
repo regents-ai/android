@@ -1,14 +1,25 @@
 package com.regentslabs.mobile.core.network
 
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.qr.LanHostValidator
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.min
+import kotlin.math.pow
 
 /**
  * Shared immutable kotlinx.serialization Json configurations to avoid per-client and per-request
@@ -36,6 +47,51 @@ object RegentsJson {
 }
 
 class PrivacyPolicyBlockedException(message: String) : IOException(message)
+
+class OfflineNetworkException(
+    message: String = "Offline — network connection unavailable.",
+) : IOException(message)
+
+/**
+ * Bounded retry policy for strictly idempotent HTTP reads (`GET` / `HEAD`) on flaky or
+ * low-bandwidth links (matching iOS Build 23 `RegentsRetryPolicy`).
+ * Mutating methods (`POST`, `PUT`, `PATCH`, `DELETE`) are NEVER retried.
+ */
+data class RegentsRetryPolicy(
+    val maxIdempotentRetries: Int = 2,
+    val baseDelayMs: Long = 350L,
+    val maxDelayMs: Long = 4_000L,
+) {
+    fun delayForAttemptMs(attempt: Int): Long {
+        if (baseDelayMs <= 0L) return 0L
+        val exp = baseDelayMs * 2.0.pow((attempt - 1).coerceAtLeast(0)).toLong()
+        return min(exp, maxDelayMs)
+    }
+
+    companion object {
+        val DEFAULT = RegentsRetryPolicy(maxIdempotentRetries = 2, baseDelayMs = 350L, maxDelayMs = 4_000L)
+        val NONE = RegentsRetryPolicy(maxIdempotentRetries = 0, baseDelayMs = 0L, maxDelayMs = 0L)
+
+        fun isIdempotentMethod(method: String?): Boolean = when (method?.trim()?.uppercase(Locale.US)) {
+            "GET", "HEAD" -> true
+            else -> false
+        }
+
+        fun isTransientHttpStatus(statusCode: Int): Boolean =
+            statusCode == 408 || statusCode == 429 || statusCode in 502..504
+
+        fun isTransientTransportError(error: Throwable): Boolean {
+            if (error is CancellationException || error is PrivacyPolicyBlockedException || error is OfflineNetworkException) {
+                return false
+            }
+            return error is SocketTimeoutException ||
+                error is ConnectException ||
+                error is UnknownHostException ||
+                error is EOFException ||
+                error is InterruptedIOException
+        }
+    }
+}
 
 /**
  * Centralized OkHttp-layer zero-network guard enforcing [AllowedConnectionsPolicy.LOCAL_ONLY].
@@ -90,6 +146,7 @@ class StrictTransportInterceptor(
 object RegentsHttpFactory {
 
     private val globalPolicy = AtomicReference(AllowedConnectionsPolicy.CLOUD_ALLOWED)
+    private val globalNetworkPosture = AtomicReference(NetworkPosture.FAST_UNMETERED)
 
     /**
      * Single shared zero-cache base OkHttpClient so all clients share one connection pool and dispatcher.
@@ -103,6 +160,12 @@ object RegentsHttpFactory {
     }
 
     fun getGlobalConnectionsPolicy(): AllowedConnectionsPolicy = globalPolicy.get()
+
+    fun setGlobalNetworkPosture(posture: NetworkPosture) {
+        globalNetworkPosture.set(posture)
+    }
+
+    fun getGlobalNetworkPosture(): NetworkPosture = globalNetworkPosture.get()
 
     /**
      * Ephemeral zero-cache, zero-cookie, no-redirect OkHttpClient derived from [sharedBaseClient]

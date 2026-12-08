@@ -11,6 +11,7 @@ import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.EvmBalancesResponse
 import com.regentslabs.mobile.core.model.HostedOnrampSessionResponse
 import com.regentslabs.mobile.core.model.MobilePortfolioResponse
+import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.PairingCodeStatus
 import com.regentslabs.mobile.core.model.PaymentRequestListResponse
@@ -38,7 +39,9 @@ import com.regentslabs.mobile.core.model.UnifiedActivityPage
 import com.regentslabs.mobile.core.model.UpdateSpendPolicyRequest
 import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.core.model.WritingModelOrdersResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -52,6 +55,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class RegentsApiException(
     val statusCode: Int,
@@ -72,6 +76,8 @@ class RegentsApiClient(
         readTimeoutMs = 30_000L,
         followRedirects = false,
     ),
+    private val retryPolicy: RegentsRetryPolicy = RegentsRetryPolicy.DEFAULT,
+    private val networkPostureProvider: () -> NetworkPosture = { RegentsHttpFactory.getGlobalNetworkPosture() },
     private val accessTokenProvider: suspend () -> String?,
     private val idTokenProvider: suspend () -> String? = { null },
 ) {
@@ -436,9 +442,11 @@ class RegentsApiClient(
             }
         }
 
+        val upperMethod = method.uppercase()
         val requestBody = bodyJson?.toRequestBody(jsonMediaType)
-        when (method.uppercase()) {
+        when (upperMethod) {
             "GET" -> builder.get()
+            "HEAD" -> builder.head()
             "DELETE" -> if (requestBody != null) builder.delete(requestBody) else builder.delete()
             "POST" -> builder.post(requestBody ?: "{}".toRequestBody(jsonMediaType))
             "PUT" -> builder.put(requestBody ?: "{}".toRequestBody(jsonMediaType))
@@ -446,23 +454,63 @@ class RegentsApiClient(
             else -> throw IllegalArgumentException("Unsupported HTTP method: $method")
         }
 
-        client.newCall(builder.build()).execute().use { response ->
-            val responseText = response.body.string()
-            if (!response.isSuccessful) {
-                @Serializable
-                data class ErrDetail(val code: String = "", val message: String = "")
-                @Serializable
-                data class ErrEnvelope(val error: ErrDetail? = null)
-                val parsedErr = runCatching { json.decodeFromString<ErrEnvelope>(responseText).error }.getOrNull()
-                throw RegentsApiException(
-                    statusCode = response.code,
-                    message = parsedErr?.message?.takeIf { it.isNotBlank() } ?: response.message.ifBlank { "Request failed" },
-                    errorCode = parsedErr?.code?.takeIf { it.isNotBlank() },
-                    body = responseText.take(512),
-                )
-            }
-            responseText
+        val posture = networkPostureProvider()
+        if (!posture.isOnline && !url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost")) {
+            throw OfflineNetworkException()
         }
+
+        val isIdempotent = RegentsRetryPolicy.isIdempotentMethod(upperMethod)
+        val maxRetries = if (isIdempotent) retryPolicy.maxIdempotentRetries else 0
+        val callClient = if (isIdempotent) {
+            client.newBuilder()
+                .readTimeout(posture.recommendedApiReadTimeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
+        val builtRequest = builder.build()
+
+        var attempt = 0
+        while (true) {
+            val responseResult = try {
+                callClient.newCall(builtRequest).execute().use { response ->
+                    val responseText = response.body.string()
+                    if (!response.isSuccessful) {
+                        if (attempt < maxRetries && RegentsRetryPolicy.isTransientHttpStatus(response.code)) {
+                            null
+                        } else {
+                            @Serializable
+                            data class ErrDetail(val code: String = "", val message: String = "")
+                            @Serializable
+                            data class ErrEnvelope(val error: ErrDetail? = null)
+                            val parsedErr = runCatching { json.decodeFromString<ErrEnvelope>(responseText).error }.getOrNull()
+                            throw RegentsApiException(
+                                statusCode = response.code,
+                                message = parsedErr?.message?.takeIf { it.isNotBlank() } ?: response.message.ifBlank { "Request failed" },
+                                errorCode = parsedErr?.code?.takeIf { it.isNotBlank() },
+                                body = responseText.take(512),
+                            )
+                        }
+                    } else {
+                        responseText
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (apiErr: RegentsApiException) {
+                throw apiErr
+            } catch (t: Throwable) {
+                if (attempt < maxRetries && RegentsRetryPolicy.isTransientTransportError(t) && networkPostureProvider().isOnline) {
+                    null
+                } else {
+                    throw t
+                }
+            }
+            if (responseResult != null) return@withContext responseResult
+            attempt++
+            delay(retryPolicy.delayForAttemptMs(attempt))
+        }
+        error("Unreachable")
     }
 
     private fun encodePath(segment: String): String =

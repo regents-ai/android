@@ -27,6 +27,25 @@ class NavigationRouterStore(
     private val onCreateNewThread: () -> Unit,
 ) {
     private val qrDecisionInFlight = AtomicBoolean(false)
+    private val deferredLockedActions = mutableListOf<() -> Unit>()
+
+    fun flushDeferredActionsAfterUnlock() {
+        if (host.state.isAppLocked || deferredLockedActions.isEmpty()) return
+        val queued = deferredLockedActions.toList()
+        deferredLockedActions.clear()
+        queued.forEach { it() }
+    }
+
+    private fun runOrDeferWhileLocked(action: () -> Unit): Boolean {
+        if (host.state.isAppLocked) {
+            if (deferredLockedActions.size < 8) {
+                deferredLockedActions += action
+            }
+            return true
+        }
+        return false
+    }
+
     fun openModal(modal: ActiveModalSheet) = host.openModal(modal)
 
     fun dismissModal() {
@@ -51,6 +70,7 @@ class NavigationRouterStore(
     }
 
     fun handleAppDeepLink(rawUri: String) {
+        if (runOrDeferWhileLocked { handleAppDeepLink(rawUri) }) return
         when (val link = RegentsAppLink.parse(rawUri)) {
             RegentsAppLink.OpenChat -> {
                 dismissModal()
@@ -89,6 +109,7 @@ class NavigationRouterStore(
     }
 
     fun handleQrOrDeepLink(rawPayload: String) {
+        if (runOrDeferWhileLocked { handleQrOrDeepLink(rawPayload) }) return
         dismissModal()
         when (val parsed = RegentUniversalQR.parse(rawPayload)) {
             is RegentUniversalQR.Payload.BasePayment -> {
@@ -118,6 +139,7 @@ class NavigationRouterStore(
     }
 
     fun handleIncomingShareText(sharedText: String) {
+        if (runOrDeferWhileLocked { handleIncomingShareText(sharedText) }) return
         val trimmed = sharedText.trim()
         if (trimmed.isEmpty()) return
         host.emitEffect(RegentsUiEffect.SwitchTab(0))
@@ -126,6 +148,7 @@ class NavigationRouterStore(
     }
 
     fun handleIncomingProcessText(selectedText: String) {
+        if (runOrDeferWhileLocked { handleIncomingProcessText(selectedText) }) return
         val trimmed = selectedText.trim().take(8_000)
         if (trimmed.isEmpty()) return
         dismissModal()

@@ -16,6 +16,7 @@ import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
@@ -72,21 +73,22 @@ class RegentsAppViewModel(
         effects = _effects,
     )
 
-    val chatStore = ChatStore(host)
-    val cloakStore = CloakCompanionStore(
+    val chatStore: ChatStore = ChatStore(host)
+    val cloakStore: CloakCompanionStore = CloakCompanionStore(
         host = host,
         onPersistImportedThread = { thread -> chatStore.persistThread(thread) },
     )
-    val walletStore = WalletStore(
+    val walletStore: WalletStore = WalletStore(
         host = host,
         onStopActiveJobsForSignOut = { chatStore.cancelActiveJobs() },
         onRefreshCloak = { device -> cloakStore.refreshCompanionState(device) },
+        onAppUnlocked = { routerStore.flushDeferredActionsAfterUnlock() },
     )
-    val agentsStore = AgentsStore(
+    val agentsStore: AgentsStore = AgentsStore(
         host = host,
         onSaveSpendPolicy = { policy -> walletStore.saveSpendPolicy(policy) },
     )
-    val routerStore = NavigationRouterStore(
+    val routerStore: NavigationRouterStore = NavigationRouterStore(
         host = host,
         onRefreshLiveData = { walletStore.refreshAllLiveData() },
         onPairCloakDesktop = { payload -> cloakStore.pairCloakDesktop(payload) },
@@ -103,6 +105,7 @@ class RegentsAppViewModel(
 
     private var lastSyncedCloakKey: Triple<String, String, String?>? = null
     private var lastMaskWidgetsValue: Boolean? = null
+    private var hasEvaluatedInitialAppLock: Boolean = false
 
     init {
         observeAuth()
@@ -145,7 +148,14 @@ class RegentsAppViewModel(
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
                 RegentsHttpFactory.setGlobalConnectionsPolicy(prefs.privacyState.allowedConnectionsPolicy)
-                _uiState.update { it.copy(preferences = prefs) }
+                val engageColdLaunchLock = !hasEvaluatedInitialAppLock && prefs.biometricAppLockEnabled
+                hasEvaluatedInitialAppLock = true
+                _uiState.update { state ->
+                    state.copy(
+                        preferences = prefs,
+                        isAppLocked = if (engageColdLaunchLock) true else state.isAppLocked,
+                    )
+                }
 
                 val maskWidgets = prefs.privacyState.maskWidgets
                 if (lastMaskWidgetsValue != maskWidgets) {
@@ -341,7 +351,11 @@ class RegentsAppViewModel(
     fun dismissTripwireWarning() = chatStore.dismissTripwireWarning()
     fun stopChatStreaming() = chatStore.stopChatStreaming()
     fun saveLocalMemoryDoc(key: String, content: String) = chatStore.saveLocalMemoryDoc(key, content)
-    fun downloadLocalModel(modelId: String) = chatStore.downloadLocalModel(modelId)
+    fun downloadLocalModel(
+        modelId: String,
+        networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
+    ) = chatStore.downloadLocalModel(modelId, networkPolicy)
+    fun waitForWifiModelDownload(modelId: String) = chatStore.waitForWifiModelDownload(modelId)
     fun cancelLocalModelDownload() = chatStore.cancelLocalModelDownload()
     fun deleteLocalModel(modelId: String) = chatStore.deleteLocalModel(modelId)
     fun clearExitDiagnostics() = chatStore.clearExitDiagnostics()
@@ -395,7 +409,13 @@ class RegentsAppViewModel(
     }
 
     fun setBiometricAppLock(enabled: Boolean) {
-        viewModelScope.launch { container.preferencesRepository.setBiometricAppLock(enabled) }
+        viewModelScope.launch {
+            container.preferencesRepository.setBiometricAppLock(enabled)
+            if (!enabled) {
+                _uiState.update { it.copy(isAppLocked = false) }
+                routerStore.flushDeferredActionsAfterUnlock()
+            }
+        }
     }
 
     fun setReduceMotionOverride(enabled: Boolean) {

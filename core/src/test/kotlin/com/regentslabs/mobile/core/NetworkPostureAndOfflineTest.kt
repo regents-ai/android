@@ -1,12 +1,23 @@
 package com.regentslabs.mobile.core
 
+import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.HybridCascadeInput
+import com.regentslabs.mobile.core.model.HybridInferenceCascade
+import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
+import com.regentslabs.mobile.core.network.ParallelRangeDownloader
+import com.regentslabs.mobile.core.network.RegentsApiClient
+import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.network.RegentsRetryPolicy
 import com.regentslabs.mobile.core.qr.RegentsAppLink
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -129,5 +140,101 @@ class NetworkPostureAndOfflineTest {
     fun `parses Quick Settings instant chat deep link into OpenNewChat`() {
         assertEquals(RegentsAppLink.OpenNewChat, RegentsAppLink.parse("regentsmobile://chat?new=1"))
         assertEquals(RegentsAppLink.OpenChat, RegentsAppLink.parse("regentsmobile://chat"))
+    }
+
+    @Test
+    fun `retries idempotent GET on 503 but NEVER retries mutating POST (Build 23 retry policy)`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // GET /mobile/agents: 503 -> 200 (must retry and succeed)
+            server.enqueue(MockResponse.Builder().code(503).body("""{"error":{"message":"busy"}}""").build())
+            server.enqueue(MockResponse.Builder().code(200).body("""{"agents":[]}""").build())
+
+            val client = RegentsApiClient(
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                client = RegentsHttpFactory.createEphemeralClient(allowLanCleartext = true),
+                retryPolicy = RegentsRetryPolicy(maxIdempotentRetries = 2, baseDelayMs = 10L, maxDelayMs = 50L),
+                networkPostureProvider = { NetworkPosture.FAST_UNMETERED },
+                accessTokenProvider = { "test_token" },
+            )
+            val listRes = client.listAgents()
+            assertEquals(0, listRes.agents.size)
+            assertEquals(2, server.requestCount)
+
+            // POST /auth/cdp-token: 503 must NOT retry!
+            server.enqueue(MockResponse.Builder().code(503).body("""{"error":{"message":"down"}}""").build())
+            val failed = runCatching { client.createCdpToken() }.isFailure
+            assertTrue(failed)
+            assertEquals(3, server.requestCount)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `distinguishes transient 503 HEAD failure from explicit Range unsupported so checkpoints stay intact`() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse.Builder().code(503).build())
+            server.enqueue(MockResponse.Builder().code(200).addHeader("Content-Length", "1024").build())
+
+            val downloader = ParallelRangeDownloader(
+                clientFactory = { RegentsHttpFactory.createEphemeralClient(allowLanCleartext = true) },
+            )
+            val url = server.url("/model.litertlm").toString()
+            val transient = downloader.probeHeadDetailed(url)
+            assertTrue(transient is ParallelRangeDownloader.HeadProbeResult.TransientFailure)
+
+            val unsupported = downloader.probeHeadDetailed(url)
+            assertEquals(ParallelRangeDownloader.HeadProbeResult.Unsupported, unsupported)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `HybridInferenceCascade skips LAN on cellular-only and skips Tailscale and cloud when offline`() {
+        // Offline + no Wi-Fi: strictly On-Device only
+        val offlineNoWifi = HybridInferenceCascade.resolve(
+            HybridCascadeInput(
+                preferredRoute = InferenceRoute.CLOAK_DESKTOP,
+                policy = AllowedConnectionsPolicy.CLOUD_ALLOWED,
+                hasPairedCloak = true,
+                cloakConfirmed = true,
+                cloakHasLanEndpoint = true,
+                cloakHasTailscaleEndpoint = true,
+                onDeviceWeightsInstalled = true,
+                onDeviceLoadGateClear = true,
+                veniceConfigured = true,
+                isInternetOnline = false,
+                isLocalWiFiAvailable = false,
+            )
+        )
+        assertEquals(listOf(HybridRouteTier.ON_DEVICE_LITERT), offlineNoWifi.steps)
+        assertFalse(offlineNoWifi.allowTailscale)
+        assertFalse(offlineNoWifi.allowsCloud)
+
+        // Online on cellular (no local Wi-Fi): skips LAN, goes straight to Tailscale -> On-Device
+        val cellularOnly = HybridInferenceCascade.resolve(
+            HybridCascadeInput(
+                preferredRoute = InferenceRoute.CLOAK_DESKTOP,
+                policy = AllowedConnectionsPolicy.CLOUD_ALLOWED,
+                hasPairedCloak = true,
+                cloakConfirmed = true,
+                cloakHasLanEndpoint = true,
+                cloakHasTailscaleEndpoint = true,
+                onDeviceWeightsInstalled = true,
+                onDeviceLoadGateClear = true,
+                veniceConfigured = true,
+                isInternetOnline = true,
+                isLocalWiFiAvailable = false,
+            )
+        )
+        assertEquals(
+            listOf(HybridRouteTier.CLOAK_MESH_TAILSCALE, HybridRouteTier.ON_DEVICE_LITERT),
+            cellularOnly.steps,
+        )
     }
 }

@@ -69,8 +69,7 @@ object LanHostValidator {
             a == 169 && b == 254 -> true              // Link-local 169.254.0.0/16
             a == 172 && b in 16..31 -> true           // RFC 1918 172.16.0.0/12
             a == 192 && b == 168 -> true              // RFC 1918 192.168.0.0/16
-            a == 100 && b in 64..127 -> true          // CGNAT / Tailscale 100.64.0.0/10
-            else -> false
+            else -> false                             // CGNAT 100.64.0.0/10 blocked from cleartext (Tailscale must use HTTPS *.ts.net)
         }
     }
 

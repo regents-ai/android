@@ -66,12 +66,14 @@ class ChallengerRegressionTest {
             assertFalse("Expected Cloak validator to reject SSRF/spoofed URL: $url", LanHostValidator.isAllowedCloakEndpoint(url))
         }
 
+        // Build 22 parity: CGNAT 100.64.0.0/10 is blocked from cleartext HTTP (Tailscale must use HTTPS *.ts.net).
+        assertFalse(LanHostValidator.isAllowedCloakEndpoint("http://100.88.12.5:17654"))
+
         // Valid LAN IPv4, IPv6 ULA/link-local/loopback, .local, and Tailscale HTTPS must still pass.
         val valid = listOf(
             "http://192.168.1.24:17654",
             "http://10.0.0.42:17654",
             "http://172.16.4.9:17654",
-            "http://100.88.12.5:17654",
             "http://127.0.0.1:17654",
             "http://localhost:17654",
             "http://studio-mac.local:17654",
