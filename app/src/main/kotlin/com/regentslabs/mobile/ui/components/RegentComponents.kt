@@ -3,6 +3,7 @@ package com.regentslabs.mobile.ui.components
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,35 +24,46 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
@@ -61,7 +73,315 @@ import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.min
+
+/**
+ * The official Regents 5×3 geometric pixel crown mark (exact 1:1 port of iOS `RegentEmblem`).
+ * Row 0: cols 0, 2, 4. Rows 1 & 2: cols 0..4. Each cell inset by `unit * 0.025`.
+ */
+@Composable
+fun RegentEmblem(
+    modifier: Modifier = Modifier.size(width = 40.dp, height = 24.dp),
+    color: Color = LocalRegentChapter.current.key,
+) {
+    Canvas(modifier = modifier) {
+        val unit = min(size.width / 5f, size.height / 3f)
+        val originX = (size.width - unit * 5f) * 0.5f
+        val originY = (size.height - unit * 3f) * 0.5f
+        val inset = unit * 0.025f
+        val cellSize = (unit - inset * 2f).coerceAtLeast(0.5f)
+
+        for (row in 0 until 3) {
+            for (col in 0 until 5) {
+                if (row > 0 || col % 2 == 0) {
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(
+                            x = originX + col * unit + inset,
+                            y = originY + row * unit + inset,
+                        ),
+                        size = Size(cellSize, cellSize),
+                    )
+                }
+            }
+        }
+    }
+}
+
+enum class RegentDividerTone {
+    RULE,
+    BORDER,
+}
+
+/**
+ * Crisp 1dp hairline rule matching iOS `RegentDivider`:
+ * - [RegentDividerTone.RULE]: chapter key color (used between hairline rows in Chat, Wallet, Agents, Requests)
+ * - [RegentDividerTone.BORDER]: subtle 7% white hairline (used inside cards and dividers)
+ */
+@Composable
+fun RegentDivider(
+    modifier: Modifier = Modifier,
+    tone: RegentDividerTone = RegentDividerTone.RULE,
+) {
+    val color = when (tone) {
+        RegentDividerTone.RULE -> LocalRegentChapter.current.key
+        RegentDividerTone.BORDER -> RegentColors.Border
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(color),
+    )
+}
+
+/**
+ * Unboxed vertical list with chapter-colored hairline separators between rows,
+ * matching iOS `RegentHairlines`.
+ */
+@Composable
+fun <T> RegentHairlineList(
+    items: List<T>,
+    modifier: Modifier = Modifier,
+    tone: RegentDividerTone = RegentDividerTone.RULE,
+    itemContent: @Composable (index: Int, item: T) -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        items.forEachIndexed { idx, item ->
+            if (idx > 0) RegentDivider(tone = tone)
+            itemContent(idx, item)
+        }
+    }
+}
+
+/**
+ * Unboxed key-value fact row matching iOS `RegentFactRow` (12dp vertical padding, muted 14sp label, white value).
+ */
+@Composable
+fun RegentFactRow(
+    label: String,
+    modifier: Modifier = Modifier,
+    valueContent: @Composable () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = RegentType.Body14,
+            color = RegentColors.TextMuted,
+        )
+        Spacer(Modifier.width(16.dp))
+        valueContent()
+    }
+}
+
+@Composable
+fun RegentFactRow(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    RegentFactRow(label = label, modifier = modifier) {
+        Text(
+            text = value,
+            style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
+            color = RegentColors.Chrome,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Inline copyable mono label with 1.5s mint checkmark feedback (exact port of iOS `RegentCopyButton.labeled`).
+ */
+@Composable
+fun RegentCopyLabel(
+    valueToCopy: String,
+    displayLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    var copyTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
+            delay(1500L)
+            copied = false
+        }
+    }
+
+    val fg = if (copied) RegentColors.Success else RegentColors.Chrome
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable {
+                clipboard.setText(AnnotatedString(valueToCopy))
+                copied = true
+                copyTick += 1
+            }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = if (copied) "Copied" else displayLabel,
+            style = RegentType.Mono,
+            color = fg,
+            maxLines = 1,
+        )
+        Icon(
+            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+            contentDescription = "Copy $displayLabel",
+            tint = fg,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+/**
+ * Translucent circular action disc matching iOS `.regentDisc(diameter)` (white @ 15% Track fill, crisp white icon).
+ */
+@Composable
+fun RegentActionDisc(
+    icon: ImageVector,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    diameter: Dp = 48.dp,
+    iconSize: Dp = 20.dp,
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceMotion) 0.94f else 1f,
+        label = "discScale",
+    )
+
+    Box(
+        modifier = modifier
+            .scale(scale)
+            .size(diameter)
+            .clip(CircleShape)
+            .background(RegentColors.Track)
+            .let { mod ->
+                if (onClick != null) {
+                    mod.clickable(
+                        enabled = enabled,
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick,
+                    )
+                } else mod
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (enabled) RegentColors.Chrome else RegentColors.TextSubtle,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+/**
+ * Soft elliptical balance halo behind the Wallet hero numeral (exact port of iOS `RegentBalanceGlow`).
+ */
+@Composable
+fun RegentBalanceGlow(
+    modifier: Modifier = Modifier,
+    color: Color = LocalRegentChapter.current.glow,
+) {
+    Canvas(modifier = modifier.size(width = 360.dp, height = 200.dp)) {
+        val r = size.height * 0.5f
+        drawContext.canvas.save()
+        drawContext.canvas.translate(size.width * 0.5f, size.height * 0.5f)
+        drawContext.canvas.scale(size.width / size.height, 1f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    color.copy(alpha = 0.24f),
+                    color.copy(alpha = 0.08f),
+                    Color.Transparent,
+                ),
+                center = Offset.Zero,
+                radius = r,
+            ),
+            radius = r,
+            center = Offset.Zero,
+        )
+        drawContext.canvas.restore()
+    }
+}
+
+/**
+ * Segmented capsule picker matching iOS `RegentPillPicker` (chapter.key active fill + dark text, Surface inactive fill + white text).
+ */
+@Composable
+fun <T> RegentPillPicker(
+    options: List<T>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    label: (T) -> String,
+    modifier: Modifier = Modifier,
+    icon: ((T) -> ImageVector?)? = null,
+    enabled: Boolean = true,
+) {
+    val chapter = LocalRegentChapter.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            val bg = if (isSelected) chapter.key else RegentColors.Surface
+            val fg = if (isSelected) RegentColors.OnChrome else RegentColors.Chrome
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 40.dp)
+                    .clip(CircleShape)
+                    .background(bg)
+                    .clickable(enabled = enabled) { onSelect(option) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val glyph = icon?.invoke(option)
+                if (glyph != null) {
+                    Icon(
+                        imageVector = glyph,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = label(option),
+                    style = RegentType.Medium.copy(fontSize = 13.sp),
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun RegentCard(
@@ -85,6 +405,9 @@ fun RegentCard(
     )
 }
 
+/**
+ * Solid white pill CTA matching iOS `RegentPrimaryButtonStyle` (`#FFFFFF` fill, `#1C1C1C` Geist-SemiBold 16sp text).
+ */
 @Composable
 fun RegentPrimaryButton(
     text: String,
@@ -100,9 +423,15 @@ fun RegentPrimaryButton(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && !reduceMotion) 0.97f else 1f,
+        targetValue = if (pressed && enabled && !reduceMotion) 0.97f else 1f,
         label = "primaryButtonScale",
     )
+
+    val resolvedContainer = if (pressed && enabled && accentColor == RegentColors.Chrome) {
+        RegentColors.ChromePressed
+    } else {
+        accentColor
+    }
 
     Button(
         onClick = onClick,
@@ -110,12 +439,12 @@ fun RegentPrimaryButton(
         shape = CircleShape,
         interactionSource = interactionSource,
         colors = ButtonDefaults.buttonColors(
-            containerColor = accentColor,
+            containerColor = resolvedContainer,
             contentColor = contentColor,
-            disabledContainerColor = RegentColors.Track,
-            disabledContentColor = RegentColors.TextSubtle,
+            disabledContainerColor = RegentColors.PillDone,
+            disabledContentColor = RegentColors.OnChrome,
         ),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
         modifier = modifier
             .scale(scale)
             .heightIn(min = RegentDimens.ButtonMinHeight),
@@ -131,37 +460,73 @@ fun RegentPrimaryButton(
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text = text, style = RegentType.SemiBold, color = if (enabled) contentColor else RegentColors.TextSubtle)
+        Text(
+            text = text,
+            style = RegentType.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
+/**
+ * Translucent Track pill button matching iOS `RegentSecondaryButtonStyle` (`white @ 15%`, no border, `#FFFFFF` SemiBold 16sp).
+ */
 @Composable
 fun RegentSecondaryButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    loading: Boolean = false,
     icon: ImageVector? = null,
-    borderColor: Color = RegentColors.Border,
+    borderColor: Color = Color.Transparent,
     textColor: Color = RegentColors.Chrome,
 ) {
-    OutlinedButton(
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceMotion) 0.97f else 1f,
+        label = "secondaryButtonScale",
+    )
+
+    Button(
         onClick = onClick,
-        enabled = enabled,
+        enabled = enabled && !loading,
         shape = CircleShape,
-        border = BorderStroke(1.dp, borderColor),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = RegentColors.Surface,
+        interactionSource = interactionSource,
+        border = if (borderColor != Color.Transparent) BorderStroke(1.dp, borderColor) else null,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = RegentColors.Track,
             contentColor = textColor,
+            disabledContainerColor = RegentColors.Track.copy(alpha = RegentColors.Track.alpha * 0.45f),
+            disabledContentColor = textColor.copy(alpha = 0.45f),
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-        modifier = modifier.heightIn(min = RegentDimens.ButtonMinHeight),
+        modifier = modifier
+            .scale(scale)
+            .heightIn(min = RegentDimens.ButtonMinHeight),
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = textColor,
+            )
+            Spacer(Modifier.width(10.dp))
+        } else if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text = text, style = RegentType.Medium, color = textColor)
+        Text(
+            text = text,
+            style = RegentType.SemiBold,
+            color = if (enabled) textColor else textColor.copy(alpha = 0.45f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -175,7 +540,6 @@ fun RegentStatusPill(
     val mod = modifier
         .clip(CircleShape)
         .background(color.copy(alpha = RegentColors.TintFillAlpha))
-        .border(1.dp, color.copy(alpha = 0.28f), CircleShape)
         .let { if (onClick != null) it.clickable(onClick = onClick) else it }
         .padding(horizontal = 10.dp, vertical = 5.dp)
 
@@ -188,6 +552,9 @@ fun RegentStatusPill(
     )
 }
 
+/**
+ * Editorial section eyebrow matching iOS `.regentEyebrowStyle(14)` — preserves natural casing (never ALL-CAPS).
+ */
 @Composable
 fun RegentSectionEyebrow(
     text: String,
@@ -201,7 +568,7 @@ fun RegentSectionEyebrow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = text.uppercase(),
+            text = text,
             style = RegentType.Eyebrow,
             color = accent,
         )
@@ -214,21 +581,21 @@ fun RegentMetricRow(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueColor: Color = RegentColors.Prose,
+    valueColor: Color = RegentColors.Chrome,
     mono: Boolean = false,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text = label, style = RegentType.Caption, color = RegentColors.TextMuted)
+        Text(text = label, style = RegentType.Body14, color = RegentColors.TextMuted)
         Spacer(Modifier.width(12.dp))
         Text(
             text = value,
-            style = if (mono) RegentType.Mono else RegentType.Medium,
+            style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -236,50 +603,47 @@ fun RegentMetricRow(
     }
 }
 
+/**
+ * Unboxed editorial empty state matching iOS `RegentEmptyState` 1:1:
+ * Centered Display 24 title in `chapter.key`, `keyMuted` Body 16 copy (max 300dp wide),
+ * and an auto-width solid white capsule primary button. No card box, no generic icon circle.
+ */
 @Composable
 fun RegentEmptyState(
-    icon: ImageVector,
     title: String,
     message: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    icon: ImageVector? = null,
     modifier: Modifier = Modifier,
 ) {
     val chapter = LocalRegentChapter.current
-    RegentCard(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(chapter.keyTintFill),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(imageVector = icon, contentDescription = null, tint = chapter.key, modifier = Modifier.size(24.dp))
-            }
-            Spacer(Modifier.height(12.dp))
-            Text(text = title, style = RegentType.SemiBold, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = message,
-                style = RegentType.Body,
-                color = RegentColors.TextMuted,
-                textAlign = TextAlign.Center,
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(RegentDimens.Space24),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(RegentDimens.Space16),
+    ) {
+        Text(
+            text = title,
+            style = RegentType.Display,
+            color = chapter.key,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = message,
+            style = RegentType.Body,
+            color = chapter.keyMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 300.dp),
+        )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(2.dp))
+            RegentPrimaryButton(
+                text = actionLabel,
+                onClick = onAction,
             )
-            if (actionLabel != null && onAction != null) {
-                Spacer(Modifier.height(16.dp))
-                RegentPrimaryButton(
-                    text = actionLabel,
-                    onClick = onAction,
-                    accentColor = chapter.key,
-                    contentColor = RegentColors.OnAccent,
-                )
-            }
         }
     }
 }
@@ -314,7 +678,7 @@ fun QrCodeImage(
     }
 
     Surface(
-        shape = RoundedCornerShape(RegentDimens.InputRadius),
+        shape = RoundedCornerShape(RegentDimens.CardRadius),
         color = Color.White,
         modifier = modifier.size(size),
     ) {
@@ -364,41 +728,33 @@ fun RegentPrivacyCurtain(
             },
         contentAlignment = Alignment.Center,
     ) {
+        RegentBackdrop(chapter = chapter, style = RegentBackdropStyle.GLOWS)
         Column(
             modifier = Modifier.padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(chapter.keyTintFill)
-                    .border(1.dp, chapter.key.copy(alpha = 0.4f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = "Locked",
-                    tint = chapter.key,
-                    modifier = Modifier.size(30.dp),
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(text = "Regents Locked", style = RegentType.Display, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(8.dp))
+            RegentEmblem(
+                modifier = Modifier.size(width = 48.dp, height = 28.dp),
+                color = chapter.key,
+            )
+            Text(
+                text = "Regents Locked",
+                style = RegentType.Display,
+                color = chapter.key,
+                textAlign = TextAlign.Center,
+            )
             Text(
                 text = "Authenticate with biometrics or your device screen lock to reveal balances and private chats.",
                 style = RegentType.Body,
-                color = RegentColors.TextMuted,
+                color = chapter.keyMuted,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 300.dp),
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(4.dp))
             RegentPrimaryButton(
                 text = "Unlock Regents",
                 onClick = onUnlock,
-                accentColor = chapter.key,
-                contentColor = RegentColors.OnAccent,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

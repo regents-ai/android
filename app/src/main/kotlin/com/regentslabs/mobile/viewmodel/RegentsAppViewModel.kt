@@ -122,6 +122,11 @@ class RegentsAppViewModel(
                         smartAccountAddress = acct?.primarySmartAccount ?: state.smartAccountAddress,
                         authBusy = false,
                         authError = null,
+                        activeModal = if (status is RegentsAuthStatus.Authenticated && state.activeModal == ActiveModalSheet.SignIn) {
+                            null
+                        } else {
+                            state.activeModal
+                        },
                     )
                 }
                 if (status is RegentsAuthStatus.Authenticated) {

@@ -59,6 +59,7 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     account: RegentsAccountSummary,
+    isSignedIn: Boolean,
     isPreviewSession: Boolean,
     preferences: RegentsPreferences,
     biometricStatusLabel: String,
@@ -85,6 +86,7 @@ fun SettingsScreen(
     onDeleteLocalModel: (String) -> Unit,
     onClearDiagnostics: () -> Unit,
     onOpenGuardian: () -> Unit,
+    onOpenSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -114,7 +116,14 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            item { RegentsAccountCard(account = account, isPreviewSession = isPreviewSession) }
+            item {
+                RegentsAccountCard(
+                    account = account,
+                    isSignedIn = isSignedIn,
+                    isPreviewSession = isPreviewSession,
+                    onOpenSignIn = onOpenSignIn,
+                )
+            }
 
             // Exact 4-Subsystem Universal Privacy Mode State Machine (1:1 with iOS)
             item {
@@ -375,14 +384,21 @@ fun SettingsScreen(
             }
 
             item {
-                RegentSecondaryButton(
-                    text = "Sign Out",
-                    icon = Icons.AutoMirrored.Rounded.Logout,
-                    onClick = onSignOut,
-                    borderColor = RegentColors.Error.copy(alpha = 0.45f),
-                    textColor = RegentColors.Error,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (isSignedIn) {
+                    RegentSecondaryButton(
+                        text = "Sign Out",
+                        icon = Icons.AutoMirrored.Rounded.Logout,
+                        onClick = onSignOut,
+                        textColor = RegentColors.Error,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    RegentPrimaryButton(
+                        text = "Sign In",
+                        onClick = onOpenSignIn,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }

@@ -93,6 +93,8 @@ sealed interface RegentApprovalTarget {
 }
 
 sealed interface ActiveModalSheet {
+    data object SignIn : ActiveModalSheet
+    data object ThreadList : ActiveModalSheet
     data object UniversalScanner : ActiveModalSheet
     data object CommandPalette : ActiveModalSheet
     data object ModelPicker : ActiveModalSheet
@@ -207,6 +209,9 @@ data class RegentsUiState(
         get() = serverAccount
             ?: (authStatus as? RegentsAuthStatus.Authenticated)?.account
             ?: RegentsAccountSummary()
+
+    val isSignedIn: Boolean
+        get() = authStatus is RegentsAuthStatus.Authenticated
 
     val isPreviewSession: Boolean
         get() = (authStatus as? RegentsAuthStatus.Authenticated)?.isPreviewSession ?: true

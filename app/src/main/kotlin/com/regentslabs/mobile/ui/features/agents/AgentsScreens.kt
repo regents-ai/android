@@ -2,6 +2,8 @@ package com.regentslabs.mobile.ui.features.agents
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,26 +17,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -53,10 +56,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseUSDC
@@ -69,7 +75,10 @@ import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentDivider
+import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
+import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
@@ -79,17 +88,28 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
+/**
+ * Exact 1:1 visual port of Regents iOS 3.0 `AgentsTabView.swift` (Coral chapter `#EB7D81`):
+ * Unboxed sections separated by crisp Coral eyebrows & 1dp Coral hairlines:
+ * `Techtree -> Tweet Writer`, `Cloak Desktop -> Find screenshots`, and ranked `Base wallets` rows.
+ */
 @Composable
 fun AgentsTabScreen(
+    isSignedIn: Boolean,
     agents: List<AgentRecord>,
     globalSpendPolicy: RegentSpendPolicy,
     agentPolicies: Map<String, RegentSpendPolicy>,
     pairedCloak: CloakPairedDevice?,
     writingOrdersCount: Int,
     hideBalances: Boolean,
+    onOpenSignIn: () -> Unit,
     onOpenPairAgent: () -> Unit,
     onOpenScanner: () -> Unit,
+    onSendUsdcToAgent: (AgentRecord) -> Unit,
     onOpenSpendPolicy: (AgentRecord?) -> Unit,
     onToggleAgentPause: (AgentRecord) -> Unit,
     onDeleteAgent: (AgentRecord) -> Unit,
@@ -99,130 +119,251 @@ fun AgentsTabScreen(
     val chapter = LocalRegentChapter.current
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        // 1. Techtree -> Tweet Writer (Unboxed hairline row)
         item {
-            RegentCard(borderColor = chapter.key.copy(alpha = 0.28f)) {
-                RegentSectionEyebrow(text = "Autonomous Agents · SIWA", accent = chapter.key)
-                Spacer(Modifier.height(6.dp))
-                Text(text = "${agents.size} Paired Agent${if (agents.size == 1) "" else "s"}", style = RegentType.Title)
-                Spacer(Modifier.height(4.dp))
-                Text(text = globalSpendPolicy.humanRuleSummary, style = RegentType.Caption)
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    RegentPrimaryButton(
-                        text = "Pair Agent",
-                        icon = Icons.Rounded.Add,
-                        onClick = onOpenPairAgent,
-                        accentColor = chapter.key,
-                        contentColor = RegentColors.OnAccent,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RegentSecondaryButton(
-                        text = "Guardrails",
-                        icon = Icons.Rounded.Security,
-                        onClick = { onOpenSpendPolicy(null) },
-                    )
-                    IconButton(onClick = onOpenScanner) {
-                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Scan Agent QR", tint = chapter.key)
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RegentSectionEyebrow(text = "Techtree", accent = chapter.key)
+                AgentsLinkRow(
+                    title = "Tweet Writer",
+                    icon = Icons.Rounded.EditNote,
+                    onClick = onOpenWritingTraining,
+                )
             }
         }
 
+        // 2. Cloak Desktop -> Find screenshots (Unboxed hairline row)
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                RegentCard(onClick = onOpenScreenshotSearch, contentPadding = PaddingValues(14.dp), modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.ImageSearch, contentDescription = null, tint = chapter.key, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Screenshot Search", style = RegentType.SemiBold)
-                    Text(text = pairedCloak?.deviceName ?: "Pair Cloak Desktop", style = RegentType.Caption)
-                }
-
-                RegentCard(onClick = onOpenWritingTraining, contentPadding = PaddingValues(14.dp), modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.EditNote, contentDescription = null, tint = chapter.key, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Writing Models", style = RegentType.SemiBold)
-                    Text(
-                        text = if (writingOrdersCount > 0) "$writingOrdersCount Techtree order(s)" else "Train personal style",
-                        style = RegentType.Caption,
-                    )
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
+                AgentsLinkRow(
+                    title = "Find screenshots",
+                    icon = Icons.Rounded.ImageSearch,
+                    onClick = onOpenScreenshotSearch,
+                )
             }
         }
 
-        item { RegentSectionEyebrow(text = "Paired Agents", accent = chapter.key) }
-
-        if (agents.isEmpty()) {
+        // 3. Base wallets (Signed-out / Empty / Ranked Hairline Rows)
+        if (!isSignedIn) {
             item {
                 RegentEmptyState(
-                    icon = Icons.Rounded.SmartToy,
-                    title = "No paired agents yet",
-                    message = "Scan an agent's SIWA QR code or issue an 8-character pairing code to authorize scoped Base USDC guardrails.",
+                    title = "Agent wallets",
+                    message = "Sign in to pair a Regent agent, track its Base balance, and receive its payment requests.",
+                    actionLabel = "Sign In",
+                    onAction = onOpenSignIn,
+                )
+            }
+        } else if (agents.isEmpty()) {
+            item {
+                RegentEmptyState(
+                    title = "Pair your first agent",
+                    message = "Connect an agent with a one-time SIWA code. You can also watch a Base address from the Add menu.",
                     actionLabel = "Pair an Agent",
                     onAction = onOpenPairAgent,
                 )
             }
         } else {
-            items(agents, key = { it.id }) { agent ->
-                val policy = agentPolicies[agent.id] ?: globalSpendPolicy
-                val isPaused = policy.isPaused || agent.status.equals("paused", ignoreCase = true)
-
-                RegentCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "${agent.name} · ${agent.agentKind.displayName}", style = RegentType.SemiBold)
-                            if (agent.walletAddress.isNotBlank()) {
-                                Text(
-                                    text = EvmAddress.parse(agent.walletAddress)?.shortened ?: agent.walletAddress,
-                                    style = RegentType.Mono,
-                                    color = RegentColors.TextMuted,
-                                )
-                            }
-                        }
-                        RegentStatusPill(
-                            label = if (isPaused) "PAUSED" else agent.effectiveTrustLabel.uppercase(),
-                            color = if (isPaused) RegentColors.Warning else RegentColors.Success,
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RegentSectionEyebrow(text = "Base wallets", accent = chapter.key)
+                    RegentHairlineList(items = agents) { idx, agent ->
+                        val policy = agentPolicies[agent.id] ?: globalSpendPolicy
+                        AgentRankedHairlineRow(
+                            agent = agent,
+                            rank = idx + 1,
+                            policy = policy,
+                            hideBalances = hideBalances,
+                            onSendUsdc = { onSendUsdcToAgent(agent) },
+                            onSpendGuardrails = { onOpenSpendPolicy(agent) },
+                            onTogglePause = { onToggleAgentPause(agent) },
+                            onRemove = { onDeleteAgent(agent) },
                         )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Text(text = policy.humanRuleSummary, style = RegentType.Caption)
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Daily guardrail usage", style = RegentType.Caption)
-                        Text(
-                            text = if (hideBalances) "••••" else "${policy.spentToday.formattedDollars()} / ${policy.dailyAutoApproveLimit.formattedDollars()}",
-                            style = RegentType.Mono,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { policy.dailyUtilizationFraction },
-                        color = chapter.key,
-                        trackColor = RegentColors.Track,
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onOpenSpendPolicy(agent) }) { Text("Spend guardrails", color = chapter.key) }
-                        Row {
-                            IconButton(onClick = { onToggleAgentPause(agent) }) {
-                                Icon(
-                                    imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                    contentDescription = if (isPaused) "Resume agent" else "Pause agent",
-                                    tint = RegentColors.Prose,
-                                )
-                            }
-                            IconButton(onClick = { onDeleteAgent(agent) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove agent", tint = RegentColors.Error)
-                            }
-                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentsLinkRow(
+    title: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = chapter.key,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = title,
+                style = RegentType.Body,
+                color = chapter.key,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = RegentColors.TextMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        RegentDivider(tone = RegentDividerTone.RULE)
+    }
+}
+
+/**
+ * Exact 1:1 port of iOS `AgentRowView` (`AgentsTabView.swift`):
+ * `01` Coral-muted rank | Coral Display agent name + Mint `Paired` + mono address + guardrail caption | Coral Numeral balance + `USDC` + `⋯` menu.
+ */
+@Composable
+private fun AgentRankedHairlineRow(
+    agent: AgentRecord,
+    rank: Int,
+    policy: RegentSpendPolicy,
+    hideBalances: Boolean,
+    onSendUsdc: () -> Unit,
+    onSpendGuardrails: () -> Unit,
+    onTogglePause: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isPaused = policy.isPaused || agent.status.equals("paused", ignoreCase = true)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSpendGuardrails)
+            .padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            text = String.format(Locale.US, "%02d", rank),
+            style = RegentType.EyebrowSmall.copy(fontSize = 15.sp),
+            color = chapter.keyMuted,
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = agent.name,
+                style = RegentType.DisplayItem,
+                color = chapter.key,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = agent.effectiveTrustLabel,
+                    style = RegentType.Medium.copy(fontSize = 13.sp),
+                    color = if (agent.isPaired) RegentColors.Success else RegentColors.TextMuted,
+                )
+                if (agent.walletAddress.isNotBlank()) {
+                    Text(
+                        text = EvmAddress.parse(agent.walletAddress)?.shortened ?: agent.walletAddress,
+                        style = RegentType.MonoSmall.copy(fontSize = 12.sp),
+                        color = RegentColors.TextMuted,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = if (isPaused) {
+                    "Guardrail · Paused"
+                } else {
+                    "Guardrail · ${policy.dailyAutoApproveLimit.formattedDollars()}/day"
+                },
+                style = RegentType.MonoSmall,
+                color = if (isPaused) RegentColors.Warning else RegentColors.TextMuted,
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = when {
+                    hideBalances -> "••••"
+                    agent.balanceUsdc != null -> agent.balanceUsdc!!.formattedDollars()
+                    else -> "—"
+                },
+                style = RegentType.NumeralRow,
+                color = chapter.key,
+                maxLines = 1,
+            )
+            Text(
+                text = "USDC",
+                style = RegentType.MonoSmall.copy(fontSize = 10.sp),
+                color = RegentColors.TextMuted,
+            )
+        }
+
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "Actions for ${agent.name}",
+                    tint = RegentColors.Chrome,
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                modifier = Modifier.background(RegentColors.Surface),
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Send Base USDC", style = RegentType.Body14, color = RegentColors.Chrome) },
+                    leadingIcon = { Icon(Icons.Rounded.NorthEast, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onSendUsdc() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Spend Guardrails", style = RegentType.Body14, color = RegentColors.Chrome) },
+                    leadingIcon = { Icon(Icons.Rounded.Speed, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onSpendGuardrails() },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isPaused) "Resume Agent" else "Pause Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
+                    leadingIcon = { Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onTogglePause() },
+                )
+                if (agent.walletAddress.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = { Text("Copy Base Address", style = RegentType.Body14, color = RegentColors.Chrome) },
+                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; clipboard.setText(AnnotatedString(agent.walletAddress)) },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Remove Agent", style = RegentType.Body14, color = RegentColors.Error) },
+                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = RegentColors.Error, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onRemove() },
+                )
             }
         }
     }
@@ -246,7 +387,7 @@ fun PairAgentSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -257,15 +398,15 @@ fun PairAgentSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            RegentSectionEyebrow(text = "SIWA Agent Pairing", accent = chapter.key)
-            Text(text = "Pair an autonomous agent with your Regents wallet", style = RegentType.Title)
+            RegentSectionEyebrow(text = "Pair Agent", accent = chapter.key)
+            Text(text = "Connect an agent with a one-time SIWA code", style = RegentType.Display, color = chapter.key)
 
             OutlinedTextField(
                 value = codeInput,
                 onValueChange = { codeInput = it.uppercase() },
                 label = { Text("Enter 8-char code (e.g. ABCD-EFGH)") },
                 singleLine = true,
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
+                shape = RoundedCornerShape(RegentDimens.CardRadius),
                 modifier = Modifier.fillMaxWidth(),
             )
             RegentPrimaryButton(
@@ -273,13 +414,11 @@ fun PairAgentSheet(
                 loading = isBusy,
                 enabled = codeInput.trim().length >= 8,
                 onClick = { onConfirmCode(codeInput.trim()) },
-                accentColor = chapter.key,
-                contentColor = RegentColors.OnAccent,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            RegentCard(containerColor = RegentColors.Bg) {
-                RegentSectionEyebrow(text = "Or Issue a New Pairing Code", accent = RegentColors.TextMuted)
+            RegentCard {
+                RegentSectionEyebrow(text = "Or generate a pairing code", accent = chapter.key)
                 Spacer(Modifier.height(8.dp))
                 if (generatedCode != null) {
                     Column(
@@ -295,9 +434,9 @@ fun PairAgentSheet(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("Agent name (e.g. Muse Research)") },
+                        label = { Text("Agent name (e.g. Muse Alpha)") },
                         singleLine = true,
-                        shape = RoundedCornerShape(RegentDimens.InputRadius),
+                        shape = RoundedCornerShape(RegentDimens.CardRadius),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -312,7 +451,7 @@ fun PairAgentSheet(
                     }
                     Spacer(Modifier.height(10.dp))
                     RegentSecondaryButton(
-                        text = "Generate Pairing Code",
+                        text = "Generate 10-Minute Pairing Code",
                         enabled = !isBusy,
                         onClick = { onGenerateCode(nameInput.trim(), selectedKind) },
                         modifier = Modifier.fillMaxWidth(),
@@ -350,7 +489,7 @@ fun AgentSpendPolicySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -365,7 +504,7 @@ fun AgentSpendPolicySheet(
                 text = agent?.let { "Guardrails · ${it.name}" } ?: "Global Spend Guardrails",
                 accent = chapter.key,
             )
-            Text(text = previewPolicy.humanRuleSummary, style = RegentType.Caption, color = chapter.key)
+            Text(text = previewPolicy.humanRuleSummary, style = RegentType.Body14, color = chapter.keyMuted)
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RegentSpendPolicy.allPresets.forEach { preset ->
@@ -399,7 +538,7 @@ fun AgentSpendPolicySheet(
                 label = { Text("Daily auto-approve limit (USDC)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
+                shape = RoundedCornerShape(RegentDimens.CardRadius),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -408,7 +547,7 @@ fun AgentSpendPolicySheet(
                 label = { Text("Require biometrics above (USDC)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
-                shape = RoundedCornerShape(RegentDimens.InputRadius),
+                shape = RoundedCornerShape(RegentDimens.CardRadius),
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -417,8 +556,6 @@ fun AgentSpendPolicySheet(
                 loading = isSaving,
                 enabled = BaseUSDC.parse(dailyText) != null && BaseUSDC.parse(biometricText) != null,
                 onClick = { onSave(previewPolicy) },
-                accentColor = chapter.key,
-                contentColor = RegentColors.OnAccent,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -450,7 +587,7 @@ fun ScreenshotSearchScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome) }
-                Text("Cloak Screenshot Search", style = RegentType.Title)
+                Text("Find screenshots", style = RegentType.NavTitle)
             }
             if (pairedDevice != null) {
                 TextButton(onClick = onRefreshFolders) { Text("Folders", color = chapter.key) }
@@ -458,11 +595,10 @@ fun ScreenshotSearchScreen(
         }
 
         if (pairedDevice == null) {
-            Box(Modifier.padding(16.dp)) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 RegentEmptyState(
-                    icon = Icons.Rounded.ImageSearch,
                     title = "No paired Cloak Desktop",
-                    message = "Pair Cloak Desktop from the Chat Cloak Deck to semantically search desktop screenshots over private LAN/Tailscale.",
+                    message = "Pair Cloak Desktop from the Chat Cloak Deck to privately search desktop screenshots over LAN or Tailscale.",
                 )
             }
             return
@@ -479,7 +615,7 @@ fun ScreenshotSearchScreen(
                     placeholder = { Text("Search desktop screenshots…", style = RegentType.Caption) },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = chapter.key) },
                     singleLine = true,
-                    shape = RoundedCornerShape(RegentDimens.InputRadius),
+                    shape = RoundedCornerShape(RegentDimens.CardRadius),
                     modifier = Modifier.weight(1f),
                 )
                 RegentPrimaryButton(
@@ -487,8 +623,6 @@ fun ScreenshotSearchScreen(
                     loading = isSearching,
                     enabled = query.isNotBlank(),
                     onClick = { onSearch(query.trim(), selectedFolderId) },
-                    accentColor = chapter.key,
-                    contentColor = RegentColors.OnAccent,
                 )
             }
 
@@ -541,7 +675,7 @@ fun ScreenshotSearchScreen(
                                 )
                             } else {
                                 RegentSecondaryButton(
-                                    text = "Load Private Preview (<1.48 MB)",
+                                    text = "Load Private Preview",
                                     onClick = { onLoadPreview(session.id, res.id) },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -574,45 +708,42 @@ fun WritingModelTrainingScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome) }
-                Text("Writing Model Training", style = RegentType.Title)
+                Text("Tweet Writer", style = RegentType.NavTitle)
             }
             TextButton(onClick = onRefresh) { Text("Refresh", color = chapter.key) }
         }
 
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             item {
                 RegentCard {
-                    RegentSectionEyebrow("Techtree First-Party Fine-Tuning", accent = chapter.key)
+                    RegentSectionEyebrow("Techtree writing model", accent = chapter.key)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Start a `tweet-writer-v5` writing style adapter order on $siteHost (authenticated with Privy-Id-Token). Upload samples and complete payment on your verified Techtree order page.",
-                        style = RegentType.Body,
+                        text = "Start a tweet-writer-v5 writing adapter order on $siteHost. Upload samples and complete checkout on your verified Techtree page.",
+                        style = RegentType.Body14,
                         color = RegentColors.TextMuted,
                     )
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                     RegentPrimaryButton(
                         text = "Start Writing Model Draft",
                         loading = isBusy,
                         onClick = onCreateDraftOrder,
-                        accentColor = chapter.key,
-                        contentColor = RegentColors.OnAccent,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
-            item { RegentSectionEyebrow("Your Techtree Orders (${orders.size})", accent = chapter.key) }
+            item { RegentSectionEyebrow("Your Techtree orders (${orders.size})", accent = chapter.key) }
 
             if (orders.isEmpty()) {
                 item {
                     RegentEmptyState(
-                        icon = Icons.Rounded.EditNote,
-                        title = "No writing model orders yet",
-                        message = "Draft and active Techtree writing orders appear here across all 13 training stages.",
+                        title = "No writing model orders",
+                        message = "Draft and active Techtree writing orders appear here across all training stages.",
                     )
                 }
             } else {
@@ -621,7 +752,7 @@ fun WritingModelTrainingScreen(
                     RegentCard {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(order.handle ?: (order.product ?: "Writing Model"), style = RegentType.SemiBold)
-                            RegentStatusPill(order.stageLabel.uppercase(), color = chapter.key)
+                            RegentStatusPill(order.stageLabel, color = chapter.key)
                         }
                         Spacer(Modifier.height(6.dp))
                         RegentMetricRow("Order ID", order.id.take(14), mono = true)

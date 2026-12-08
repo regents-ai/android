@@ -1,40 +1,38 @@
 package com.regentslabs.mobile.ui.features.auth
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -46,34 +44,46 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentCopyLabel
+import com.regentslabs.mobile.ui.components.RegentDivider
+import com.regentslabs.mobile.ui.components.RegentDividerTone
+import com.regentslabs.mobile.ui.components.RegentEmblem
+import com.regentslabs.mobile.ui.components.RegentPillPicker
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
-import com.regentslabs.mobile.ui.theme.RegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
 
-enum class AuthInputMode {
-    OVERVIEW,
-    EMAIL,
-    SMS,
+enum class AuthOtpMethod(val label: String) {
+    EMAIL("Email"),
+    SMS("SMS"),
 }
 
+/**
+ * Exact 1:1 port of Regents iOS 3.0 `SignInView.swift` presented as a dark modal sheet
+ * over `RegentBackdrop(.glows)` — centered `RegentEmblem` crown, chapter-colored Display title,
+ * solid white primary CTA, translucent Track secondary CTA, single QR scan card,
+ * and segmented Email/SMS one-time code entry.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SignInScreen(
+fun SignInSheet(
     privyConfigured: Boolean,
     isBusy: Boolean,
     otpSentTarget: String?,
@@ -87,217 +97,378 @@ fun SignInScreen(
     onScanQr: () -> Unit,
     onContinueLocalSession: () -> Unit,
     onResetOtp: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
-    val chapter = RegentChapter.LILAC
-    var mode by remember { mutableStateOf(AuthInputMode.OVERVIEW) }
-    var contactInput by remember { mutableStateOf("") }
+    val chapter = LocalRegentChapter.current
+    var method by remember { mutableStateOf(AuthOtpMethod.EMAIL) }
+    var identifier by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
+    var previewCodeSent by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        RegentBackdrop(chapter = chapter, style = RegentBackdropStyle.FIELD)
+    val showsForm = privyConfigured || BuildConfig.DEBUG
+    val codeSent = otpSentTarget != null || previewCodeSent
 
-        Column(
+    val stepTitle = when {
+        !codeSent -> "Sign in to Regents"
+        !privyConfigured && BuildConfig.DEBUG -> "Verification preview"
+        method == AuthOtpMethod.EMAIL -> "Check your email"
+        else -> "Check your messages"
+    }
+    val instructions = when {
+        !codeSent -> "Open your Base smart account in seconds with Google, Passkey, QR, or a one-time code."
+        !privyConfigured && BuildConfig.DEBUG -> "Enter any six-digit code to open your preview workspace."
+        else -> "Enter the six-digit code sent to ${otpSentTarget ?: identifier}."
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RegentColors.Bg,
+        scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
+    ) {
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius)),
         ) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(chapter.keyTintFill)
-                        .border(1.dp, chapter.key.copy(alpha = 0.45f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = chapter.key, modifier = Modifier.size(22.dp))
-                }
-                RegentStatusPill(label = "REGENTS 3.0", color = chapter.key)
-            }
-
-            Text(text = "Private AI & Base USDC for your agents.", style = RegentType.Display)
-            Text(
-                text = "Run private chat on-device or over Cloak Desktop, manage Base USDC vaults, and approve SIWA agent spending with biometrics.",
-                style = RegentType.Body,
-                color = RegentColors.TextMuted,
+            RegentBackdrop(
+                chapter = chapter,
+                style = RegentBackdropStyle.GLOWS,
+                modifier = Modifier.matchParentSize(),
             )
 
-            errorMessage?.let { err ->
-                RegentCard(
-                    containerColor = RegentColors.Error.copy(alpha = 0.12f),
-                    borderColor = RegentColors.Error.copy(alpha = 0.35f),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                // Sheet Top Toolbar ("Close" on leading edge — matching iOS NavigationStack cancellationAction)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = err, style = RegentType.Body, color = RegentColors.Error)
-                }
-            }
-
-            when (mode) {
-                AuthInputMode.OVERVIEW -> {
-                    RegentCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            RegentSectionEyebrow(text = "Sign In", accent = chapter.key)
-                            RegentPrimaryButton(
-                                text = "Sign in with Passkey",
-                                icon = Icons.Rounded.Fingerprint,
-                                loading = isBusy,
-                                onClick = onPasskeySignIn,
-                                accentColor = chapter.key,
-                                contentColor = RegentColors.OnAccent,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            RegentSecondaryButton(
-                                text = "Continue with Google",
-                                icon = Icons.Rounded.AccountCircle,
-                                enabled = !isBusy,
-                                onClick = onGoogleSignIn,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                RegentSecondaryButton(
-                                    text = "Email",
-                                    icon = Icons.Rounded.Email,
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        onResetOtp(); contactInput = ""; otpCode = ""; mode = AuthInputMode.EMAIL
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                RegentSecondaryButton(
-                                    text = "SMS",
-                                    icon = Icons.Rounded.Phone,
-                                    enabled = !isBusy,
-                                    onClick = {
-                                        onResetOtp(); contactInput = ""; otpCode = ""; mode = AuthInputMode.SMS
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            RegentSecondaryButton(
-                                text = "Scan QR Code",
-                                icon = Icons.Rounded.QrCodeScanner,
-                                enabled = !isBusy,
-                                onClick = onScanQr,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-
-                    if (!privyConfigured) {
-                        RegentCard(
-                            containerColor = RegentColors.SurfaceElevated,
-                            borderColor = chapter.key.copy(alpha = 0.25f),
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                RegentSectionEyebrow(text = "Local Build Configuration", accent = RegentColors.Warning)
-                                Text(
-                                    text = "Add regents.privyAppId and regents.privyClientId in local.properties to enable live Privy sessions. You can still launch the full local-first workspace now.",
-                                    style = RegentType.Caption,
-                                    color = RegentColors.TextMuted,
-                                )
-                                RegentPrimaryButton(
-                                    text = "Get started",
-                                    onClick = onContinueLocalSession,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
+                    TextButton(onClick = onDismiss, enabled = !isBusy) {
+                        Text(
+                            text = "Close",
+                            style = RegentType.Medium,
+                            color = RegentColors.Chrome,
+                        )
                     }
                 }
 
-                AuthInputMode.EMAIL, AuthInputMode.SMS -> {
-                    val isEmail = mode == AuthInputMode.EMAIL
-                    RegentCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RegentSectionEyebrow(
-                                    text = if (isEmail) "Email Verification" else "SMS Verification",
-                                    accent = chapter.key,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { onResetOtp(); mode = AuthInputMode.OVERVIEW }) {
-                                    Text("Back", color = RegentColors.TextMuted)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp)
+                        .padding(top = 8.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    // Centered Hero (UNBOXED — exact SignInView.swift)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RegentEmblem(
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .size(width = 40.dp, height = 24.dp),
+                            color = chapter.key,
+                        )
+                        Text(
+                            text = stepTitle,
+                            style = RegentType.Display,
+                            color = chapter.key,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = instructions,
+                            style = RegentType.Body,
+                            color = chapter.keyMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 300.dp),
+                        )
+                    }
+
+                    if (showsForm) {
+                        if (codeSent) {
+                            // 6-digit verification step
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                RegentCard(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "Verification code",
+                                        style = RegentType.Medium.copy(fontSize = 14.sp),
+                                        color = chapter.key,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                                            .background(RegentColors.Bg)
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                    ) {
+                                        if (otpCode.isEmpty()) {
+                                            Text(
+                                                text = "000000",
+                                                style = RegentType.Mono.copy(fontSize = 22.sp, letterSpacing = 4.sp),
+                                                color = RegentColors.TextSubtle,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = otpCode,
+                                            onValueChange = { otpCode = it.filter(Char::isDigit).take(6) },
+                                            enabled = !isBusy,
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            textStyle = RegentType.Mono.copy(
+                                                fontSize = 22.sp,
+                                                letterSpacing = 4.sp,
+                                                color = RegentColors.Prose,
+                                            ),
+                                            cursorBrush = SolidColor(chapter.key),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
                                 }
-                            }
-                            OutlinedTextField(
-                                value = contactInput,
-                                onValueChange = { contactInput = it },
-                                label = { Text(if (isEmail) "Email address" else "Phone number (+1…)") },
-                                singleLine = true,
-                                enabled = otpSentTarget == null && !isBusy,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Phone,
-                                ),
-                                shape = RoundedCornerShape(RegentDimens.InputRadius),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = chapter.key,
-                                    unfocusedBorderColor = RegentColors.Border,
-                                    focusedTextColor = RegentColors.Chrome,
-                                    unfocusedTextColor = RegentColors.Chrome,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (otpSentTarget != null) {
-                                Text("Enter the 6-digit code sent to $otpSentTarget", style = RegentType.Caption, color = RegentColors.Success)
-                                OutlinedTextField(
-                                    value = otpCode,
-                                    onValueChange = { otpCode = it.filter { c -> c.isDigit() }.take(6) },
-                                    label = { Text("6-digit verification code") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    shape = RoundedCornerShape(RegentDimens.InputRadius),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = chapter.key,
-                                        unfocusedBorderColor = RegentColors.Border,
-                                        focusedTextColor = RegentColors.Chrome,
-                                        unfocusedTextColor = RegentColors.Chrome,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+
                                 RegentPrimaryButton(
-                                    text = "Sign in",
+                                    text = "Verify & Open Wallet",
                                     loading = isBusy,
                                     enabled = otpCode.length == 6,
                                     onClick = {
-                                        if (isEmail) onVerifyEmailOtp(contactInput.trim(), otpCode)
-                                        else onVerifySmsOtp(contactInput.trim(), otpCode)
+                                        if (!privyConfigured && BuildConfig.DEBUG) {
+                                            onContinueLocalSession()
+                                        } else if (method == AuthOtpMethod.EMAIL) {
+                                            onVerifyEmailOtp(identifier.trim(), otpCode)
+                                        } else {
+                                            onVerifySmsOtp(identifier.trim(), otpCode)
+                                        }
                                     },
-                                    accentColor = chapter.key,
-                                    contentColor = RegentColors.OnAccent,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                            } else {
-                                RegentPrimaryButton(
-                                    text = "Send verification code",
-                                    loading = isBusy,
-                                    enabled = contactInput.isNotBlank(),
+
+                                RegentSecondaryButton(
+                                    text = "Use a different ${if (method == AuthOtpMethod.EMAIL) "email address" else "number"}",
+                                    enabled = !isBusy,
                                     onClick = {
-                                        if (isEmail) onSendEmailOtp(contactInput.trim())
-                                        else onSendSmsOtp(contactInput.trim())
+                                        previewCodeSent = false
+                                        otpCode = ""
+                                        onResetOtp()
                                     },
-                                    accentColor = chapter.key,
-                                    contentColor = RegentColors.OnAccent,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            // Instant Auth Stack (UNBOXED — white primary + Track secondary + QR card)
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                RegentPrimaryButton(
+                                    text = if (isBusy) "Signing in…" else "Continue with Google",
+                                    icon = Icons.Rounded.AccountCircle,
+                                    loading = isBusy,
+                                    onClick = {
+                                        if (privyConfigured) onGoogleSignIn() else onContinueLocalSession()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                RegentSecondaryButton(
+                                    text = "Continue with Passkey",
+                                    icon = Icons.Rounded.Key,
+                                    enabled = !isBusy,
+                                    onClick = {
+                                        if (privyConfigured) onPasskeySignIn() else onContinueLocalSession()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+
+                                ScanQrRowCard(
+                                    enabled = !isBusy,
+                                    onClick = onScanQr,
+                                )
+                            }
+
+                            // "─── or use a one-time code ───"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                RegentDivider(
+                                    tone = RegentDividerTone.BORDER,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "or use a one-time code",
+                                    style = RegentType.Caption,
+                                    color = RegentColors.TextMuted,
+                                )
+                                RegentDivider(
+                                    tone = RegentDividerTone.BORDER,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+
+                            // Segmented Email / SMS + Single Card Input + Send Code
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                RegentPillPicker(
+                                    options = AuthOtpMethod.entries,
+                                    selected = method,
+                                    onSelect = {
+                                        method = it
+                                        identifier = ""
+                                        onResetOtp()
+                                    },
+                                    label = { it.label },
+                                    icon = { if (it == AuthOtpMethod.EMAIL) Icons.Rounded.Email else Icons.Rounded.Sms },
+                                    enabled = !isBusy,
+                                )
+
+                                RegentCard(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = if (method == AuthOtpMethod.EMAIL) "Email address" else "Phone number with country code",
+                                        style = RegentType.Medium.copy(fontSize = 14.sp),
+                                        color = chapter.key,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (identifier.isEmpty()) {
+                                            Text(
+                                                text = if (method == AuthOtpMethod.EMAIL) "you@example.com" else "+15551234567",
+                                                style = RegentType.Body,
+                                                color = RegentColors.TextSubtle,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = identifier,
+                                            onValueChange = { identifier = it },
+                                            enabled = !isBusy,
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = if (method == AuthOtpMethod.EMAIL) KeyboardType.Email else KeyboardType.Phone,
+                                            ),
+                                            textStyle = RegentType.Body.copy(color = RegentColors.Prose),
+                                            cursorBrush = SolidColor(chapter.key),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+
+                                RegentSecondaryButton(
+                                    text = "Send Code",
+                                    loading = isBusy,
+                                    enabled = !isBusy && identifier.trim().isNotEmpty(),
+                                    onClick = {
+                                        if (!privyConfigured && BuildConfig.DEBUG) {
+                                            previewCodeSent = true
+                                        } else if (method == AuthOtpMethod.EMAIL) {
+                                            onSendEmailOtp(identifier.trim())
+                                        } else {
+                                            onSendSmsOtp(identifier.trim())
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
+                    } else {
+                        // Production build without Privy configured — mirrors iOS SignInView.swift lines 61-66
+                        RegentCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Build,
+                                    contentDescription = null,
+                                    tint = RegentColors.Warning,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Wallet sign-in unavailable",
+                                    style = RegentType.DisplayItem,
+                                    color = RegentColors.Warning,
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "This build needs Privy and Coinbase project settings to open a wallet. You can still use chat or scan a Cloak QR.",
+                                style = RegentType.Body14,
+                                color = RegentColors.TextMuted,
+                            )
+                        }
+                        ScanQrRowCard(enabled = !isBusy, onClick = onScanQr)
+                    }
+
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            style = RegentType.Body14,
+                            color = RegentColors.Error,
+                        )
                     }
                 }
             }
+        }
+    }
+}
 
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Keys stay protected inside Android Keystore & Privy TEE. Zero cloud chat retention.",
-                style = RegentType.Caption,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
+@Composable
+private fun ScanQrRowCard(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    RegentCard(
+        contentPadding = PaddingValues(12.dp),
+        onClick = if (enabled) onClick else null,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(chapter.keyTintFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCodeScanner,
+                    contentDescription = null,
+                    tint = chapter.key,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Scan QR from Cloak or regents.sh",
+                    style = RegentType.SemiBold.copy(fontSize = 15.sp),
+                    color = RegentColors.Chrome,
+                )
+                Text(
+                    text = "Link a desktop session, Cloak Desktop, or agent instantly",
+                    style = RegentType.Caption,
+                    color = RegentColors.TextMuted,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = RegentColors.TextMuted,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -306,15 +477,38 @@ fun SignInScreen(
 @Composable
 fun RegentsAccountCard(
     account: RegentsAccountSummary,
+    isSignedIn: Boolean,
     isPreviewSession: Boolean,
+    onOpenSignIn: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val chapter = LocalRegentChapter.current
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     val address = EvmAddress.parse(account.primarySmartAccount)
 
     RegentCard(modifier = modifier.fillMaxWidth()) {
+        if (!isSignedIn) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RegentSectionEyebrow(text = "Regents Account", accent = chapter.key)
+                    Text(
+                        text = "Sign in to sync your Base smart account and agents.",
+                        style = RegentType.Body14,
+                        color = RegentColors.TextMuted,
+                    )
+                }
+                Spacer(Modifier.size(12.dp))
+                RegentPrimaryButton(
+                    text = "Sign In",
+                    onClick = onOpenSignIn,
+                )
+            }
+            return@RegentCard
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -327,8 +521,8 @@ fun RegentsAccountCard(
                 Text(text = account.formattedHandle, style = RegentType.Caption)
             }
             RegentStatusPill(
-                label = if (isPreviewSession) "LOCAL WORKSPACE" else "VERIFIED",
-                color = if (isPreviewSession) RegentColors.Warning else RegentColors.Success,
+                label = if (isPreviewSession) "Preview" else "Verified",
+                color = if (isPreviewSession) chapter.key else RegentColors.Success,
             )
         }
 
@@ -356,26 +550,12 @@ fun RegentsAccountCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(RegentColors.Bg)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Key, contentDescription = null, tint = chapter.key, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(text = address.shortened, style = RegentType.Mono)
-                }
-                IconButton(
-                    onClick = { clipboard.setText(AnnotatedString(address.value)) },
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy smart account address",
-                        tint = RegentColors.TextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+                Text(text = "Smart Account", style = RegentType.Caption, color = RegentColors.TextMuted)
+                RegentCopyLabel(valueToCopy = address.value, displayLabel = address.shortened)
             }
         }
 

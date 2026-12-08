@@ -1,14 +1,15 @@
 package com.regentslabs.mobile.ui.navigation
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,20 +18,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ImageSearch
-import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -40,14 +51,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
@@ -56,21 +71,19 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.RampDirection
-import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
-import com.regentslabs.mobile.data.auth.RegentsAuthStatus
+import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
 import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCommandPaletteSheet
 import com.regentslabs.mobile.ui.components.RegentPrivacyCurtain
-import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.features.agents.AgentSpendPolicySheet
 import com.regentslabs.mobile.ui.features.agents.AgentsTabScreen
 import com.regentslabs.mobile.ui.features.agents.PairAgentSheet
 import com.regentslabs.mobile.ui.features.agents.ScreenshotSearchScreen
 import com.regentslabs.mobile.ui.features.agents.WritingModelTrainingScreen
-import com.regentslabs.mobile.ui.features.auth.SignInScreen
+import com.regentslabs.mobile.ui.features.auth.SignInSheet
 import com.regentslabs.mobile.ui.features.chat.ChatTabScreen
 import com.regentslabs.mobile.ui.features.chat.CloakControlDeckSheet
 import com.regentslabs.mobile.ui.features.chat.InferenceInspectorSheet
@@ -78,6 +91,7 @@ import com.regentslabs.mobile.ui.features.chat.ModelPickerSheet
 import com.regentslabs.mobile.ui.features.chat.PreSendCloudReviewSheet
 import com.regentslabs.mobile.ui.features.chat.SamplingControlsSheet
 import com.regentslabs.mobile.ui.features.chat.SentCloudReceiptSheet
+import com.regentslabs.mobile.ui.features.chat.ThreadListSheet
 import com.regentslabs.mobile.ui.features.cloak.CloakVaultGuardianScreen
 import com.regentslabs.mobile.ui.features.requests.RequestsTabScreen
 import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
@@ -120,8 +134,8 @@ private data class TabItem(
 private val PrimaryTabs = listOf(
     TabItem(0, "Chat", Icons.AutoMirrored.Rounded.Chat, RegentChapter.LILAC),
     TabItem(1, "Wallet", Icons.Rounded.AccountBalanceWallet, RegentChapter.LIME),
-    TabItem(2, "Agents", Icons.Rounded.SmartToy, RegentChapter.CORAL),
-    TabItem(3, "Requests", Icons.Rounded.Inbox, RegentChapter.LILAC),
+    TabItem(2, "Agents", Icons.Rounded.Memory, RegentChapter.CORAL),
+    TabItem(3, "Requests", Icons.Rounded.Notifications, RegentChapter.LILAC),
 )
 
 @Composable
@@ -141,6 +155,29 @@ fun RegentsRootApp(
         RegentsNavKey.UnifiedActivity -> RegentChapter.LIME
         RegentsNavKey.ScreenshotSearch, RegentsNavKey.WritingTraining -> RegentChapter.CORAL
         else -> RegentChapter.LILAC
+    }
+
+    val activeModelName = state.availableModels
+        .firstOrNull { it.id == state.preferences.activeModelId }?.displayName
+        ?: state.preferences.activeModelId
+    val compactModelTitle = remember(activeModelName) {
+        activeModelName.substringBefore(" (").trim().ifBlank { activeModelName }
+    }
+
+    val backdropStyle = when {
+        currentKey == RegentsNavKey.Settings -> RegentBackdropStyle.GLOWS
+        currentKey != RegentsNavKey.MainTabs -> RegentBackdropStyle.PLAIN
+        selectedTabIndex == 0 -> {
+            if (state.activeThread?.messages.isNullOrEmpty()) RegentBackdropStyle.FIELD else RegentBackdropStyle.PLAIN
+        }
+        selectedTabIndex == 3 -> {
+            if (!state.isSignedIn || (state.paymentRequests.isEmpty() && state.cloakApprovals.isEmpty())) {
+                RegentBackdropStyle.FIELD
+            } else {
+                RegentBackdropStyle.GLOWS
+            }
+        }
+        else -> RegentBackdropStyle.GLOWS
     }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -177,272 +214,311 @@ fun RegentsRootApp(
         reduceMotionOverride = state.preferences.reducedMotionOverride,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            when (state.authStatus) {
-                RegentsAuthStatus.Loading -> {
-                    RegentBackdrop(chapter = RegentChapter.LILAC)
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = RegentChapter.LILAC.key)
-                    }
-                }
+            // Launches directly into RootTabView (Chat tab) without a blocking full-screen sign-in gate, matching iOS RegentsMobileApp.swift
+            RegentBackdrop(
+                chapter = activeChapter,
+                style = backdropStyle,
+                clearBottom = if (selectedTabIndex == 0) 136.dp else 80.dp,
+            )
 
-                RegentsAuthStatus.SignedOut -> {
-                    SignInScreen(
-                        privyConfigured = state.privyConfigured,
-                        isBusy = state.authBusy,
-                        otpSentTarget = state.otpSentTarget,
-                        errorMessage = state.authError,
-                        onPasskeySignIn = { viewModel.signInWithPasskey(activity) },
-                        onGoogleSignIn = { viewModel.signInWithGoogle() },
-                        onSendEmailOtp = viewModel::sendEmailOtp,
-                        onVerifyEmailOtp = viewModel::verifyEmailOtp,
-                        onSendSmsOtp = viewModel::sendSmsOtp,
-                        onVerifySmsOtp = viewModel::verifySmsOtp,
-                        onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                        onContinueLocalSession = viewModel::startLocalWorkspaceSession,
-                        onResetOtp = viewModel::resetOtpFlow,
+            Scaffold(
+                containerColor = Color.Transparent,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    if (currentKey == RegentsNavKey.MainTabs) {
+                        RegentsMainTopBar(
+                            selectedTabIndex = selectedTabIndex,
+                            modelTitle = compactModelTitle,
+                            isSignedIn = state.isSignedIn,
+                            hideBalances = state.preferences.privacyState.hideBalances,
+                            onOpenThreads = { viewModel.openModal(ActiveModalSheet.ThreadList) },
+                            onOpenModelPicker = { viewModel.openModal(ActiveModalSheet.ModelPicker) },
+                            onOpenCommandPalette = { viewModel.openModal(ActiveModalSheet.CommandPalette) },
+                            onNewChat = viewModel::createNewThread,
+                            onOpenCloakDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
+                            onOpenSampling = { viewModel.openModal(ActiveModalSheet.SamplingControls) },
+                            onOpenInspector = { viewModel.openModal(ActiveModalSheet.InferenceInspector) },
+                            onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                            onToggleHideBalances = {
+                                viewModel.setPrivacySubsystem(
+                                    RegentPrivacySubsystem.BALANCE_SHIELD,
+                                    !state.preferences.privacyState.hideBalances,
+                                )
+                            },
+                            onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
+                            onOpenGlobalGuardrails = { viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(null)) },
+                            onRefreshRequests = viewModel::refreshAllLiveData,
+                            onOpenSettings = { backStack.add(RegentsNavKey.Settings) },
+                        )
+                    }
+                },
+                bottomBar = {
+                    if (currentKey == RegentsNavKey.MainTabs) {
+                        RegentsBottomTabBar(
+                            selectedIndex = selectedTabIndex,
+                            pendingRequestsCount = if (state.isSignedIn) state.pendingApprovalsCount else 0,
+                            onSelect = viewModel::setSelectedTab,
+                        )
+                    }
+                },
+            ) { innerPadding ->
+                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    NavDisplay(
+                        backStack = backStack,
+                        onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                        entryProvider = entryProvider {
+                            entry<RegentsNavKey.MainTabs> {
+                                when (selectedTabIndex) {
+                                    0 -> ChatTabScreen(
+                                        threads = state.threads,
+                                        activeThread = state.activeThread,
+                                        composerTextFlow = viewModel.composerText,
+                                        streamingOverlayFlow = viewModel.streamingOverlay,
+                                        pendingAttachments = state.pendingAttachments,
+                                        activeRoute = state.preferences.activeRoute,
+                                        activeModelId = state.preferences.activeModelId,
+                                        activeModelName = activeModelName,
+                                        availableRamGb = state.telemetry?.availableRamGb,
+                                        hasLocalMemory = state.userMdContent.isNotBlank() || state.memoryMdContent.isNotBlank(),
+                                        privacyShieldEnabled = state.preferences.privacyShieldEnabled,
+                                        strictModeForcesShield = state.preferences.privacyState.isMasterEnabled,
+                                        reviewBeforeCloudSend = state.preferences.reviewBeforeCloudSend,
+                                        isStreaming = state.isStreamingChat,
+                                        speakingMessageId = state.speakingMessageId,
+                                        pairedCloak = state.preferences.pairedCloakDevice,
+                                        cloakMeshModels = state.cloakMeshModels,
+                                        pendingTripwireHits = state.pendingTripwireHits,
+                                        onComposerChange = viewModel::updateComposerText,
+                                        onSelectThread = viewModel::selectThread,
+                                        onNewThread = viewModel::createNewThread,
+                                        onDeleteThread = viewModel::deleteThread,
+                                        onSendPrompt = { viewModel.sendChatPrompt(false) },
+                                        onConfirmTripwireOverride = { viewModel.sendChatPrompt(true) },
+                                        onDismissTripwire = viewModel::dismissTripwireWarning,
+                                        onStopStreaming = viewModel::stopChatStreaming,
+                                        onAttachDocument = viewModel::attachDocument,
+                                        onRemoveAttachment = viewModel::removeAttachment,
+                                        onToggleReadAloud = viewModel::toggleReadAloud,
+                                        onOpenModelPicker = { viewModel.openModal(ActiveModalSheet.ModelPicker) },
+                                        onOpenCloakDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
+                                        onOpenInspector = { viewModel.openModal(ActiveModalSheet.InferenceInspector) },
+                                        onOpenSamplingControls = { viewModel.openModal(ActiveModalSheet.SamplingControls) },
+                                        onOpenSentReceipt = { receipt ->
+                                            viewModel.openModal(ActiveModalSheet.SentCloudReceiptDetail(receipt))
+                                        },
+                                        onTogglePrivacyShield = viewModel::setPrivacyShieldEnabled,
+                                        onSelectCloakMeshModel = viewModel::selectCloakMeshModel,
+                                    )
+
+                                    1 -> WalletTabScreen(
+                                        isSignedIn = state.isSignedIn,
+                                        smartAccountAddress = state.smartAccountAddress,
+                                        smartAccountUsdc = state.smartAccountUsdc,
+                                        connectedVaults = state.connectedVaults,
+                                        agents = state.agents,
+                                        pairedCloak = state.preferences.pairedCloakDevice,
+                                        cloakWallets = state.cloakWallets,
+                                        cloakControlStatus = state.cloakControlStatus,
+                                        cloakApprovals = state.cloakApprovals,
+                                        veniceBalance = state.veniceBalance,
+                                        recentActivity = state.activityFeed,
+                                        hideBalances = state.preferences.privacyState.hideBalances,
+                                        showExpressFundingBanner = !state.preferences.expressFundingDismissed,
+                                        isRefreshing = state.isRefreshing,
+                                        settlementBurstKey = state.settlementBurstKey,
+                                        onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
+                                        onRefresh = viewModel::refreshAllLiveData,
+                                        onOpenSend = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend())) },
+                                        onOpenReceive = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
+                                        onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.BUY))) },
+                                        onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.SELL))) },
+                                        onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                                        onOpenConnectedVaults = { viewModel.openModal(ActiveModalSheet.ConnectedVaults) },
+                                        onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.VeniceTopUp)) },
+                                        onOpenFullActivity = { backStack.add(RegentsNavKey.UnifiedActivity) },
+                                        onOpenCloakHandoff = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
+                                        onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
+                                        onToggleCloakAppsPaused = viewModel::setCloakAppsPaused,
+                                        onRefillCloakTarget = viewModel::openCloakRefill,
+                                        onSelectCloakApproval = { app ->
+                                            viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
+                                        },
+                                        onOpenBaseScanUrl = viewModel::openExternalUrl,
+                                        onDismissExpressFunding = viewModel::dismissExpressFundingBanner,
+                                    )
+
+                                    2 -> AgentsTabScreen(
+                                        isSignedIn = state.isSignedIn,
+                                        agents = state.agents,
+                                        globalSpendPolicy = state.globalSpendPolicy,
+                                        agentPolicies = state.agentPolicies,
+                                        pairedCloak = state.preferences.pairedCloakDevice,
+                                        writingOrdersCount = state.writingOrders.size,
+                                        hideBalances = state.preferences.privacyState.hideBalances,
+                                        onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
+                                        onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
+                                        onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                                        onSendUsdcToAgent = { agent ->
+                                            viewModel.openModal(
+                                                ActiveModalSheet.Transfer(
+                                                    RegentTransferMode.DirectSend(initialRecipient = agent.walletAddress),
+                                                ),
+                                            )
+                                        },
+                                        onOpenSpendPolicy = { agent -> viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(agent)) },
+                                        onToggleAgentPause = viewModel::toggleAgentPause,
+                                        onDeleteAgent = viewModel::deleteAgent,
+                                        onOpenScreenshotSearch = {
+                                            viewModel.refreshScreenshotFolders()
+                                            backStack.add(RegentsNavKey.ScreenshotSearch)
+                                        },
+                                        onOpenWritingTraining = {
+                                            viewModel.refreshWritingOrders()
+                                            backStack.add(RegentsNavKey.WritingTraining)
+                                        },
+                                    )
+
+                                    else -> RequestsTabScreen(
+                                        isSignedIn = state.isSignedIn,
+                                        paymentRequests = state.paymentRequests,
+                                        cloakApprovals = state.cloakApprovals,
+                                        hideBalances = state.preferences.privacyState.hideBalances,
+                                        onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
+                                        onViewAgents = { viewModel.setSelectedTab(2) },
+                                        onRefresh = viewModel::refreshAllLiveData,
+                                        onSelectPaymentRequest = { req ->
+                                            viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.PaymentRequest(req)))
+                                        },
+                                        onSelectCloakApproval = { app ->
+                                            viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
+                                        },
+                                    )
+                                }
+                            }
+
+                            entry<RegentsNavKey.Settings> {
+                                SettingsScreen(
+                                    account = state.currentAccount,
+                                    isSignedIn = state.isSignedIn,
+                                    isPreviewSession = state.isPreviewSession,
+                                    preferences = state.preferences,
+                                    biometricStatusLabel = BiometricGate.capabilityLabel(context),
+                                    hasGuardianBackup = state.cloakGuardianBundle != null || state.hasSealedGuardianBackup,
+                                    telemetry = state.telemetry ?: return@entry,
+                                    localModelStates = state.localModelStates,
+                                    userMdContent = state.userMdContent,
+                                    memoryMdContent = state.memoryMdContent,
+                                    veniceKeySaved = state.veniceKeySaved,
+                                    boundlessKeySaved = state.boundlessKeySaved,
+                                    exitDiagnostics = state.exitDiagnostics,
+                                    onMasterPrivacyChange = viewModel::setMasterPrivacyEnabled,
+                                    onPrivacySubsystemChange = viewModel::setPrivacySubsystem,
+                                    onPrivacyShieldChange = viewModel::setPrivacyShieldEnabled,
+                                    onReviewCloudChange = viewModel::setReviewBeforeCloudSend,
+                                    onBiometricLockChange = viewModel::setBiometricAppLock,
+                                    onReduceMotionChange = viewModel::setReduceMotionOverride,
+                                    onSaveCustomEntities = viewModel::saveCustomPrivateEntities,
+                                    onSaveLocalMemory = viewModel::saveLocalMemoryDoc,
+                                    onSaveVeniceKey = viewModel::saveVeniceApiKey,
+                                    onSaveBoundlessConfig = viewModel::saveBoundlessConfig,
+                                    onDownloadLocalModel = viewModel::downloadLocalModel,
+                                    onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
+                                    onDeleteLocalModel = viewModel::deleteLocalModel,
+                                    onClearDiagnostics = viewModel::clearExitDiagnostics,
+                                    onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
+                                    onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
+                                    onSignOut = {
+                                        while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                                        viewModel.signOut()
+                                    },
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                )
+                            }
+
+                            entry<RegentsNavKey.UnifiedActivity> {
+                                UnifiedActivityScreen(
+                                    items = state.activityFeed,
+                                    hideBalances = state.preferences.privacyState.hideBalances,
+                                    onExportCsv = viewModel::exportActivityCsv,
+                                    onExportJson = viewModel::exportActivityJson,
+                                    onOpenBaseScanUrl = viewModel::openExternalUrl,
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                )
+                            }
+
+                            entry<RegentsNavKey.ScreenshotSearch> {
+                                ScreenshotSearchScreen(
+                                    pairedDevice = state.preferences.pairedCloakDevice,
+                                    folders = state.screenshotFolders,
+                                    session = state.screenshotSearchSession,
+                                    previewBytesByResultId = state.screenshotPreviews,
+                                    isSearching = state.isSubmittingAction,
+                                    onRefreshFolders = viewModel::refreshScreenshotFolders,
+                                    onSearch = viewModel::searchScreenshots,
+                                    onLoadPreview = viewModel::loadScreenshotPreview,
+                                    onClearSearch = viewModel::clearScreenshotSearch,
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                )
+                            }
+
+                            entry<RegentsNavKey.WritingTraining> {
+                                WritingModelTrainingScreen(
+                                    orders = state.writingOrders,
+                                    siteHost = BuildConfig.REGENTS_WRITING_ORDER_HOST,
+                                    isBusy = state.isSubmittingAction,
+                                    onRefresh = viewModel::refreshWritingOrders,
+                                    onCreateDraftOrder = viewModel::createWritingModelDraft,
+                                    onOpenOrderUrl = viewModel::openExternalUrl,
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                )
+                            }
+
+                            entry<RegentsNavKey.GuardianVault> {
+                                CloakVaultGuardianScreen(
+                                    pairedDevice = state.preferences.pairedCloakDevice,
+                                    bundle = state.cloakGuardianBundle,
+                                    hasSealedBackup = state.hasSealedGuardianBackup,
+                                    isSyncing = state.isSubmittingAction,
+                                    statusMessage = state.cloakGuardianStatus,
+                                    onSyncNow = { viewModel.syncCloakGuardianVault(activity) },
+                                    onVerifyBiometric = { viewModel.verifyGuardianBiometric(activity) },
+                                    onDeleteBackup = viewModel::deleteGuardianBackup,
+                                    onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
+                                )
+                            }
+                        },
                     )
-                }
-
-                is RegentsAuthStatus.Authenticated -> {
-                    val backdropStyle = when {
-                        currentKey != RegentsNavKey.MainTabs -> RegentBackdropStyle.PLAIN
-                        selectedTabIndex == 0 && state.activeThread?.messages?.isNotEmpty() == true -> RegentBackdropStyle.PLAIN
-                        else -> RegentBackdropStyle.GLOWS
-                    }
-                    RegentBackdrop(chapter = activeChapter, style = backdropStyle)
-
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        topBar = {
-                            if (currentKey == RegentsNavKey.MainTabs) {
-                                RegentsMainTopBar(
-                                    title = PrimaryTabs[selectedTabIndex].title,
-                                    privacyState = state.preferences.privacyState,
-                                    isOnline = state.networkStatus.isOnline,
-                                    accent = activeChapter.key,
-                                    onOpenCommandPalette = { viewModel.openModal(ActiveModalSheet.CommandPalette) },
-                                    onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                                    onOpenSettings = { backStack.add(RegentsNavKey.Settings) },
-                                )
-                            }
-                        },
-                        bottomBar = {
-                            if (currentKey == RegentsNavKey.MainTabs) {
-                                RegentsBottomTabBar(
-                                    selectedIndex = selectedTabIndex,
-                                    pendingRequestsCount = state.pendingApprovalsCount,
-                                    onSelect = viewModel::setSelectedTab,
-                                )
-                            }
-                        },
-                    ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                            NavDisplay(
-                                backStack = backStack,
-                                onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                entryProvider = entryProvider {
-                                    entry<RegentsNavKey.MainTabs> {
-                                        when (selectedTabIndex) {
-                                            0 -> ChatTabScreen(
-                                                threads = state.threads,
-                                                activeThread = state.activeThread,
-                                                composerTextFlow = viewModel.composerText,
-                                                streamingOverlayFlow = viewModel.streamingOverlay,
-                                                pendingAttachments = state.pendingAttachments,
-                                                activeRoute = state.preferences.activeRoute,
-                                                activeModelId = state.preferences.activeModelId,
-                                                activeModelName = state.availableModels
-                                                    .firstOrNull { it.id == state.preferences.activeModelId }?.displayName
-                                                    ?: state.preferences.activeModelId,
-                                                privacyShieldEnabled = state.preferences.privacyShieldEnabled,
-                                                strictModeForcesShield = state.preferences.privacyState.isMasterEnabled,
-                                                reviewBeforeCloudSend = state.preferences.reviewBeforeCloudSend,
-                                                isStreaming = state.isStreamingChat,
-                                                speakingMessageId = state.speakingMessageId,
-                                                pairedCloak = state.preferences.pairedCloakDevice,
-                                                cloakMeshModels = state.cloakMeshModels,
-                                                pendingTripwireHits = state.pendingTripwireHits,
-                                                onComposerChange = viewModel::updateComposerText,
-                                                onSelectThread = viewModel::selectThread,
-                                                onNewThread = viewModel::createNewThread,
-                                                onDeleteThread = viewModel::deleteThread,
-                                                onSendPrompt = { viewModel.sendChatPrompt(false) },
-                                                onConfirmTripwireOverride = { viewModel.sendChatPrompt(true) },
-                                                onDismissTripwire = viewModel::dismissTripwireWarning,
-                                                onStopStreaming = viewModel::stopChatStreaming,
-                                                onAttachDocument = viewModel::attachDocument,
-                                                onRemoveAttachment = viewModel::removeAttachment,
-                                                onToggleReadAloud = viewModel::toggleReadAloud,
-                                                onOpenModelPicker = { viewModel.openModal(ActiveModalSheet.ModelPicker) },
-                                                onOpenCloakDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
-                                                onOpenInspector = { viewModel.openModal(ActiveModalSheet.InferenceInspector) },
-                                                onOpenSamplingControls = { viewModel.openModal(ActiveModalSheet.SamplingControls) },
-                                                onOpenSentReceipt = { receipt ->
-                                                    viewModel.openModal(ActiveModalSheet.SentCloudReceiptDetail(receipt))
-                                                },
-                                                onTogglePrivacyShield = viewModel::setPrivacyShieldEnabled,
-                                                onSelectCloakMeshModel = viewModel::selectCloakMeshModel,
-                                            )
-
-                                            1 -> WalletTabScreen(
-                                                smartAccountAddress = state.smartAccountAddress,
-                                                smartAccountUsdc = state.smartAccountUsdc,
-                                                connectedVaults = state.connectedVaults,
-                                                cloakWallets = state.cloakWallets,
-                                                veniceBalance = state.veniceBalance,
-                                                recentActivity = state.activityFeed,
-                                                hideBalances = state.preferences.privacyState.hideBalances,
-                                                showExpressFundingBanner = !state.preferences.expressFundingDismissed,
-                                                isRefreshing = state.isRefreshing,
-                                                settlementBurstKey = state.settlementBurstKey,
-                                                onRefresh = viewModel::refreshAllLiveData,
-                                                onOpenSend = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend())) },
-                                                onOpenReceive = { viewModel.openModal(ActiveModalSheet.ReceiveUsdc) },
-                                                onOpenOnramp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.BUY))) },
-                                                onOpenOfframp = { viewModel.openModal(ActiveModalSheet.Funding(RegentFundingMode.Ramp(RampDirection.SELL))) },
-                                                onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                                                onOpenConnectedVaults = { viewModel.openModal(ActiveModalSheet.ConnectedVaults) },
-                                                onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.VeniceTopUp)) },
-                                                onOpenFullActivity = { backStack.add(RegentsNavKey.UnifiedActivity) },
-                                                onOpenBaseScanUrl = viewModel::openExternalUrl,
-                                                onDismissExpressFunding = viewModel::dismissExpressFundingBanner,
-                                            )
-
-                                            2 -> AgentsTabScreen(
-                                                agents = state.agents,
-                                                globalSpendPolicy = state.globalSpendPolicy,
-                                                agentPolicies = state.agentPolicies,
-                                                pairedCloak = state.preferences.pairedCloakDevice,
-                                                writingOrdersCount = state.writingOrders.size,
-                                                hideBalances = state.preferences.privacyState.hideBalances,
-                                                onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
-                                                onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                                                onOpenSpendPolicy = { agent -> viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(agent)) },
-                                                onToggleAgentPause = viewModel::toggleAgentPause,
-                                                onDeleteAgent = viewModel::deleteAgent,
-                                                onOpenScreenshotSearch = {
-                                                    viewModel.refreshScreenshotFolders()
-                                                    backStack.add(RegentsNavKey.ScreenshotSearch)
-                                                },
-                                                onOpenWritingTraining = {
-                                                    viewModel.refreshWritingOrders()
-                                                    backStack.add(RegentsNavKey.WritingTraining)
-                                                },
-                                            )
-
-                                            else -> RequestsTabScreen(
-                                                paymentRequests = state.paymentRequests,
-                                                cloakApprovals = state.cloakApprovals,
-                                                hideBalances = state.preferences.privacyState.hideBalances,
-                                                onRefresh = viewModel::refreshAllLiveData,
-                                                onSelectPaymentRequest = { req ->
-                                                    viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.PaymentRequest(req)))
-                                                },
-                                                onSelectCloakApproval = { app ->
-                                                    viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    entry<RegentsNavKey.Settings> {
-                                        SettingsScreen(
-                                            account = state.currentAccount,
-                                            isPreviewSession = state.isPreviewSession,
-                                            preferences = state.preferences,
-                                            biometricStatusLabel = BiometricGate.capabilityLabel(context),
-                                            hasGuardianBackup = state.cloakGuardianBundle != null || state.hasSealedGuardianBackup,
-                                            telemetry = state.telemetry ?: return@entry,
-                                            localModelStates = state.localModelStates,
-                                            userMdContent = state.userMdContent,
-                                            memoryMdContent = state.memoryMdContent,
-                                            veniceKeySaved = state.veniceKeySaved,
-                                            boundlessKeySaved = state.boundlessKeySaved,
-                                            exitDiagnostics = state.exitDiagnostics,
-                                            onMasterPrivacyChange = viewModel::setMasterPrivacyEnabled,
-                                            onPrivacySubsystemChange = viewModel::setPrivacySubsystem,
-                                            onPrivacyShieldChange = viewModel::setPrivacyShieldEnabled,
-                                            onReviewCloudChange = viewModel::setReviewBeforeCloudSend,
-                                            onBiometricLockChange = viewModel::setBiometricAppLock,
-                                            onReduceMotionChange = viewModel::setReduceMotionOverride,
-                                            onSaveCustomEntities = viewModel::saveCustomPrivateEntities,
-                                            onSaveLocalMemory = viewModel::saveLocalMemoryDoc,
-                                            onSaveVeniceKey = viewModel::saveVeniceApiKey,
-                                            onSaveBoundlessConfig = viewModel::saveBoundlessConfig,
-                                            onDownloadLocalModel = viewModel::downloadLocalModel,
-                                            onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
-                                            onDeleteLocalModel = viewModel::deleteLocalModel,
-                                            onClearDiagnostics = viewModel::clearExitDiagnostics,
-                                            onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
-                                            onSignOut = {
-                                                while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                                                viewModel.signOut()
-                                            },
-                                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                        )
-                                    }
-
-                                    entry<RegentsNavKey.UnifiedActivity> {
-                                        UnifiedActivityScreen(
-                                            items = state.activityFeed,
-                                            hideBalances = state.preferences.privacyState.hideBalances,
-                                            onExportCsv = viewModel::exportActivityCsv,
-                                            onExportJson = viewModel::exportActivityJson,
-                                            onOpenBaseScanUrl = viewModel::openExternalUrl,
-                                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                        )
-                                    }
-
-                                    entry<RegentsNavKey.ScreenshotSearch> {
-                                        ScreenshotSearchScreen(
-                                            pairedDevice = state.preferences.pairedCloakDevice,
-                                            folders = state.screenshotFolders,
-                                            session = state.screenshotSearchSession,
-                                            previewBytesByResultId = state.screenshotPreviews,
-                                            isSearching = state.isSubmittingAction,
-                                            onRefreshFolders = viewModel::refreshScreenshotFolders,
-                                            onSearch = viewModel::searchScreenshots,
-                                            onLoadPreview = viewModel::loadScreenshotPreview,
-                                            onClearSearch = viewModel::clearScreenshotSearch,
-                                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                        )
-                                    }
-
-                                    entry<RegentsNavKey.WritingTraining> {
-                                        WritingModelTrainingScreen(
-                                            orders = state.writingOrders,
-                                            siteHost = BuildConfig.REGENTS_WRITING_ORDER_HOST,
-                                            isBusy = state.isSubmittingAction,
-                                            onRefresh = viewModel::refreshWritingOrders,
-                                            onCreateDraftOrder = viewModel::createWritingModelDraft,
-                                            onOpenOrderUrl = viewModel::openExternalUrl,
-                                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                        )
-                                    }
-
-                                    entry<RegentsNavKey.GuardianVault> {
-                                        CloakVaultGuardianScreen(
-                                            pairedDevice = state.preferences.pairedCloakDevice,
-                                            bundle = state.cloakGuardianBundle,
-                                            hasSealedBackup = state.hasSealedGuardianBackup,
-                                            isSyncing = state.isSubmittingAction,
-                                            statusMessage = state.cloakGuardianStatus,
-                                            onSyncNow = { viewModel.syncCloakGuardianVault(activity) },
-                                            onVerifyBiometric = { viewModel.verifyGuardianBiometric(activity) },
-                                            onDeleteBackup = viewModel::deleteGuardianBackup,
-                                            onBack = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) },
-                                        )
-                                    }
-                                },
-                            )
-                        }
-                    }
                 }
             }
 
             // Coordinated Single Modal Sheet Host
             when (val modal = state.activeModal) {
+                ActiveModalSheet.SignIn -> SignInSheet(
+                    privyConfigured = state.privyConfigured,
+                    isBusy = state.authBusy,
+                    otpSentTarget = state.otpSentTarget,
+                    errorMessage = state.authError,
+                    onPasskeySignIn = { viewModel.signInWithPasskey(activity) },
+                    onGoogleSignIn = { viewModel.signInWithGoogle() },
+                    onSendEmailOtp = viewModel::sendEmailOtp,
+                    onVerifyEmailOtp = viewModel::verifyEmailOtp,
+                    onSendSmsOtp = viewModel::sendSmsOtp,
+                    onVerifySmsOtp = viewModel::verifySmsOtp,
+                    onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onContinueLocalSession = viewModel::startLocalWorkspaceSession,
+                    onResetOtp = viewModel::resetOtpFlow,
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                ActiveModalSheet.ThreadList -> ThreadListSheet(
+                    threads = state.threads,
+                    activeThreadId = state.activeThread?.id,
+                    onSelectThread = viewModel::selectThread,
+                    onNewThread = viewModel::createNewThread,
+                    onDeleteThread = viewModel::deleteThread,
+                    onDismiss = viewModel::dismissModal,
+                )
+
                 ActiveModalSheet.UniversalScanner -> UniversalQrScannerSheet(
                     onPayloadScanned = viewModel::handleQrOrDeepLink,
                     onDismiss = viewModel::dismissModal,
@@ -659,90 +735,250 @@ fun RegentsRootApp(
     }
 }
 
+/**
+ * Contextual inline navigation bar matching iOS `UINavigationBar` per tab:
+ * - Chat: sidebar threads icon | centered `RegentScrim` model picker capsule | `⋯` actions menu
+ * - Wallet: QR scanner icon | centered `"Base Wallet"` | balance hide/show eye + Settings gear
+ * - Agents: centered `"Agents"` | `+` pair/scan menu
+ * - Requests: centered `"Requests"` | refresh icon
+ */
 @Composable
 private fun RegentsMainTopBar(
-    title: String,
-    privacyState: RegentUniversalPrivacyState,
-    isOnline: Boolean,
-    accent: Color,
+    selectedTabIndex: Int,
+    modelTitle: String,
+    isSignedIn: Boolean,
+    hideBalances: Boolean,
+    onOpenThreads: () -> Unit,
+    onOpenModelPicker: () -> Unit,
     onOpenCommandPalette: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenCloakDeck: () -> Unit,
+    onOpenSampling: () -> Unit,
+    onOpenInspector: () -> Unit,
     onOpenScanner: () -> Unit,
+    onToggleHideBalances: () -> Unit,
+    onOpenPairAgent: () -> Unit,
+    onOpenGlobalGuardrails: () -> Unit,
+    onRefreshRequests: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Row(
+    var chatMenuExpanded by remember { mutableStateOf(false) }
+    var agentMenuExpanded by remember { mutableStateOf(false) }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .height(52.dp)
+            .padding(horizontal = 8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(text = title, style = RegentType.Display, color = accent)
-            if (privacyState.activeCount > 0) {
-                RegentStatusPill(
-                    label = if (privacyState.isMasterEnabled) "PRIVACY" else "${privacyState.activeCount}/4",
-                    color = RegentColors.Success,
-                )
-            }
-            if (!isOnline) {
-                RegentStatusPill(label = "OFFLINE", color = RegentColors.Warning)
+        // Leading slot
+        Row(
+            modifier = Modifier.align(Alignment.CenterStart),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (selectedTabIndex) {
+                0 -> IconButton(onClick = onOpenThreads) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Chat threads", tint = RegentColors.Chrome)
+                }
+                1 -> IconButton(onClick = onOpenScanner) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Scan Universal QR", tint = RegentColors.Chrome)
+                }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onOpenCommandPalette) {
-                Icon(Icons.Rounded.Search, contentDescription = "Command palette", tint = RegentColors.Prose)
+
+        // Center slot
+        Box(modifier = Modifier.align(Alignment.Center)) {
+            when (selectedTabIndex) {
+                0 -> Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(RegentColors.Scrim)
+                        .clickable(onClick = onOpenModelPicker)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = modelTitle,
+                        style = RegentType.ModelPill,
+                        color = RegentColors.Chrome,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Choose model",
+                        tint = RegentColors.Chrome,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                1 -> Text("Base Wallet", style = RegentType.NavTitle, color = RegentColors.Chrome)
+                2 -> Text("Agents", style = RegentType.NavTitle, color = RegentColors.Chrome)
+                else -> Text("Requests", style = RegentType.NavTitle, color = RegentColors.Chrome)
             }
-            IconButton(onClick = onOpenScanner) {
-                Icon(Icons.Rounded.QrCodeScanner, contentDescription = "Scan Universal QR", tint = accent)
-            }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = RegentColors.Prose)
+        }
+
+        // Trailing slot
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (selectedTabIndex) {
+                0 -> Box {
+                    IconButton(onClick = { chatMenuExpanded = true }) {
+                        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Chat actions", tint = RegentColors.Chrome)
+                    }
+                    DropdownMenu(
+                        expanded = chatMenuExpanded,
+                        onDismissRequest = { chatMenuExpanded = false },
+                        modifier = Modifier.background(RegentColors.Surface),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Quick Actions", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { chatMenuExpanded = false; onOpenCommandPalette() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Chat", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.Add, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { chatMenuExpanded = false; onNewChat() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cloak Control Deck", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.Computer, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { chatMenuExpanded = false; onOpenCloakDeck() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sampling & Prompt", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.Tune, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { chatMenuExpanded = false; onOpenSampling() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Settings", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.Settings, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { chatMenuExpanded = false; onOpenSettings() },
+                        )
+                    }
+                }
+
+                1 -> {
+                    if (isSignedIn) {
+                        IconButton(onClick = onToggleHideBalances) {
+                            Icon(
+                                imageVector = if (hideBalances) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (hideBalances) "Show balances" else "Hide balances",
+                                tint = RegentColors.Chrome,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = RegentColors.Chrome)
+                    }
+                }
+
+                2 -> if (isSignedIn) {
+                    Box {
+                        IconButton(onClick = { agentMenuExpanded = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add or pair agent", tint = RegentColors.Chrome)
+                        }
+                        DropdownMenu(
+                            expanded = agentMenuExpanded,
+                            onDismissRequest = { agentMenuExpanded = false },
+                            modifier = Modifier.background(RegentColors.Surface),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Pair Agent (SIWA Code)", style = RegentType.Body14, color = RegentColors.Chrome) },
+                                leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                                onClick = { agentMenuExpanded = false; onOpenPairAgent() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Scan QR", style = RegentType.Body14, color = RegentColors.Chrome) },
+                                leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                                onClick = { agentMenuExpanded = false; onOpenScanner() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Spend Guardrails", style = RegentType.Body14, color = RegentColors.Chrome) },
+                                leadingIcon = { Icon(Icons.Rounded.Speed, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                                onClick = { agentMenuExpanded = false; onOpenGlobalGuardrails() },
+                            )
+                        }
+                    }
+                }
+
+                else -> if (isSignedIn) {
+                    IconButton(onClick = onRefreshRequests) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh requests", tint = RegentColors.Chrome)
+                    }
+                }
             }
         }
     }
 }
 
+/**
+ * Clean iOS-style dark translucent tab bar: single hairline top rule, no chunky pill highlight boxes,
+ * icon + 11sp label tinted with the tab's chapter accent when active.
+ */
 @Composable
 private fun RegentsBottomTabBar(
     selectedIndex: Int,
     pendingRequestsCount: Int,
     onSelect: (Int) -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(RegentColors.Bg.copy(alpha = 0.96f))
-            .border(1.dp, RegentColors.Border)
-            .navigationBarsPadding()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-        verticalAlignment = Alignment.CenterVertically,
+            .navigationBarsPadding(),
     ) {
-        PrimaryTabs.forEach { tab ->
-            val selected = tab.index == selectedIndex
-            val tint = if (selected) tab.chapter.key else RegentColors.TextMuted
-            Column(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (selected) tab.chapter.keyTintFill else Color.Transparent)
-                    .clickable { onSelect(tab.index) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                BadgedBox(
-                    badge = {
-                        if (tab.index == 3 && pendingRequestsCount > 0) {
-                            Badge(containerColor = tab.chapter.key, contentColor = RegentColors.OnAccent) {
-                                Text("$pendingRequestsCount")
-                            }
-                        }
-                    }
+        HorizontalDivider(thickness = 0.5.dp, color = RegentColors.Border)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrimaryTabs.forEach { tab ->
+                val selected = tab.index == selectedIndex
+                val tint = if (selected) tab.chapter.key else RegentColors.TextMuted
+                val interactionSource = remember { MutableInteractionSource() }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onSelect(tab.index) },
+                        )
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Icon(imageVector = tab.icon, contentDescription = tab.title, tint = tint, modifier = Modifier.size(22.dp))
+                    BadgedBox(
+                        badge = {
+                            if (tab.index == 3 && pendingRequestsCount > 0) {
+                                Badge(containerColor = tab.chapter.key, contentColor = RegentColors.OnAccent) {
+                                    Text("$pendingRequestsCount")
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.title,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Text(
+                        text = tab.title,
+                        style = RegentType.Medium.copy(fontSize = 11.sp),
+                        color = tint,
+                        maxLines = 1,
+                    )
                 }
-                Text(text = tab.title, style = RegentType.Caption, color = tint)
             }
         }
     }

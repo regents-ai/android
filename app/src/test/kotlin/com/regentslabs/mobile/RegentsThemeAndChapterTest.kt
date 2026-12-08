@@ -22,6 +22,9 @@ class RegentsThemeAndChapterTest {
         assertEquals(8, RegentChapter.LILAC.fieldRamp.size)
         assertEquals(8, RegentChapter.LIME.fieldRamp.size)
         assertEquals(8, RegentChapter.CORAL.fieldRamp.size)
+        assertEquals(0.70f, RegentChapter.LILAC.keyMuted.alpha, 0.01f)
+        assertEquals(0.70f, RegentChapter.LIME.keyMuted.alpha, 0.01f)
+        assertEquals(0.70f, RegentChapter.CORAL.keyMuted.alpha, 0.01f)
         assertEquals(1.05f, RegentFonts.ARCHIVO_CAP_SCALE, 0.0001f)
         assertEquals(Color(0xFF1C1C1C), RegentColors.Bg)
     }

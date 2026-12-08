@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +15,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,31 +29,39 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.ImageSearch
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -63,8 +74,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatMessage
@@ -84,7 +102,12 @@ import com.regentslabs.mobile.core.security.SecretTripwire
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.ui.components.LiveTokenPulseView
+import com.regentslabs.mobile.ui.components.RegentActionDisc
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentDivider
+import com.regentslabs.mobile.ui.components.RegentDividerTone
+import com.regentslabs.mobile.ui.components.RegentEmblem
+import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
@@ -108,6 +131,8 @@ fun ChatTabScreen(
     activeRoute: InferenceRoute,
     activeModelId: String = "",
     activeModelName: String,
+    availableRamGb: Double? = null,
+    hasLocalMemory: Boolean = false,
     privacyShieldEnabled: Boolean,
     strictModeForcesShield: Boolean,
     reviewBeforeCloudSend: Boolean,
@@ -139,6 +164,7 @@ fun ChatTabScreen(
     val listState = rememberLazyListState()
     val streamingOverlay by streamingOverlayFlow.collectAsStateWithLifecycle()
     val messages = activeThread?.messages.orEmpty()
+    val isLocalRoute = !activeRoute.isCloud
 
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -168,7 +194,7 @@ fun ChatTabScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Regents Secret Tripwire paused this cloud prompt because it appears to contain sensitive credentials:",
-                        style = RegentType.Body,
+                        style = RegentType.Body14,
                     )
                     pendingTripwireHits.forEach { hit ->
                         RegentCard(containerColor = RegentColors.Bg, contentPadding = PaddingValues(10.dp)) {
@@ -196,40 +222,79 @@ fun ChatTabScreen(
             .fillMaxSize()
             .imePadding(),
     ) {
+        // Minimal iOS-exact status sub-bar: PrivacyBoundaryPill on left, RAM + Tools on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            RegentStatusPill(
-                label = "${activeRoute.badgeLabel} · ${activeModelName.take(18)}",
-                color = chapter.key,
-                onClick = onOpenModelPicker,
+            PrivacyBoundaryPill(
+                route = activeRoute,
+                onClick = onOpenInspector,
             )
-            RegentStatusPill(
-                label = if (pairedCloak != null) "Cloak" else "Pair Cloak",
-                color = if (pairedCloak != null) RegentColors.Success else RegentColors.TextMuted,
-                onClick = onOpenCloakDeck,
-            )
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onOpenSamplingControls, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Sampling & security controls", tint = RegentColors.TextMuted)
-            }
-            IconButton(onClick = onOpenInspector, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Info, contentDescription = "Inference inspector", tint = RegentColors.TextMuted)
-            }
-            IconButton(onClick = onNewThread, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Add, contentDescription = "New thread", tint = chapter.key)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isLocalRoute && availableRamGb != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(RegentColors.Success),
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f GB", availableRamGb),
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.TextMuted,
+                        )
+                    }
+                }
+
+                // Compact Tools / Shield pill matching iOS `toolsSwitch`
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(chapter.keyTintFill)
+                        .clickable {
+                            if (activeRoute.isCloud && !strictModeForcesShield) {
+                                onTogglePrivacyShield(!privacyShieldEnabled)
+                            } else {
+                                onOpenSamplingControls()
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Build,
+                        contentDescription = null,
+                        tint = chapter.key,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (activeRoute.isCloud && (privacyShieldEnabled || strictModeForcesShield)) "Shield" else "Tools",
+                        style = RegentType.Medium.copy(fontSize = 12.sp),
+                        color = chapter.key,
+                    )
+                }
             }
         }
 
+        // Cloak Mesh selector strip only when paired & confirmed with remote models
         if (pairedCloak?.confirmed == true && cloakMeshModels.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(bottom = 6.dp),
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
             ) {
                 item(key = "cloak_mesh_auto") {
                     val isAuto = activeRoute == InferenceRoute.CLOAK_DESKTOP &&
@@ -259,64 +324,20 @@ fun ChatTabScreen(
             }
         }
 
-        if (threads.size > 1) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 8.dp),
-            ) {
-                items(threads, key = { it.id }) { thread ->
-                    val selected = thread.id == activeThread?.id
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (selected) chapter.keyTintFill else RegentColors.Surface)
-                            .border(
-                                1.dp,
-                                if (selected) chapter.key.copy(alpha = 0.45f) else RegentColors.Border,
-                                CircleShape,
-                            )
-                            .clickable { onSelectThread(thread.id) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = thread.title.take(24),
-                            style = RegentType.Caption,
-                            color = if (selected) chapter.key else RegentColors.Prose,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (selected && threads.size > 1) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Delete thread",
-                                tint = RegentColors.TextMuted,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { onDeleteThread(thread.id) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
         if (messages.isEmpty()) {
-            ChatEmptySuggestions(
+            EmptyChatWelcome(
                 route = activeRoute,
+                hasLocalMemory = hasLocalMemory,
                 onPickSuggestion = onComposerChange,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .fillMaxWidth(),
             )
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -345,26 +366,26 @@ fun ChatTabScreen(
             }
         }
 
+        // Attachment pills strip (when files attached)
         if (pendingAttachments.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 pendingAttachments.forEach { att ->
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(RegentColors.SurfaceElevated)
-                            .border(1.dp, RegentColors.Border, CircleShape)
+                            .background(RegentColors.Surface)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = chapter.key, modifier = Modifier.size(14.dp))
-                        Text(text = att.fileName.take(22), style = RegentType.Caption, color = RegentColors.Prose)
+                        Text(text = att.fileName.take(22), style = RegentType.MonoSmall, color = RegentColors.Prose)
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Remove attachment",
@@ -378,68 +399,79 @@ fun ChatTabScreen(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(RegentColors.Bg.copy(alpha = 0.94f))
-                .border(1.dp, RegentColors.Border)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.clickable(enabled = !strictModeForcesShield) {
-                        onTogglePrivacyShield(!privacyShieldEnabled)
-                    },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = if (privacyShieldEnabled || !activeRoute.isCloud) RegentColors.Success else RegentColors.Warning,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = when {
-                            !activeRoute.isCloud -> "Local route · Zero cloud egress"
-                            reviewBeforeCloudSend -> "Privacy Shield + Pre-send Review ON"
-                            strictModeForcesShield -> "Privacy Shield locked ON"
-                            privacyShieldEnabled -> "Privacy Shield ON · Aliases restored locally"
-                            else -> "Privacy Shield OFF (tap to enable)"
-                        },
-                        style = RegentType.Caption,
-                        color = RegentColors.TextMuted,
-                    )
-                }
-            }
+        // Clean iOS-exact Composer Bar — transparent over .field when empty, flat #1C1C1C when messages exist
+        ChatComposerRow(
+            composerTextFlow = composerTextFlow,
+            hasAttachments = pendingAttachments.isNotEmpty(),
+            isStreaming = isStreaming,
+            isLocalRoute = isLocalRoute,
+            placeholder = "Ask your assistant",
+            backgroundColor = if (messages.isEmpty()) Color.Transparent else RegentColors.Bg,
+            onComposerChange = onComposerChange,
+            onAttachClick = { docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*")) },
+            onSendPrompt = onSendPrompt,
+            onStopStreaming = onStopStreaming,
+        )
+    }
+}
 
-            ChatComposerRow(
-                composerTextFlow = composerTextFlow,
-                hasAttachments = pendingAttachments.isNotEmpty(),
-                isStreaming = isStreaming,
-                onComposerChange = onComposerChange,
-                onAttachClick = { docPicker.launch(arrayOf("text/*", "application/json", "application/pdf", "*/*")) },
-                onSendPrompt = onSendPrompt,
-                onStopStreaming = onStopStreaming,
-            )
-        }
+@Composable
+private fun PrivacyBoundaryPill(
+    route: InferenceRoute,
+    onClick: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    val leavesDevice = route.isCloud
+    val tone = if (leavesDevice) chapter.key else RegentColors.Success
+    val icon = when (route) {
+        InferenceRoute.ON_DEVICE -> Icons.Rounded.Lock
+        InferenceRoute.CLOAK_DESKTOP -> Icons.Rounded.Computer
+        InferenceRoute.VENICE_TEE, InferenceRoute.BOUNDLESS_MPP -> Icons.Rounded.Cloud
+    }
+    val label = when (route) {
+        InferenceRoute.ON_DEVICE -> "On-Device"
+        InferenceRoute.CLOAK_DESKTOP -> "Cloak Desktop"
+        InferenceRoute.VENICE_TEE -> "Venice Private"
+        InferenceRoute.BOUNDLESS_MPP -> "Boundless MPP"
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tone.copy(alpha = RegentColors.TintFillAlpha))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tone,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = label,
+            style = RegentType.ModelPill.copy(fontSize = 13.sp),
+            color = tone,
+            maxLines = 1,
+        )
     }
 }
 
 /**
  * Isolated composer row collecting [composerTextFlow] locally so keystrokes never recompose
  * the message list, top bar, bottom tab bar, or root navigation host.
+ * Mirrors iOS `ChatComposerBar`: translucent `+` disc + `#232323` surface rounded bar + white circle `↑` send button.
  */
 @Composable
 private fun ChatComposerRow(
     composerTextFlow: StateFlow<String>,
     hasAttachments: Boolean,
     isStreaming: Boolean,
+    isLocalRoute: Boolean,
+    placeholder: String,
+    backgroundColor: Color,
     onComposerChange: (String) -> Unit,
     onAttachClick: () -> Unit,
     onSendPrompt: () -> Unit,
@@ -447,96 +479,207 @@ private fun ChatComposerRow(
 ) {
     val chapter = LocalRegentChapter.current
     val composerText by composerTextFlow.collectAsStateWithLifecycle()
+    val canSend = !isStreaming && (composerText.isNotBlank() || hasAttachments)
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(backgroundColor)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        IconButton(
-            onClick = onAttachClick,
-            modifier = Modifier.size(44.dp),
-        ) {
-            Icon(Icons.Rounded.AttachFile, contentDescription = "Attach local file", tint = RegentColors.TextMuted)
-        }
-
-        OutlinedTextField(
-            value = composerText,
-            onValueChange = onComposerChange,
-            placeholder = { Text("Ask Regents privately…", style = RegentType.Body, color = RegentColors.TextMuted) },
-            maxLines = 5,
-            shape = RoundedCornerShape(RegentDimens.InputRadius),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = chapter.key,
-                unfocusedBorderColor = RegentColors.Border,
-                focusedTextColor = RegentColors.Prose,
-                unfocusedTextColor = RegentColors.Prose,
-                cursorColor = chapter.key,
-            ),
-            modifier = Modifier.weight(1f),
-        )
-
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        isStreaming -> RegentColors.Error
-                        composerText.isNotBlank() || hasAttachments -> chapter.key
-                        else -> RegentColors.Track
-                    }
-                )
-                .clickable(enabled = isStreaming || composerText.isNotBlank() || hasAttachments) {
-                    if (isStreaming) onStopStreaming() else onSendPrompt()
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                contentDescription = if (isStreaming) "Stop generation" else "Send message",
-                tint = RegentColors.OnAccent,
-                modifier = Modifier.size(20.dp),
+        if (isLocalRoute) {
+            RegentActionDisc(
+                icon = Icons.Rounded.Add,
+                contentDescription = "Attach local file",
+                diameter = 42.dp,
+                iconSize = 20.dp,
+                onClick = onAttachClick,
             )
         }
-    }
-}
 
-@Composable
-private fun ChatEmptySuggestions(
-    route: InferenceRoute,
-    onPickSuggestion: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val chapter = LocalRegentChapter.current
-    val prompts = remember {
-        listOf(
-            "Check my Base USDC balance and spend policy limits",
-            "Summarize waiting payment requests from my paired agents",
-            "Draft a private memo with local redaction for alice@regents.sh",
-            "Compare On-Device, Cloak Desktop, and Venice TEE routing",
-        )
-    }
-    Column(
-        modifier = modifier.padding(top = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        RegentSectionEyebrow(text = "Private Chat", accent = chapter.key)
-        Text(text = "Ask anything with local tools & redaction.", style = RegentType.Title)
-        Text(text = route.privacySummary, style = RegentType.Body, color = RegentColors.TextMuted)
-        Spacer(Modifier.height(4.dp))
-        prompts.forEach { sample ->
-            RegentCard(
-                onClick = { onPickSuggestion(sample) },
-                contentPadding = PaddingValues(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                .background(RegentColors.Surface)
+                .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Text(text = sample, style = RegentType.Medium, color = RegentColors.Prose)
+                if (composerText.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = RegentType.Body,
+                        color = RegentColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = composerText,
+                    onValueChange = onComposerChange,
+                    maxLines = 6,
+                    textStyle = RegentType.Body.copy(color = RegentColors.Prose),
+                    cursorBrush = SolidColor(chapter.key),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (isStreaming) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(CircleShape)
+                        .background(RegentColors.Error)
+                        .clickable(onClick = onStopStreaming)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop generation",
+                        tint = RegentColors.OnAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Stop",
+                        style = RegentType.SemiBold.copy(fontSize = 13.sp),
+                        color = RegentColors.OnAccent,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (canSend) RegentColors.Chrome else RegentColors.Track)
+                        .clickable(enabled = canSend, onClick = onSendPrompt),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowUpward,
+                        contentDescription = "Send message",
+                        tint = if (canSend) RegentColors.OnChrome else RegentColors.Chrome,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
 }
 
+private data class ChatPromptSuggestion(
+    val icon: ImageVector,
+    val prompt: String,
+)
+
+/**
+ * Exact 1:1 port of iOS `EmptyChatWelcomeView`:
+ * Centered `RegentEmblem` crown, Lilac `"Regents Chat"`, `keyMuted` subtitle, and hairline-separated prompt rows (NO cards!).
+ */
+@Composable
+private fun EmptyChatWelcome(
+    route: InferenceRoute,
+    hasLocalMemory: Boolean,
+    onPickSuggestion: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val chapter = LocalRegentChapter.current
+    val suggestions = remember {
+        listOf(
+            ChatPromptSuggestion(Icons.Rounded.AccountBalanceWallet, "Check my Base wallet balance"),
+            ChatPromptSuggestion(Icons.Rounded.Memory, "List my paired agents"),
+            ChatPromptSuggestion(Icons.Rounded.Notifications, "Show waiting payment requests"),
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RegentEmblem(
+                    modifier = Modifier
+                        .padding(bottom = 4.dp)
+                        .size(width = 40.dp, height = 24.dp),
+                    color = chapter.key,
+                )
+                Text(
+                    text = "Regents Chat",
+                    style = RegentType.Display,
+                    color = chapter.key,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "Explore your wallet, manage agents, and review payment drafts in one conversation.",
+                    style = RegentType.Body,
+                    color = chapter.keyMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 300.dp),
+                )
+                if (hasLocalMemory && !route.isCloud) {
+                    RegentStatusPill(label = "Local memory active", color = RegentColors.Success)
+                }
+            }
+
+            RegentHairlineList(items = suggestions) { _, item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPickSuggestion(item.prompt) }
+                        .padding(vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = item.icon,
+                        contentDescription = null,
+                        tint = chapter.key,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = item.prompt,
+                        style = RegentType.Medium,
+                        color = chapter.key,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.NorthEast,
+                        contentDescription = null,
+                        tint = RegentColors.Chrome,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Exact 1:1 port of iOS `ChatMessageRow`:
+ * - User turn: right-aligned `#232323` surface bubble (12dp radius, no border).
+ * - Assistant turn: unboxed editorial prose directly on `#1C1C1C` ground, with collapsible tool/reasoning rows and subtle footer pills.
+ */
 @Composable
 private fun ChatMessageItem(
     message: ChatMessage,
@@ -547,6 +690,8 @@ private fun ChatMessageItem(
     onOpenSentReceipt: (SentCloudReceipt) -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     val isUser = message.role == ChatRole.USER
     var showReasoning by remember(message.id) { mutableStateOf(false) }
 
@@ -555,23 +700,25 @@ private fun ChatMessageItem(
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
         if (isUser) {
+            if (message.attachments.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) {
+                    message.attachments.forEach { att ->
+                        RegentStatusPill(label = att.fileName.take(20), color = chapter.key)
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.86f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(RegentColors.SurfaceElevated)
-                    .border(1.dp, RegentColors.Border, RoundedCornerShape(16.dp))
-                    .padding(14.dp),
+                    .widthIn(max = 310.dp)
+                    .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                    .background(RegentColors.Surface)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(text = message.content, style = RegentType.Body, color = RegentColors.Prose)
-                    if (message.attachments.isNotEmpty()) {
-                        Text(
-                            text = message.attachments.joinToString(" · ") { it.fileName },
-                            style = RegentType.Caption,
-                            color = chapter.key,
-                        )
-                    }
                     if (message.redactionCount > 0) {
                         RegentStatusPill(
                             label = "${message.redactionCount} shielded before cloud",
@@ -582,44 +729,25 @@ private fun ChatMessageItem(
                 }
             }
         } else {
-            RegentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RegentStatusPill(label = message.route?.badgeLabel ?: "LOCAL", color = chapter.key)
-                        message.modelId?.let { Text(text = it.take(22), style = RegentType.Caption) }
-                    }
-                    IconButton(onClick = onToggleSpeak, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = if (isSpeaking) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = if (isSpeaking) "Stop reading aloud" else "Read aloud",
-                            tint = if (isSpeaking) chapter.key else RegentColors.TextMuted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (message.toolTraces.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        message.toolTraces.forEach { trace ->
+                    message.toolTraces.forEach { trace ->
+                        RegentCard(contentPadding = PaddingValues(10.dp)) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(RegentColors.Bg)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = chapter.key, modifier = Modifier.size(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(text = trace.toolName, style = RegentType.Mono, color = chapter.key)
-                                    Text(text = trace.resultSummary, style = RegentType.Caption, color = RegentColors.TextMuted)
-                                }
+                                Icon(Icons.Rounded.Terminal, contentDescription = null, tint = chapter.key, modifier = Modifier.size(14.dp))
+                                Text(text = "Tool · ${trace.toolName}", style = RegentType.MonoSmall, color = chapter.key)
+                            }
+                            if (trace.resultSummary.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(text = trace.resultSummary, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                             }
                         }
                     }
@@ -627,70 +755,203 @@ private fun ChatMessageItem(
 
                 val reasoning = message.reasoningContent
                 if (!reasoning.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    RegentStatusPill(
-                        label = if (showReasoning) "Hide reasoning" else "Reasoning trace (${reasoning.length} chars)",
-                        color = RegentColors.TextMuted,
+                    RegentCard(
+                        contentPadding = PaddingValues(10.dp),
                         onClick = { showReasoning = !showReasoning },
-                    )
-                    if (showReasoning) {
-                        Spacer(Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(RegentColors.Bg)
-                                .padding(10.dp),
-                        ) {
-                            Text(text = reasoning, style = RegentType.Caption, color = RegentColors.TextMuted)
+                    ) {
+                        Text(
+                            text = if (showReasoning) "Reasoning ▴" else "Reasoning ▾",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.TextMuted,
+                        )
+                        if (showReasoning) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(text = reasoning, style = RegentType.Body14, color = RegentColors.TextMuted)
                         }
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
                 if (message.content.isBlank() && message.isStreaming) {
                     LiveTokenPulseView(
                         tokensPerSecond = streamingTokensPerSecond,
-                        label = "Thinking privately",
+                        label = "Thinking…",
                         accent = chapter.key,
                     )
                 } else {
                     AnswerTextView(markdown = message.content)
                     if (message.isStreaming) {
-                        Spacer(Modifier.height(8.dp))
                         LiveTokenPulseView(
                             tokensPerSecond = streamingTokensPerSecond,
-                            label = "Streaming",
+                            label = "Answering…",
                             accent = chapter.key,
                         )
                     }
                 }
 
                 message.errorMessage?.let { err ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(text = err, style = RegentType.Caption, color = RegentColors.Error)
+                    Text(text = err, style = RegentType.Body14, color = RegentColors.Error)
                 }
 
-                message.sentCloudReceipt?.let { receipt ->
-                    Spacer(Modifier.height(10.dp))
-                    RegentStatusPill(
-                        label = receipt.pillLabel,
-                        color = RegentColors.Success,
-                        onClick = { onOpenSentReceipt(receipt) },
-                    )
+                if (message.content.isNotBlank() && !message.isStreaming) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChatFooterPill(
+                            label = "Copy",
+                            icon = Icons.Rounded.ContentCopy,
+                            tint = RegentColors.TextMuted,
+                            onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                        )
+                        ChatFooterPill(
+                            label = if (isSpeaking) "Stop" else "Speak",
+                            icon = if (isSpeaking) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                            tint = if (isSpeaking) chapter.key else RegentColors.TextMuted,
+                            onClick = onToggleSpeak,
+                        )
+                        message.sentCloudReceipt?.let { receipt ->
+                            ChatFooterPill(
+                                label = receipt.pillLabel,
+                                icon = Icons.Rounded.Visibility,
+                                tint = chapter.key,
+                                onClick = { onOpenSentReceipt(receipt) },
+                            )
+                        }
+                    }
                 }
 
                 val metaParts = buildList {
                     if (message.promptTokens != null || message.completionTokens != null) {
-                        add("${message.promptTokens ?: 0} in / ${message.completionTokens ?: 0} out tok")
+                        add("${message.completionTokens ?: 0} tok")
                     }
-                    message.costUsd?.let { add(String.format(Locale.US, "$%.4f", it)) }
                     message.latencyMs?.let { add("${it}ms") }
-                    if (message.redactionCount > 0) add("Names restored locally")
+                    message.costUsd?.takeIf { it > 0.0 }?.let { add(String.format(Locale.US, "$%.4f", it)) }
+                    if (message.redactionCount > 0) add("Restored locally")
                 }
                 if (metaParts.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(text = metaParts.joinToString(" · "), style = RegentType.Caption, color = RegentColors.TextSubtle)
+                    Text(
+                        text = metaParts.joinToString(" · "),
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.TextMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatFooterPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(RegentColors.Surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+        Text(text = label, style = RegentType.MonoSmall, color = tint)
+    }
+}
+
+/**
+ * Encrypted threads list modal matching iOS `ThreadListSheet` (`ChatTabView.swift`).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThreadListSheet(
+    threads: List<ChatThread>,
+    activeThreadId: String?,
+    onSelectThread: (String) -> Unit,
+    onNewThread: () -> Unit,
+    onDeleteThread: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RegentColors.Bg,
+        scrimColor = RegentColors.SheetDim,
+        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Done", style = RegentType.Medium, color = RegentColors.Chrome)
+                }
+                Text("Encrypted Chats", style = RegentType.NavTitle, color = RegentColors.Chrome)
+                IconButton(onClick = { onNewThread(); onDismiss() }) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = RegentColors.Chrome)
+                }
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                items(threads.size) { index ->
+                    val thread = threads[index]
+                    val isSelected = thread.id == activeThreadId
+                    val msgCount = thread.messages.count { it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT }
+                    if (index > 0) RegentDivider(tone = RegentDividerTone.RULE)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectThread(thread.id); onDismiss() }
+                            .padding(vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = thread.title.ifBlank { "New Chat" },
+                                style = RegentType.DisplayItem,
+                                color = if (isSelected) RegentColors.Chrome else chapter.key,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = thread.route.displayName,
+                                    style = RegentType.MonoSmall,
+                                    color = if (thread.route.isCloud) chapter.key else RegentColors.Success,
+                                )
+                                Text(
+                                    text = "$msgCount msgs",
+                                    style = RegentType.MonoSmall,
+                                    color = RegentColors.TextMuted,
+                                )
+                            }
+                        }
+                        if (isSelected) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Active thread", tint = chapter.key, modifier = Modifier.size(18.dp))
+                        }
+                        if (threads.size > 1) {
+                            IconButton(onClick = { onDeleteThread(thread.id) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete thread", tint = RegentColors.TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -715,7 +976,7 @@ fun ModelPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -731,7 +992,7 @@ fun ModelPickerSheet(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "RAM: ${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB free) · Thermal: ${telemetry.thermalLabel}",
-                    style = RegentType.Caption,
+                    style = RegentType.MonoSmall,
                 )
             }
 
@@ -758,13 +1019,13 @@ fun ModelPickerSheet(
                     items(routeModels, key = { "${it.route}_${it.id}" }) { model ->
                         val selected = model.route == activeRoute && model.id == activeModelId
                         RegentCard(
-                            containerColor = if (selected) chapter.keyTintFill else RegentColors.Bg,
-                            borderColor = if (selected) chapter.key.copy(alpha = 0.6f) else RegentColors.Border,
+                            containerColor = if (selected) chapter.keyTintFill else RegentColors.Surface,
+                            borderColor = if (selected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
                             onClick = { onSelect(model.route, model.id); onDismiss() },
                         ) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(text = model.displayName, style = RegentType.SemiBold, modifier = Modifier.weight(1f))
-                                if (model.isTeePrivate) RegentStatusPill(label = model.privacyTier.uppercase(), color = RegentColors.Success)
+                                if (model.isTeePrivate) RegentStatusPill(label = model.privacyTier, color = RegentColors.Success)
                             }
                             if (model.description.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -777,7 +1038,7 @@ fun ModelPickerSheet(
                             Text(
                                 text = "Context: ${model.contextWindow / 1024}K" +
                                     (model.sizeBytes?.let { " · ${"%.1f".format(Locale.US, it / 1e9)} GB" } ?: "") + pricing,
-                                style = RegentType.Mono,
+                                style = RegentType.MonoSmall,
                                 color = RegentColors.TextSubtle,
                             )
                         }
@@ -821,7 +1082,7 @@ fun CloakControlDeckSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -833,21 +1094,21 @@ fun CloakControlDeckSheet(
                 .padding(bottom = 28.dp),
         ) {
             item {
-                RegentSectionEyebrow(text = "Cloak Desktop Companion v3", accent = chapter.key)
+                RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
                 Spacer(Modifier.height(4.dp))
-                Text(text = "Cross-platform LAN & Tailscale desktop controls", style = RegentType.Title)
+                Text(text = "LAN & Tailscale desktop controls", style = RegentType.Display, color = chapter.key)
             }
 
             if (pairedDevice?.confirmed == true) {
                 item {
-                    RegentCard(containerColor = RegentColors.Bg) {
+                    RegentCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             RegentSectionEyebrow(
-                                text = "Desktop / GPU Rig Models (SSE)",
+                                text = "Desktop models",
                                 accent = chapter.key,
                                 modifier = Modifier.weight(1f),
                             )
@@ -857,7 +1118,7 @@ fun CloakControlDeckSheet(
                         }
                         if (meshModels.isEmpty()) {
                             Text(
-                                text = "Tap Refresh to fetch installed models from ${pairedDevice.deviceName} via HMAC-verified /v1/models.",
+                                text = "Tap Refresh to fetch installed models from ${pairedDevice.deviceName}.",
                                 style = RegentType.Caption,
                                 color = RegentColors.TextMuted,
                             )
@@ -905,10 +1166,9 @@ fun CloakControlDeckSheet(
             if (pairedDevice?.confirmed == true && controlStatus != null) {
                 item {
                     RegentCard(
-                        containerColor = RegentColors.Bg,
-                        borderColor = (if (controlStatus.appsPaused) RegentColors.Warning else RegentColors.Success).copy(alpha = 0.4f),
+                        borderColor = (if (controlStatus.appsPaused) RegentColors.Warning else RegentColors.Success).copy(alpha = 0.35f),
                     ) {
-                        RegentSectionEyebrow(text = "Remote Controls & Idle Earn", accent = chapter.key)
+                        RegentSectionEyebrow(text = "Remote controls & idle earn", accent = chapter.key)
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -916,7 +1176,7 @@ fun CloakControlDeckSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("CloakDoor Connected Apps", style = RegentType.SemiBold)
+                                Text("CloakDoor connected apps", style = RegentType.SemiBold)
                                 Text(
                                     text = if (controlStatus.appsPaused) {
                                         "Paused · ${controlStatus.connectedAppCount} apps blocked"
@@ -979,17 +1239,10 @@ fun CloakControlDeckSheet(
                                 text = "Lock Desktop to Local Only",
                                 enabled = !isBusy,
                                 onClick = onLockLocalOnly,
-                                borderColor = RegentColors.Error.copy(alpha = 0.45f),
                                 textColor = RegentColors.Error,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Pause CloakDoor apps, start or stop idle compute earning (Darkbloom & Antseed), or lock strictly to Local Only. Mobile can never weaken desktop security.",
-                            style = RegentType.Caption,
-                            color = RegentColors.TextSubtle,
-                        )
                     }
                 }
             }
@@ -997,45 +1250,37 @@ fun CloakControlDeckSheet(
             item {
                 if (pairedDevice != null) {
                     val platformShort = (controlStatus?.resolvedPlatform ?: pairedDevice.resolvedPlatform).shortLabel
-                    RegentCard(containerColor = RegentColors.Bg, borderColor = RegentColors.Success.copy(alpha = 0.35f)) {
+                    RegentCard(borderColor = RegentColors.Success.copy(alpha = 0.35f)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                                 Icon(Icons.Rounded.Computer, contentDescription = null, tint = RegentColors.Success)
                                 Column {
                                     Text(text = pairedDevice.deviceName, style = RegentType.SemiBold)
-                                    Text(text = pairedDevice.endpointUrl, style = RegentType.Mono, color = RegentColors.TextMuted)
+                                    Text(text = pairedDevice.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                                 }
                             }
                             RegentStatusPill(
-                                label = if (pairedDevice.confirmed) "$platformShort · ${pairedDevice.activeTransport.uppercase()}" else "PENDING",
+                                label = if (pairedDevice.confirmed) "$platformShort · ${pairedDevice.activeTransport}" else "Pending",
                                 color = if (pairedDevice.confirmed) RegentColors.Success else RegentColors.Warning,
                             )
-                        }
-                        pairedDevice.tailscaleUrl?.let { ts ->
-                            Spacer(Modifier.height(4.dp))
-                            Text(text = "Tailscale failover: $ts", style = RegentType.Caption)
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             RegentSecondaryButton("Sync Vaults", onClick = onSyncWallets, modifier = Modifier.weight(1f))
-                            RegentSecondaryButton("Guardian Sync", onClick = onSyncGuardian, modifier = Modifier.weight(1f))
+                            RegentSecondaryButton("Guardian", onClick = onSyncGuardian, modifier = Modifier.weight(1f))
                         }
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            RegentPrimaryButton(
-                                text = "Push Thread to Desktop",
-                                icon = Icons.Rounded.Upload,
-                                enabled = canPushActiveThread,
-                                onClick = onPushActiveThread,
-                                accentColor = chapter.key,
-                                contentColor = RegentColors.OnAccent,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+                        RegentPrimaryButton(
+                            text = "Push Thread to Desktop",
+                            icon = Icons.Rounded.Upload,
+                            enabled = canPushActiveThread,
+                            onClick = onPushActiveThread,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             RegentSecondaryButton(
-                                text = "Screenshot Search",
+                                text = "Screenshots",
                                 icon = Icons.Rounded.ImageSearch,
                                 onClick = { onDismiss(); onOpenScreenshotSearch() },
                                 modifier = Modifier.weight(1f),
@@ -1044,24 +1289,22 @@ fun CloakControlDeckSheet(
                         }
                     }
                 } else {
-                    RegentCard(containerColor = RegentColors.Bg) {
+                    RegentCard {
                         Text(
-                            text = "Pair Cloak Desktop to run local models, push/pull chat threads, search desktop screenshots, sync signed 5-rail wallets, and hold an encrypted .cloakvault Guardian backup.",
-                            style = RegentType.Body,
+                            text = "Pair Cloak Desktop to run local models, push/pull chat threads, search desktop screenshots, and monitor local wallets.",
+                            style = RegentType.Body14,
                             color = RegentColors.TextMuted,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             RegentPrimaryButton(
                                 text = "Scan Pairing QR",
                                 icon = Icons.Rounded.QrCodeScanner,
                                 onClick = { onDismiss(); onPairViaQr() },
-                                accentColor = chapter.key,
-                                contentColor = RegentColors.OnAccent,
                                 modifier = Modifier.weight(1f),
                             )
                             RegentSecondaryButton(
-                                text = if (isScanningLan) "Scanning…" else "Find on LAN",
+                                text = if (isScanningLan) "Scanning…" else "LAN",
                                 icon = Icons.Rounded.Refresh,
                                 onClick = onStartScanLan,
                             )
@@ -1072,29 +1315,22 @@ fun CloakControlDeckSheet(
 
             if (discoveredServices.isNotEmpty()) {
                 item {
-                    RegentSectionEyebrow(text = "Discovered on Local Wi-Fi (mDNS TXT)", accent = RegentColors.Success)
+                    RegentSectionEyebrow(text = "Discovered on local Wi-Fi", accent = RegentColors.Success)
                 }
                 items(discoveredServices, key = { it.endpointUrl }) { svc ->
-                    RegentCard(containerColor = RegentColors.Bg) {
+                    RegentCard {
                         Text(text = svc.txt?.deviceName ?: svc.serviceName, style = RegentType.SemiBold)
-                        Text(text = svc.endpointUrl, style = RegentType.Mono, color = RegentColors.TextMuted)
-                        svc.txt?.let { txt ->
-                            Text(
-                                text = "fp: ${txt.fingerprint}${txt.tailscaleOrigin?.let { " · TS ready" } ?: ""}",
-                                style = RegentType.Caption,
-                                color = RegentColors.Success,
-                            )
-                        }
+                        Text(text = svc.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                     }
                 }
             }
 
             if (pairedDevice != null && incomingTranscripts.isNotEmpty()) {
                 item {
-                    RegentSectionEyebrow(text = "Incoming Desktop Threads (${incomingTranscripts.size})", accent = chapter.key)
+                    RegentSectionEyebrow(text = "Incoming desktop threads", accent = chapter.key)
                 }
                 items(incomingTranscripts, key = { it.id }) { transcript ->
-                    RegentCard(containerColor = RegentColors.Bg) {
+                    RegentCard {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(text = transcript.title, style = RegentType.SemiBold)
@@ -1104,8 +1340,6 @@ fun CloakControlDeckSheet(
                                 text = "Pull",
                                 icon = Icons.Rounded.Download,
                                 onClick = { onPullTranscript(transcript); onDismiss() },
-                                accentColor = chapter.key,
-                                contentColor = RegentColors.OnAccent,
                             )
                         }
                     }
@@ -1131,7 +1365,7 @@ fun InferenceInspectorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -1142,9 +1376,9 @@ fun InferenceInspectorSheet(
                 .fillMaxWidth()
                 .padding(bottom = 28.dp),
         ) {
-            item { RegentSectionEyebrow(text = "Inference & Privacy Inspector", accent = chapter.key) }
+            item { RegentSectionEyebrow(text = "Chat privacy & runtime", accent = chapter.key) }
             item {
-                RegentCard(containerColor = RegentColors.Bg) {
+                RegentCard {
                     RegentMetricRow("Active Route", route.displayName, valueColor = chapter.key)
                     RegentMetricRow("Model ID", modelId, mono = true)
                     RegentMetricRow("Device", telemetry.deviceLabel)
@@ -1161,24 +1395,21 @@ fun InferenceInspectorSheet(
                 }
             }
             item {
-                RegentCard(containerColor = RegentColors.Bg) {
+                RegentCard {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        RegentSectionEyebrow("Cloud Providers", accent = chapter.key, modifier = Modifier.weight(1f))
+                        RegentSectionEyebrow("Cloud providers", accent = chapter.key, modifier = Modifier.weight(1f))
                         TextButton(onClick = onRefreshCloudStatus) { Text("Refresh", color = chapter.key) }
                     }
                     RegentMetricRow(
-                        "Venice Balance (USD)",
+                        "Venice Credit",
                         veniceBalance?.usdUsdc?.formattedDollars() ?: "Not checked",
                         mono = true,
                     )
-                    veniceBalance?.diem?.let {
-                        RegentMetricRow("Venice DIEM", String.format(Locale.US, "%.2f", it), mono = true)
-                    }
                     RegentMetricRow("Boundless Gateway", boundlessGatewayUrl, mono = true)
                 }
             }
             item {
-                RegentSectionEyebrow(text = "Active Privacy Shield Map (${redactionEntries.size})", accent = RegentColors.Success)
+                RegentSectionEyebrow(text = "Privacy Shield map (${redactionEntries.size})", accent = RegentColors.Success)
             }
             if (redactionEntries.isEmpty()) {
                 item {
@@ -1189,7 +1420,7 @@ fun InferenceInspectorSheet(
                 }
             } else {
                 items(redactionEntries, key = { it.placeholder }) { entry ->
-                    RegentCard(containerColor = RegentColors.Bg, contentPadding = PaddingValues(12.dp)) {
+                    RegentCard(contentPadding = PaddingValues(12.dp)) {
                         RegentMetricRow(label = entry.placeholder, value = entry.original, mono = true)
                     }
                 }

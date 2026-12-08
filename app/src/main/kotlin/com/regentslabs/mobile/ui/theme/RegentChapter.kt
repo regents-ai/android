@@ -70,6 +70,9 @@ enum class RegentChapter(
         ),
     );
 
+    val keyMuted: Color
+        get() = key.copy(alpha = 0.70f)
+
     val keyTintFill: Color
         get() = key.copy(alpha = RegentColors.TintFillAlpha)
 

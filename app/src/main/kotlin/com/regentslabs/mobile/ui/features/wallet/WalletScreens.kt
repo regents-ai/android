@@ -1,7 +1,8 @@
 package com.regentslabs.mobile.ui.features.wallet
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,23 +15,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.CallMade
-import androidx.compose.material.icons.automirrored.rounded.CallReceived
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.QrCodeScanner
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.NorthEast
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SouthWest
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -40,19 +48,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
@@ -61,8 +79,15 @@ import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
 import com.regentslabs.mobile.ui.components.QrCodeImage
+import com.regentslabs.mobile.ui.components.RegentActionDisc
+import com.regentslabs.mobile.ui.components.RegentBalanceGlow
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentCopyLabel
+import com.regentslabs.mobile.ui.components.RegentDivider
+import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
+import com.regentslabs.mobile.ui.components.RegentFactRow
+import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -72,19 +97,33 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.delay
 
+/**
+ * Exact 1:1 visual port of Regents iOS 3.0 `WalletTabView.swift` + `ConnectedVaultsDrawer.swift`:
+ * - Signed out: centered unboxed `RegentEmptyState` opening `SignInSheet`.
+ * - Signed in: unboxed centered giant Lime balance hero over `RegentBalanceGlow`, 4 circular Track action discs,
+ *   inline collapsible `ConnectedVaultsDrawer`, hairline Wallet Facts, `Unified Activity & Exports` link card,
+ *   unboxed `Venice credit`, and unboxed hairline `Wallet Activity`.
+ */
 @Composable
 fun WalletTabScreen(
+    isSignedIn: Boolean,
     smartAccountAddress: String?,
     smartAccountUsdc: BaseUSDC,
     connectedVaults: List<WalletSummaryItem>,
+    agents: List<AgentRecord>,
+    pairedCloak: CloakPairedDevice?,
     cloakWallets: CloakWalletsSummaryResponse?,
+    cloakControlStatus: CloakRemoteControlStatus?,
+    cloakApprovals: List<CloakPendingApproval>,
     veniceBalance: VeniceAccountBalance?,
     recentActivity: List<UnifiedActivityItem>,
     hideBalances: Boolean,
     showExpressFundingBanner: Boolean,
     isRefreshing: Boolean,
     settlementBurstKey: Any?,
+    onOpenSignIn: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSend: () -> Unit,
     onOpenReceive: () -> Unit,
@@ -94,198 +133,694 @@ fun WalletTabScreen(
     onOpenConnectedVaults: () -> Unit,
     onOpenVeniceTopUp: () -> Unit,
     onOpenFullActivity: () -> Unit,
+    onOpenCloakHandoff: () -> Unit,
+    onOpenGuardian: () -> Unit,
+    onToggleCloakAppsPaused: (Boolean) -> Unit,
+    onRefillCloakTarget: (CloakRefillTarget) -> Unit,
+    onSelectCloakApproval: (CloakPendingApproval) -> Unit,
     onOpenBaseScanUrl: (String) -> Unit,
     onDismissExpressFunding: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
-    val totalConnected = connectedVaults.fold(BaseUSDC.ZERO) { acc, w -> acc + w.usdc } +
-        (cloakWallets?.totalSpendableUsdc ?: BaseUSDC.ZERO)
+
+    if (!isSignedIn) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            RegentEmptyState(
+                title = "Your Base wallet",
+                message = "Sign in to fund your smart account, send USDC, and review requests from your agents.",
+                actionLabel = "Sign In",
+                onAction = onOpenSignIn,
+            )
+        }
+        return
+    }
+
+    val agentsUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
+    val totalWithAgents = smartAccountUsdc + agentsUsdc
+    val balanceDigits = if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(includeSymbol = false)
+    val heroFontSize = when {
+        balanceDigits.length > 9 -> 46.sp
+        balanceDigits.length > 7 -> 56.sp
+        else -> RegentType.NumeralWalletHero.fontSize
+    }
 
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        // 1. Unboxed Balance Hero over soft elliptical RegentBalanceGlow
         item {
-            Box(contentAlignment = Alignment.Center) {
-                RegentCard(borderColor = chapter.key.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        RegentSectionEyebrow(text = "Base USDC · Smart Account", accent = chapter.key, modifier = Modifier.weight(1f))
-                        IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh balances",
-                                tint = if (isRefreshing) chapter.key else RegentColors.TextMuted,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                RegentBalanceGlow(color = chapter.glow)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(vertical = 8.dp),
+                ) {
                     Text(
-                        text = if (hideBalances) "••••••" else smartAccountUsdc.formattedDollars(),
-                        style = RegentType.NumeralHero,
-                        color = RegentColors.Chrome,
+                        text = "Smart Account",
+                        style = RegentType.Eyebrow,
+                        color = chapter.key,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
                         Text(
-                            text = EvmAddress.parse(smartAccountAddress)?.shortened ?: "Provisioning Base account",
-                            style = RegentType.Mono,
-                            color = RegentColors.TextMuted,
+                            text = balanceDigits,
+                            style = RegentType.NumeralWalletHero.copy(fontSize = heroFontSize),
+                            color = chapter.key,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.alignByBaseline(),
                         )
-                        RegentStatusPill(label = "BASE 8453", color = chapter.key)
-                    }
-
-                    Spacer(Modifier.height(18.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WalletQuickAction("Send", Icons.AutoMirrored.Rounded.CallMade, chapter.key, onOpenSend, Modifier.weight(1f))
-                        WalletQuickAction("Receive", Icons.AutoMirrored.Rounded.CallReceived, chapter.key, onOpenReceive, Modifier.weight(1f))
-                        WalletQuickAction("Add", Icons.Rounded.Add, chapter.key, onOpenOnramp, Modifier.weight(1f))
-                        WalletQuickAction("Cash Out", Icons.Rounded.Download, chapter.key, onOpenOfframp, Modifier.weight(1f))
+                        Text(
+                            text = "USDC",
+                            style = RegentType.NumeralUnit,
+                            color = chapter.key,
+                            maxLines = 1,
+                            modifier = Modifier.alignByBaseline(),
+                        )
                     }
                 }
                 RegentSettlementBurst(triggerKey = settlementBurstKey)
             }
         }
 
-        if (showExpressFundingBanner && smartAccountUsdc.isZero) {
-            item {
-                RegentCard(containerColor = chapter.glowRest.copy(alpha = 0.72f), borderColor = chapter.key.copy(alpha = 0.45f)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        RegentSectionEyebrow(text = "Express Base Funding", accent = chapter.key, modifier = Modifier.weight(1f))
-                        IconButton(onClick = onDismissExpressFunding, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = RegentColors.TextMuted, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Fund with Google Pay, Debit Card, or Coinbase in under 30 seconds to activate instant USDC payments and agent budgets.",
-                        style = RegentType.Body,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        RegentPrimaryButton(
-                            text = "Add Base USDC",
-                            onClick = onOpenOnramp,
-                            accentColor = chapter.key,
-                            contentColor = RegentColors.OnAccent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        RegentSecondaryButton(text = "Scan QR", icon = Icons.Rounded.QrCodeScanner, onClick = onOpenScanner)
-                    }
-                }
+        // 2. 4-Column Circular Action Discs (Add money, Cash out, Send, Receive)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WalletDiscAction("Add money", Icons.Rounded.Add, onOpenOnramp, Modifier.weight(1f))
+                WalletDiscAction("Cash out", Icons.Rounded.SouthWest, onOpenOfframp, Modifier.weight(1f))
+                WalletDiscAction("Send", Icons.Rounded.NorthEast, onOpenSend, Modifier.weight(1f))
+                WalletDiscAction("Receive", Icons.Rounded.QrCode2, onOpenReceive, Modifier.weight(1f))
             }
         }
 
+        // 3. Inline Collapsible ConnectedVaultsDrawer Card (1:1 iOS ConnectedVaultsDrawer.swift)
         item {
-            RegentCard(onClick = onOpenConnectedVaults, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.size(36.dp).clip(CircleShape).background(chapter.keyTintFill),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = chapter.key, modifier = Modifier.size(18.dp))
-                        }
-                        Column {
-                            Text(text = "Connected Vaults", style = RegentType.SemiBold, maxLines = 1)
-                            Text(
-                                text = "${connectedVaults.size} vault(s)" +
-                                    if (cloakWallets?.signatureVerified == true) " · Cloak HMAC" else "",
-                                style = RegentType.Caption,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (hideBalances) "••••" else totalConnected.formattedDollars(),
-                        style = RegentType.NumeralLarge,
-                        color = chapter.key,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-        }
-
-        item {
-            RegentCard(onClick = onOpenVeniceTopUp, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier.size(36.dp).clip(CircleShape).background(RegentColors.Success.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Bolt, contentDescription = null, tint = RegentColors.Success, modifier = Modifier.size(18.dp))
-                        }
-                        Column {
-                            Text(text = "Venice x402 Credits", style = RegentType.SemiBold, maxLines = 1)
-                            Text(text = "EIP-3009 Base USDC top-up for private AI", style = RegentType.Caption, maxLines = 2)
-                        }
-                    }
-                    RegentStatusPill(
-                        label = if (hideBalances) "••••" else (veniceBalance?.usdUsdc?.formattedDollars() ?: "Top Up"),
-                        color = RegentColors.Success,
-                    )
-                }
-            }
-        }
-
-        item {
-            RegentSectionEyebrow(
-                text = "Recent Activity",
-                accent = chapter.key,
-                trailing = {
-                    TextButton(onClick = onOpenFullActivity) { Text("View all", color = chapter.key) }
-                },
+            ConnectedVaultsDrawerCard(
+                pairedCloak = pairedCloak,
+                cloakWallets = cloakWallets,
+                cloakControlStatus = cloakControlStatus,
+                cloakApprovals = cloakApprovals,
+                agents = agents,
+                veniceBalance = veniceBalance,
+                hideBalances = hideBalances,
+                onRefreshCloak = onRefresh,
+                onToggleCloakAppsPaused = onToggleCloakAppsPaused,
+                onRefillTarget = onRefillCloakTarget,
+                onOpenCloakHandoff = onOpenCloakHandoff,
+                onOpenGuardian = onOpenGuardian,
+                onOpenVeniceTopUp = onOpenVeniceTopUp,
+                onSelectApproval = onSelectCloakApproval,
             )
         }
 
-        if (recentActivity.isEmpty()) {
-            item {
-                RegentEmptyState(
-                    icon = Icons.Rounded.AccountBalanceWallet,
-                    title = "No Base USDC activity yet",
-                    message = "Payments, agent settlements, Venice x402 top-ups, and Coinbase ramps appear here in one unified ledger.",
-                )
+        // 4. Unboxed Hairline Wallet Facts (Network, Address, Total with Agents)
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                RegentFactRow(label = "Network", value = "Base Mainnet")
+                val parsedAddr = EvmAddress.parse(smartAccountAddress)
+                if (parsedAddr != null) {
+                    RegentDivider(tone = RegentDividerTone.RULE)
+                    RegentFactRow(label = "Address") {
+                        RegentCopyLabel(
+                            valueToCopy = parsedAddr.value,
+                            displayLabel = parsedAddr.shortened,
+                        )
+                    }
+                }
+                if (agentsUsdc.isPositive) {
+                    RegentDivider(tone = RegentDividerTone.RULE)
+                    RegentFactRow(
+                        label = "Total (with Agents)",
+                        value = if (hideBalances) "••••" else "${totalWithAgents.formattedDollars()} USDC",
+                        mono = true,
+                    )
+                }
             }
-        } else {
-            items(recentActivity.take(6), key = { it.id }) { item ->
-                ActivityRowCard(item = item, hideBalances = hideBalances, onOpenBaseScanUrl = onOpenBaseScanUrl)
+        }
+
+        // 5. Unboxed Wallet Activity Section (1:1 iOS RampActivitySection / Wallet Activity)
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RegentSectionEyebrow(text = "Wallet Activity", accent = chapter.key)
+                if (recentActivity.isEmpty()) {
+                    Text(
+                        text = "Your Coinbase purchases and cash outs appear here.",
+                        style = RegentType.Body14,
+                        color = RegentColors.TextMuted,
+                    )
+                } else {
+                    RegentHairlineList(items = recentActivity.take(5)) { _, item ->
+                        WalletActivityHairlineRow(
+                            item = item,
+                            hideBalances = hideBalances,
+                            onOpenBaseScanUrl = onOpenBaseScanUrl,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Single Compact Unified Activity & Exports Card Link
+        item {
+            RegentCard(
+                contentPadding = PaddingValues(12.dp),
+                onClick = onOpenFullActivity,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                        contentDescription = null,
+                        tint = chapter.key,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Unified Activity & Exports",
+                            style = RegentType.SemiBold.copy(fontSize = 15.sp),
+                            color = RegentColors.Chrome,
+                        )
+                        Text(
+                            text = "Coinbase deposits, agent approvals & refills · CSV / JSON",
+                            style = RegentType.Caption,
+                            color = RegentColors.TextMuted,
+                            maxLines = 2,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = RegentColors.TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        // 7. Unboxed Venice Credit Section (1:1 iOS WalletTabView.veniceCredit)
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                RegentSectionEyebrow(text = "Venice credit", accent = chapter.key)
+                if (veniceBalance?.usd != null) {
+                    Text(
+                        text = if (hideBalances) "••••" else veniceBalance.usdUsdc.formattedDollars(),
+                        style = RegentType.NumeralSection,
+                        color = chapter.key,
+                    )
+                }
+                Text(
+                    text = "Pay for private cloud inference with Base USDC using x402.",
+                    style = RegentType.Body14,
+                    color = RegentColors.TextMuted,
+                )
+                Spacer(Modifier.height(2.dp))
+                RegentSecondaryButton(
+                    text = "Top Up Credit",
+                    onClick = onOpenVeniceTopUp,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun WalletQuickAction(
+private fun WalletDiscAction(
     label: String,
     icon: ImageVector,
-    accent: androidx.compose.ui.graphics.Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(RegentColors.Bg)
-            .border(1.dp, RegentColors.Border, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+        modifier = modifier.clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(imageVector = icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
-        Text(text = label, style = RegentType.Caption, color = RegentColors.Chrome)
+        RegentActionDisc(
+            icon = icon,
+            contentDescription = label,
+            diameter = 48.dp,
+            iconSize = 20.dp,
+        )
+        Text(
+            text = label,
+            style = RegentType.Medium.copy(fontSize = 13.sp),
+            color = RegentColors.Chrome,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ConnectedVaultsDrawerCard(
+    pairedCloak: CloakPairedDevice?,
+    cloakWallets: CloakWalletsSummaryResponse?,
+    cloakControlStatus: CloakRemoteControlStatus?,
+    cloakApprovals: List<CloakPendingApproval>,
+    agents: List<AgentRecord>,
+    veniceBalance: VeniceAccountBalance?,
+    hideBalances: Boolean,
+    onRefreshCloak: () -> Unit,
+    onToggleCloakAppsPaused: (Boolean) -> Unit,
+    onRefillTarget: (CloakRefillTarget) -> Unit,
+    onOpenCloakHandoff: () -> Unit,
+    onOpenGuardian: () -> Unit,
+    onOpenVeniceTopUp: () -> Unit,
+    onSelectApproval: (CloakPendingApproval) -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    var expanded by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, label = "vaultsChevron")
+
+    val summarySubtitle = remember(pairedCloak, cloakWallets, agents, veniceBalance, hideBalances) {
+        val parts = mutableListOf<String>()
+        if (cloakWallets != null) {
+            val shortOs = pairedCloak?.resolvedPlatform?.shortLabel ?: "Desktop"
+            parts += if (hideBalances) "$shortOs ••••" else "$shortOs ${cloakWallets.formattedTotalUSD}"
+        } else if (pairedCloak?.confirmed == true) {
+            parts += pairedCloak.deviceName
+        }
+        if (agents.isNotEmpty()) {
+            parts += if (agents.size == 1) "1 agent" else "${agents.size} agents"
+        }
+        veniceBalance?.usd?.let {
+            parts += if (hideBalances) "Venice ••••" else "Venice ${veniceBalance.usdUsdc.formattedDollars()}"
+        }
+        if (parts.isEmpty()) "Cloak Desktop, Agents & Venice" else parts.joinToString(" · ")
+    }
+
+    RegentCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(chapter.keyTintFill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = null,
+                    tint = chapter.key,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Connected vaults",
+                        style = RegentType.SemiBold.copy(fontSize = 15.sp),
+                        color = RegentColors.Chrome,
+                    )
+                    if (cloakApprovals.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(RegentColors.Warning)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "${cloakApprovals.size}",
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.OnChrome,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = summarySubtitle,
+                    style = RegentType.MonoSmall.copy(fontSize = 12.sp),
+                    color = RegentColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse" else "Expand",
+                tint = RegentColors.TextMuted,
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(chevronRotation),
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                RegentDivider(tone = RegentDividerTone.BORDER)
+
+                // Cloak Desktop section
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Computer, contentDescription = null, tint = chapter.key, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = pairedCloak?.deviceName ?: "Cloak Desktop",
+                                style = RegentType.EyebrowSmall,
+                                color = chapter.key,
+                            )
+                        }
+                        if (pairedCloak?.confirmed == true) {
+                            RegentStatusPill(
+                                label = pairedCloak.activeTransport,
+                                color = RegentColors.Success,
+                            )
+                        }
+                    }
+
+                    if (pairedCloak?.confirmed != true) {
+                        Text(
+                            text = "Pair Cloak Desktop (macOS, Windows, or Linux) to monitor local wallets, control CloakDoor & idle earn, and refill over Base USDC.",
+                            style = RegentType.Body14.copy(fontSize = 13.sp),
+                            color = RegentColors.TextMuted,
+                        )
+                        RegentSecondaryButton(
+                            text = "Pair Cloak Desktop",
+                            onClick = onOpenCloakHandoff,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        cloakControlStatus?.let { ctrl ->
+                            val serving = ctrl.earn.providers.firstOrNull { it.isServing }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = if (ctrl.appsPaused) Icons.Rounded.PauseCircle else Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = if (ctrl.appsPaused) RegentColors.Warning else RegentColors.Success,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        text = when {
+                                            serving != null -> "${if (ctrl.appsPaused) "Apps Paused" else "CloakDoor On"} · ${serving.name} Serving"
+                                            ctrl.appsPaused -> "CloakDoor Paused"
+                                            else -> "CloakDoor Running"
+                                        },
+                                        style = RegentType.MonoSmall,
+                                        color = RegentColors.Chrome,
+                                    )
+                                }
+                                RegentStatusPill(
+                                    label = if (ctrl.appsPaused) "Start Apps" else "Stop Apps",
+                                    color = if (ctrl.appsPaused) RegentColors.Success else RegentColors.Warning,
+                                    onClick = { onToggleCloakAppsPaused(!ctrl.appsPaused) },
+                                )
+                            }
+                        }
+
+                        cloakApprovals.firstOrNull()?.let { approval ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                                    .background(RegentColors.Warning.copy(alpha = RegentColors.TintFillAlpha))
+                                    .clickable { onSelectApproval(approval) }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Approval waiting", style = RegentType.SemiBold.copy(fontSize = 13.sp), color = RegentColors.Warning)
+                                    Text(approval.title, style = RegentType.Caption, color = RegentColors.Chrome, maxLines = 1)
+                                }
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RegentColors.Warning, modifier = Modifier.size(16.dp))
+                            }
+                        }
+
+                        if (cloakWallets != null) {
+                            cloakWallets.surplus?.let {
+                                DrawerRailRow("Surplus", "${it.network} · ${it.status}", if (hideBalances) "••••" else it.totalUsdc.formattedDollars(), true)
+                            }
+                            cloakWallets.venice?.let {
+                                DrawerRailRow("Venice", "${it.network} · ${it.status}", if (hideBalances) "••••" else it.totalUsdc.formattedDollars(), true)
+                            }
+                            cloakWallets.boundless?.let {
+                                DrawerRailRow("Boundless", "${it.network} · ${it.asset}", if (hideBalances) "••••" else it.totalUsdc.formattedDollars(), true)
+                            }
+                            cloakWallets.arc?.let {
+                                DrawerRailRow(
+                                    "Arc Bridge",
+                                    if (it.pendingCCTPBurns > 0) "${it.pendingCCTPBurns} pending CCTP" else it.status,
+                                    if (hideBalances) "••••" else it.totalUsdc.formattedDollars(),
+                                    true,
+                                )
+                            }
+                            cloakWallets.shielded?.let {
+                                DrawerRailRow(
+                                    "Shielded",
+                                    "${it.network} · ${it.torPosture} · ${it.noteCount} notes",
+                                    if (hideBalances) "••••" else (it.shieldedBalanceText ?: it.status),
+                                    it.isAvailable,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                cloakWallets.primaryBaseRefillTarget?.let { target ->
+                                    RegentPrimaryButton(
+                                        text = "Refill",
+                                        onClick = { onRefillTarget(target) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                RegentSecondaryButton(
+                                    text = "Vault Guardian",
+                                    icon = Icons.Rounded.Lock,
+                                    onClick = onOpenGuardian,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Tap to refresh local wallets from ${pairedCloak.deviceName}.",
+                                    style = RegentType.Caption,
+                                    color = RegentColors.TextMuted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onRefreshCloak) {
+                                    Text("Refresh", color = chapter.key)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (agents.isNotEmpty()) {
+                    RegentDivider(tone = RegentDividerTone.BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = chapter.key, modifier = Modifier.size(15.dp))
+                            Text("Paired agents", style = RegentType.EyebrowSmall, color = chapter.key)
+                        }
+                        agents.take(3).forEach { agent ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = agent.name,
+                                    style = RegentType.Medium.copy(fontSize = 14.sp),
+                                    color = RegentColors.Chrome,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                agent.balanceUsdc?.let { bal ->
+                                    Text(
+                                        text = if (hideBalances) "••••" else bal.formattedDollars(),
+                                        style = RegentType.Mono,
+                                        color = RegentColors.Chrome,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                RegentDivider(tone = RegentDividerTone.BORDER)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Venice credit", style = RegentType.EyebrowSmall, color = chapter.key)
+                        Text(
+                            text = veniceBalance?.usd?.let {
+                                if (hideBalances) "••••" else veniceBalance.usdUsdc.formattedDollars()
+                            } ?: "Pay per token via x402",
+                            style = RegentType.Mono,
+                            color = RegentColors.Chrome,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(RegentColors.Track)
+                            .clickable(onClick = onOpenVeniceTopUp)
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        Text("Top Up", style = RegentType.SemiBold.copy(fontSize = 13.sp), color = RegentColors.Chrome)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerRailRow(
+    title: String,
+    subtitle: String,
+    amount: String,
+    healthy: Boolean,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (healthy) RegentColors.Success else RegentColors.TextMuted),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = RegentType.SemiBold.copy(fontSize = 14.sp), color = RegentColors.Chrome)
+            Text(subtitle, style = RegentType.MonoSmall, color = RegentColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(amount, style = RegentType.Mono, color = RegentColors.Chrome)
+    }
+}
+
+@Composable
+private fun WalletActivityHairlineRow(
+    item: UnifiedActivityItem,
+    hideBalances: Boolean,
+    onOpenBaseScanUrl: (String) -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    val baseScan = item.verifiedBaseScanUrl
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (baseScan != null) it.clickable { onOpenBaseScanUrl(baseScan) } else it }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = item.title,
+                style = RegentType.DisplaySub,
+                color = chapter.key,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOfNotNull(
+                item.status.replaceFirstChar { it.uppercase() }.takeIf { it.isNotBlank() },
+                item.subtitle?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = RegentType.Body14.copy(fontSize = 13.sp),
+                    color = RegentColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = if (hideBalances) "••••" else item.formattedSignedAmount,
+            style = RegentType.NumeralRow,
+            color = chapter.key,
+            maxLines = 1,
+        )
+        if (baseScan != null) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = RegentColors.Chrome,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
@@ -295,33 +830,11 @@ fun ActivityRowCard(
     hideBalances: Boolean,
     onOpenBaseScanUrl: (String) -> Unit,
 ) {
-    val amountColor = if (item.isInbound) RegentColors.Success else RegentColors.Chrome
-    val baseScan = item.verifiedBaseScanUrl
-    RegentCard(
-        contentPadding = PaddingValues(14.dp),
-        onClick = baseScan?.let { url -> { onOpenBaseScanUrl(url) } },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = item.title, style = RegentType.SemiBold)
-                item.subtitle?.takeIf { it.isNotBlank() }?.let {
-                    Text(text = it, style = RegentType.Caption)
-                }
-                Text(
-                    text = "${item.kind.replace('_', ' ').uppercase()} · ${item.status}" +
-                        if (baseScan != null) " · BaseScan ↗" else "",
-                    style = RegentType.Caption,
-                    color = RegentColors.TextSubtle,
-                )
-            }
-            Text(
-                text = if (hideBalances) "••••" else item.formattedSignedAmount,
-                style = RegentType.Mono,
-                color = amountColor,
-            )
-        }
-    }
+    WalletActivityHairlineRow(
+        item = item,
+        hideBalances = hideBalances,
+        onOpenBaseScanUrl = onOpenBaseScanUrl,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -334,47 +847,61 @@ fun ReceiveUsdcSheet(
     val chapter = LocalRegentChapter.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
-    val eip681Payload = "ethereum:${BaseChain.USDC_CONTRACT}@${BaseChain.CHAIN_ID}/transfer?address=$smartAccountAddress"
+    var copied by remember { mutableStateOf(false) }
+    var copyTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
+            delay(1500L)
+            copied = false
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            RegentSectionEyebrow(text = "Receive Base USDC", accent = chapter.key)
-            QrCodeImage(payload = eip681Payload, size = 216.dp)
-            Text(text = smartAccountAddress, style = RegentType.Mono, color = RegentColors.Prose)
+            Text("Receive on Base", style = RegentType.NavTitle, color = RegentColors.Chrome)
             Text(
-                text = "Send only USDC on Base Mainnet (Chain ID 8453) to this smart account address.",
-                style = RegentType.Caption,
-                color = RegentColors.Warning,
+                text = "Send USDC or ETH on Base Mainnet only.",
+                style = RegentType.Body,
+                color = chapter.key,
+                textAlign = TextAlign.Center,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                RegentPrimaryButton(
-                    text = "Copy Address",
-                    icon = Icons.Rounded.ContentCopy,
-                    onClick = { clipboard.setText(AnnotatedString(smartAccountAddress)) },
-                    accentColor = chapter.key,
-                    contentColor = RegentColors.OnAccent,
-                    modifier = Modifier.weight(1f),
-                )
-                RegentSecondaryButton(
-                    text = "Share",
-                    icon = Icons.Rounded.Share,
-                    onClick = { onShareAddress(smartAccountAddress) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            QrCodeImage(payload = smartAccountAddress, size = 220.dp)
+            Text(
+                text = smartAccountAddress,
+                style = RegentType.Mono,
+                color = chapter.key,
+                textAlign = TextAlign.Center,
+            )
+            RegentPrimaryButton(
+                text = if (copied) "Copied!" else "Copy Base Address",
+                icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                onClick = {
+                    clipboard.setText(AnnotatedString(smartAccountAddress))
+                    copied = true
+                    copyTick += 1
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            RegentSecondaryButton(
+                text = "Share Base Address",
+                icon = Icons.Rounded.Share,
+                onClick = { onShareAddress(smartAccountAddress) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -397,7 +924,7 @@ fun ConnectedVaultsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = RegentColors.Surface,
+        containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
         shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
     ) {
@@ -408,24 +935,24 @@ fun ConnectedVaultsSheet(
                 .fillMaxWidth()
                 .padding(bottom = 28.dp),
         ) {
-            item { RegentSectionEyebrow(text = "Connected Vaults & Cloak 5-Rail Summary", accent = chapter.key) }
+            item { RegentSectionEyebrow(text = "Connected vaults", accent = chapter.key) }
             item {
-                RegentCard(containerColor = RegentColors.Bg, borderColor = chapter.key.copy(alpha = 0.4f)) {
+                RegentCard(borderColor = chapter.key.copy(alpha = 0.35f)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text("Primary Smart Account", style = RegentType.SemiBold)
-                            Text(EvmAddress.parse(smartAccountAddress)?.shortened ?: "Not set", style = RegentType.Mono, color = RegentColors.TextMuted)
+                            Text(EvmAddress.parse(smartAccountAddress)?.shortened ?: "Not set", style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                         }
                         Text(if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(), style = RegentType.SemiBold, color = chapter.key)
                     }
                 }
             }
             items(connectedVaults, key = { it.address }) { vault ->
-                RegentCard(containerColor = RegentColors.Bg) {
+                RegentCard {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text(vault.label, style = RegentType.SemiBold)
-                            Text(EvmAddress.parse(vault.address)?.shortened ?: vault.address, style = RegentType.Mono, color = RegentColors.TextMuted)
+                            Text(EvmAddress.parse(vault.address)?.shortened ?: vault.address, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                         }
                         Text(if (hideBalances) "••••" else vault.usdc.formattedDollars(), style = RegentType.SemiBold)
                     }
@@ -440,11 +967,7 @@ fun ConnectedVaultsSheet(
                         cloakControlStatus.appsPaused -> "CloakDoor Paused"
                         else -> "CloakDoor Running"
                     }
-                    RegentCard(
-                        containerColor = RegentColors.Bg,
-                        borderColor = (if (cloakControlStatus.appsPaused) RegentColors.Warning else RegentColors.Success).copy(alpha = 0.35f),
-                        contentPadding = PaddingValues(12.dp),
-                    ) {
+                    RegentCard(contentPadding = PaddingValues(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -482,69 +1005,30 @@ fun ConnectedVaultsSheet(
                     }
                 }
                 cloakWallets.surplus?.let { rail ->
-                    item {
-                        CloakRailCard("Surplus (${rail.network})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
-                    }
+                    item { DrawerRailRow("Surplus", "${rail.network} · ${rail.status}", if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(), true) }
                 }
                 cloakWallets.venice?.let { rail ->
-                    item {
-                        CloakRailCard("Venice (${rail.network})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
-                    }
+                    item { DrawerRailRow("Venice", "${rail.network} · ${rail.status}", if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(), true) }
                 }
                 cloakWallets.boundless?.let { rail ->
-                    item {
-                        CloakRailCard("Boundless (${rail.network} ${rail.asset})", rail.status, rail.depositAddress, if (hideBalances) "••••" else rail.totalUsdc.formattedDollars())
-                    }
+                    item { DrawerRailRow("Boundless", "${rail.network} · ${rail.asset}", if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(), true) }
                 }
                 cloakWallets.arc?.let { rail ->
-                    item {
-                        CloakRailCard(
-                            "Arc Bridge (${rail.pendingCCTPBurns} pending CCTP)",
-                            rail.status,
-                            rail.depositAddress,
-                            if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(),
-                        )
-                    }
+                    item { DrawerRailRow("Arc Bridge", "${rail.pendingCCTPBurns} pending CCTP", if (hideBalances) "••••" else rail.totalUsdc.formattedDollars(), true) }
                 }
                 cloakWallets.shielded?.let { rail ->
-                    item {
-                        CloakRailCard(
-                            "Shielded (${rail.network} · Tor ${rail.torPosture})",
-                            rail.status,
-                            "${rail.noteCount} shielded note(s)",
-                            if (hideBalances) "••••" else (rail.shieldedBalanceText ?: "Private"),
-                        )
-                    }
+                    item { DrawerRailRow("Shielded", "${rail.network} · Tor ${rail.torPosture}", if (hideBalances) "••••" else (rail.shieldedBalanceText ?: "Private"), rail.isAvailable) }
                 }
                 cloakWallets.primaryBaseRefillTarget?.let { target ->
                     item {
                         RegentPrimaryButton(
                             text = "Refill ${target.title} via Base USDC",
                             onClick = { onDismiss(); onRefillCloakTarget(target) },
-                            accentColor = chapter.key,
-                            contentColor = RegentColors.OnAccent,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun CloakRailCard(title: String, status: String, subtitle: String?, amount: String) {
-    RegentCard(containerColor = RegentColors.Bg, contentPadding = PaddingValues(12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = RegentType.SemiBold)
-                Text(
-                    text = subtitle?.let { EvmAddress.parse(it)?.shortened ?: it } ?: status,
-                    style = RegentType.Mono,
-                    color = RegentColors.TextMuted,
-                )
-            }
-            Text(amount, style = RegentType.SemiBold, color = RegentColors.Success)
         }
     }
 }
@@ -578,7 +1062,7 @@ fun UnifiedActivityScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = RegentColors.Chrome)
                 }
-                Text(text = "Unified Activity", style = RegentType.Title)
+                Text(text = "Unified Activity", style = RegentType.NavTitle)
             }
             Row {
                 TextButton(onClick = onExportCsv) { Text("CSV", color = chapter.key) }
@@ -603,20 +1087,19 @@ fun UnifiedActivityScreen(
 
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             if (filtered.isEmpty()) {
                 item {
                     RegentEmptyState(
-                        icon = Icons.Rounded.AccountBalanceWallet,
                         title = "No matching records",
                         message = "Switch filters or refresh your Base account.",
                     )
                 }
             } else {
-                items(filtered, key = { it.id }) { record ->
-                    ActivityRowCard(item = record, hideBalances = hideBalances, onOpenBaseScanUrl = onOpenBaseScanUrl)
+                items(filtered.size) { idx ->
+                    if (idx > 0) RegentDivider(tone = RegentDividerTone.RULE)
+                    ActivityRowCard(item = filtered[idx], hideBalances = hideBalances, onOpenBaseScanUrl = onOpenBaseScanUrl)
                 }
             }
         }
