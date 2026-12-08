@@ -138,7 +138,7 @@ class PrivyAuthManager(
 
     suspend fun loginWithPasskey(activity: Activity?): Result<Unit> {
         val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties. Use 'Get started' for local workspace mode.")
+            IllegalStateException("Wallet sign-in is unavailable in this build.")
         )
         if (activity == null) {
             return Result.failure(IllegalStateException("Activity context required for passkey prompt."))
@@ -152,7 +152,7 @@ class PrivyAuthManager(
 
     suspend fun loginWithGoogle(): Result<Unit> {
         val sdk = privy ?: return Result.failure(
-            IllegalStateException("Privy App ID is not set in local.properties. Use 'Get started' for local workspace mode.")
+            IllegalStateException("Wallet sign-in is unavailable in this build.")
         )
         return sdk.oAuth.login(oAuthProvider = OAuthProvider.Google, appUrlScheme = "regentsmobile")
             .map { user ->
@@ -162,12 +162,12 @@ class PrivyAuthManager(
     }
 
     suspend fun sendEmailOtp(email: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
+        val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.email.sendCode(email = email)
     }
 
     suspend fun verifyEmailOtp(email: String, code: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
+        val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.email.loginWithCode(code = code, email = email)
             .map { user ->
                 ensureEthereumWallet(user)
@@ -176,12 +176,12 @@ class PrivyAuthManager(
     }
 
     suspend fun sendSmsOtp(phoneNumber: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
+        val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.sms.sendCode(phoneNumber = phoneNumber)
     }
 
     suspend fun verifySmsOtp(phoneNumber: String, code: String): Result<Unit> {
-        val sdk = privy ?: return Result.failure(IllegalStateException("Privy App ID is not set in local.properties."))
+        val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.sms.loginWithCode(code = code, phoneNumber = phoneNumber)
             .map { user ->
                 ensureEthereumWallet(user)
