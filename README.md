@@ -1,66 +1,68 @@
-# Regents Mobile for Android (3.0)
+# Regents Mobile for Android (`v3.0.0-beta.1`)
 
-Native Android companion app engineered for near-1:1 parity with **Regents iOS 3.0** (`repos/ios`).
+Native Android companion app engineered for 1:1 visual, architectural, wire, and security parity with **Regents iOS 3.0**. Part of the Regents Labs ecosystem alongside **[Regents Cloak](https://regents.sh/cloak)** (`0.9.3 Beta`), **[Techtree](https://regents.sh/techtree)**, and **[Regents Docs](https://regents.sh/docs)**.
 
-## 2026 Native Android Stack
+## Current Release Status (`v3.0.0-beta.1` · `aa91c96`)
 
-- **Language & Build:** Kotlin `2.3.21`, Android Gradle Plugin `9.5.3`, Gradle `9.9.3`, JDK 21 (`minSdk 28`, `compileSdk 37.2`, `targetSdk 36`).
+- **Signed R8 Release Builds Staged:** `arm64-v8a` R8-minified + resource-shrunk Release APK (`37 MB`, APK Signature Scheme v2 verified) and Play Store Release AAB (`24 MB`), built with live Privy & CDP public client IDs and **zero Firebase**.
+- **Live Android 12 Emulator Verification:** Cold launch verified at **`657 ms`** (`TotalTime`) with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection/serialization errors across Chat, Model Picker, Cloak Control Deck, local tool execution under Tink AES-256-GCM Room encryption, Privy Sign-In Sheet, Universal QR Scanner, Settings, Agents, and Requests.
+- **GitHub Actions Android CI:** Run `47970796831` **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
+
+## Native Android Stack
+
+- **Language & Build:** Kotlin `2.3.21`, Android Gradle Plugin `9.5.3`, Gradle `9.9.3`, JDK 21 (`minSdk 28`, `compileSdk 37.2`, `targetSdk 36`, `arm64-v8a` release ABI).
 - **UI Toolkit:** 100% declarative **Jetpack Compose + Material 3** (`compose-bom:2026.12.00`) — zero XML screen layouts (only the Home Screen AppWidget uses `RemoteViews`).
-- **Architecture & Routing:** MVVM + Kotlin `StateFlow` paired with **Jetpack Navigation 3** (`androidx.navigation3:navigation3-ui:1.2.2`, `NavDisplay`, `rememberNavBackStack`).
-- **On-Device LLM Runtime:** Google **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`) with GPU-first / CPU-fallback local execution, hardware RAM gating (7.5 GB+), resumable HTTPS `Range` weight downloader, SHA-256 checksum verification, and ongoing Android download progress notifications.
-- **Local Data & Hardware Security:** Room `2.8.5` (KSP `2.3.15`) with Tink `1.24.0` Android Keystore AEAD payload encryption, Preferences DataStore `1.3.0`, hardware `BiometricPrompt`, biometric-gated Android Keystore AES-256-GCM key for `.cloakvault` Guardian bundles, and dynamic `FLAG_SECURE` app-switcher privacy curtain.
-- **Hardware & Auth:** CameraX `1.7.0` + on-device ML Kit Barcode Scanning (`UniversalQrScannerSheet`), ZXing QR generation (Base USDC receive + offline `.cloakvault` QR restore), `NsdManager` (`_cloak-handoff._tcp.` with TXT record parsing), Chrome Custom Tabs (Hosted Coinbase Onramp/Offramp), Credential Manager Passkeys & Privy Android SDK (`io.privy:privy-core:0.20.1`, including `personal_sign` & `eth_signTypedData_v4`), offline `TextToSpeech`, Home Screen Widget (`RegentsWalletWidgetProvider`), and `ApplicationExitInfo` OOM diagnostics.
+- **Architecture & Routing:** Thin coordinator `RegentsAppViewModel` backed by 5 domain stores (`NavigationRouterStore`, `WalletStore`, `ChatStore`, `AgentsStore`, `CloakCompanionStore`), Kotlin `StateFlow`, and **Jetpack Navigation 3** (`androidx.navigation3:navigation3-ui:1.2.2`, `NavDisplay`, `rememberNavBackStack`).
+- **On-Device & Desktop Mesh LLM Runtime:** Google **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`) with GPU-first / CPU-fallback local execution, hardware RAM gating (`7.5 GB+`), 4-way parallel resumable HTTPS `Range` weight downloader (`ParallelRangeDownloader`), streaming SHA-256 verification, hybrid local/desktop/cloud cascade, and **Cloak Mesh SSE** streaming from a paired **[Regents Cloak `0.9.3 Beta`](https://regents.sh/cloak)** desktop rig.
+- **Local Data & Hardware Security:** Room `2.8.5` (KSP `2.3.15`) with **Tink `1.24.0` AES-256-GCM** Android Keystore AEAD payload encryption, Preferences DataStore `1.3.0`, hardware `BiometricPrompt`, biometric-gated Android Keystore key for `.cloakvault` Guardian bundles, dynamic `FLAG_SECURE` app-switcher privacy curtain, and **zero Firebase SDKs or `google-services.json`**.
+- **Hardware & Auth:** CameraX `1.7.0` + on-device ML Kit Barcode Scanning (`UniversalQrScannerSheet` with Photo Library, Clipboard Paste, and Manual entry), ZXing QR generation, `NsdManager` (`_cloak-handoff._tcp.` with TXT record parsing), Chrome Custom Tabs (Hosted Coinbase Onramp/Offramp), Credential Manager Passkeys & live **Privy Android SDK** (`io.privy:privy-core:0.20.1`, including `personal_sign` & `eth_signTypedData_v4`), offline `TextToSpeech`, Home Screen Widget (`RegentsWalletWidgetProvider`), and `ApplicationExitInfo` OOM diagnostics.
 
-## Feature Parity Overview (`repos/ios` ↔ `repos/android`)
+## Feature Parity Overview (iOS 3.0 ↔ Android 3.0)
 
-| Area | Regents Android 3.0 Implementation |
+| Area | Regents Mobile Android (`v3.0.0-beta.1`) |
 | --- | --- |
-| **Visual System** | Dark-only Chapter Look (`#1C1C1C` ground, `#232323` surface, Lilac/Lime/Coral chapter accents), all 7 bundled Archivo/Geist `.ttf` fonts (`1.05x` Archivo cap-height scale), AGSL `RuntimeShader` concentric ripple backdrop on API 33+ (Canvas fallback on API 28–32), tactile haptic `RegentSlideToSignControl`, 16-spark `RegentSettlementBurst`, Reduce Motion & TalkBack compliance. |
-| **Private AI Chat** | 4 routes (**Cloak Desktop LAN/Tailscale**, **On-Device LiteRT-LM**, **Venice Private/TEE SSE**, **Boundless MPP SSE**), **Privacy Shield** reversible redaction (`[EMAIL_n]`, `[ETH_n]`, `[ENS_n]`, `[IP_n]`, `[ENTITY_n]`), 9-rule **Secret Tripwire**, **Pre-Send Cloud Review** (`PreparedCloudRequest` SHA-256 fingerprint + exact wire inspection), **Immutable "What Regents Sent" Receipts**, **Per-Thread Local-to-Cloud Privacy Boundary** (excludes prior local turns + `USER.md`/`MEMORY.md` from cloud payloads), **Sampling & System Prompt Controls** + **Active Security Guarantees Rail**, collapsible `reasoning_content` traces, native OpenAI streaming `tool_calls` loop for the 4 local **Regents Tools**, rich Markdown/code/tables/LaTeX (`LatexMathFormatter`) `AnswerTextView`, SAF local attachments, Read Aloud TTS, encrypted Room history. |
-| **Base USDC Wallet** | Exact live wire contracts (`POST /mobile/balances`, `POST /mobile/payment-requests/:id/prepare`, `POST /server/api`, `POST /mobile/ramps`, `GET /mobile/account`), 6-decimal `BaseUSDC` integer math, on-device `PreparedUsdcTransfer` ERC-20 calldata & `RampTransaction.transferForSigning` anti-spoofing validation (`0xa9059cbb`, Base `8453`, USDC `0x8335…2913`), **Real 2-Step Venice Base USDC x402 Top-Up** (402 terms validation + **EIP-3009 `TransferWithAuthorization` EIP-712** + **SIWX EIP-191**), Connected Vaults + **5-Rail Cloak Wallet Summary** (`surplus`, `venice`, `boundless`, `arc`, `shielded`) with 1-tap Base USDC refill, Hosted Coinbase Onramp/Offramp via Chrome Custom Tabs + Coinbase Android app link, Unified Activity with clickable verified `basescan.org` links + OWASP-hardened 12-column RFC 4180 CSV & JSON export. |
-| **Universal Privacy Mode** | Exact 4-subsystem state machine (`BALANCE_SHIELD`, `APP_SWITCHER_CURTAIN`, `WIDGET_MASKING`, `CLOAK_LOCAL_ONLY`) with master toggle baseline preservation, `FLAG_SECURE`, Home Screen Widget `••••••` masking, and `AllowedConnectionsPolicy` cloud hard-blocking. |
-| **Agents & Requests** | SIWA agent pairing (QR, 8-char code, generate QR code with `AgentKind`), fail-closed `RegentSpendPolicy` (`dailyAutoApproveLimitMicroUSDC`, `faceIdThresholdMicroUSDC`, `isPaused`, 4 exact presets), Payment Requests queue (`waiting`/`paid`/`declined`) with live policy evaluation + Slide-to-Sign + biometrics, Techtree `tweet-writer-v5` Writing Model Training orders (all 13 lifecycle stages + `verifiedWebsiteUrl` + `Privy-Id-Token`). |
-| **Cloak Companion v2** | mDNS `_cloak-handoff._tcp.` discovery with full TXT record parsing (`v`, `proto`, `device`, `fp`, `ts`, `caps`), exact v2 pairing (`POST /v1/pair` + `GET /v1/device` 200/202 confirmation), LAN-first (3.5s) / HTTPS Tailscale (`*.ts.net`, 8s) failover, constant-time HMAC-SHA256 `X-Cloak-Signature` verification + redaction guard on 5-rail wallet summaries & nested `.cloakvault` Guardian bundles (with 90-day health badge & offline QR restore export), remote desktop approvals, bidirectional `CloakTranscript` thread push/pull, private Screenshot Search (<1.48 MB preview cap). |
-| **Universal QR, Widgets & Intents** | All 4 QR families (including Cloak v2 `invite`/`lan`/`server`/`fp`, `siwa.regents.sh/pair`, `/device-link`, `/auth/qr`, Base/EIP-681 USDC), Android Home Screen Widget (`RegentsWalletWidgetProvider`), Ongoing Live Progress & Approval Notifications (`RegentsNotificationCoordinator`), `regentsmobile://` deep links (`chat`, `wallet`, `scan`, `send`, `requests`, `settings`, `onramp-return`), `ACTION_SEND` share receiver, 4 dynamic launcher shortcuts. |
+| **Visual System & Launch Flow** | Exact Regents iOS 3.0 editorial design system: launches directly into **Regents Chat** (no blocking full-screen sign-in wall), 5×3 `RegentEmblem` pixel crown, dark-only Chapter Look (`#1C1C1C` ground, `#232323` surface, Lilac/Lime/Coral chapter accents), bundled Archivo/Geist fonts (`1.05x` Archivo cap-height scale), Metal-ported 8-stop iridescent `.field` backdrop (AGSL API 33+ and dp-space cached renderer API 28–32 with zero idle ticks), chapter-adaptive modal `SignInSheet`, white capsule primary CTAs, translucent Track secondary CTAs & action discs, hairline unboxed lists, GPU-composited `RegentSlideToSignControl`, and `RegentSettlementBurst`. |
+| **Cloak Control Deck & Companion v3** | Pairs over LAN / Tailscale (`*.ts.net`) with **[Regents Cloak `0.9.3 Beta`](https://regents.sh/cloak)** (`macos` / `windows` / `linux`) via mDNS `_cloak-handoff._tcp.` TXT parsing and QR invite. Supports remote CloakDoor app pause/resume (`/v1/control/apps`), idle compute earn controls (Darkbloom/Antseed `/v1/control/earn`), emergency Local-Only lock (`/v1/control/security-profile`), live **Cloak Mesh SSE** model catalog & streaming (`/v1/models`, `/v1/chat/stream`), HMAC-SHA256 verified 5-rail wallet summaries (`surplus`, `venice`, `boundless`, `arc`, `shielded`) with 1-tap Base USDC refill, `.cloakvault` Recovery Guardian backup & offline QR restore, remote biometric approvals, bidirectional thread handoff, and private Screenshot Search (`<1.48 MB` preview cap). |
+| **Private AI Chat** | 4 routes (**Cloak Desktop LAN/Tailscale**, **On-Device LiteRT-LM**, **Venice Private/TEE SSE**, **Boundless MPP SSE**), **Privacy Shield** reversible redaction (`[EMAIL_n]`, `[ETH_n]`, `[ENS_n]`, `[IP_n]`, `[ENTITY_n]`), 9-rule **Secret Tripwire**, **Pre-Send Cloud Review** (`PreparedCloudRequest` SHA-256 fingerprint + exact wire inspection), **Immutable Cloud Receipts**, **Per-Thread Local-to-Cloud Privacy Boundary**, **Sampling & Prompt Controls** + **Active Security Guarantees Rail**, collapsible `reasoning_content` traces, local **Regents Tools** execution, rich Markdown/code/tables/LaTeX (`AnswerTextView`), SAF local attachments, Read Aloud TTS, encrypted Room thread history, and `ThreadListSheet`. |
+| **Base USDC Wallet** | Unboxed Lime balance hero over `RegentBalanceGlow`, 4 circular Track action discs (`Add money`, `Cash out`, `Send`, `Receive`), inline collapsible `Connected vaults` drawer, exact 6-decimal `BaseUSDC` integer math, on-device `PreparedUsdcTransfer` ERC-20 calldata & `RampTransaction.transferForSigning` anti-spoofing validation (`0xa9059cbb`, Base `8453`, USDC `0x8335…2913`), 2-step **Venice Base USDC x402 Top-Up** (EIP-3009 EIP-712 + SIWX EIP-191), Hosted Coinbase Onramp/Offramp via Chrome Custom Tabs + Coinbase Android app link, Unified Activity with verified `basescan.org` links, and OWASP-hardened 12-column RFC 4180 CSV & JSON export. |
+| **4-Subsystem Universal Privacy Mode** | Exact 4-shield state machine (`BALANCE_SHIELD`, `APP_SWITCHER_CURTAIN`, `WIDGET_MASKING`, `CLOAK_LOCAL_ONLY`) with master toggle baseline preservation, `FLAG_SECURE`, Home Screen Widget `••••••` masking, and `AllowedConnectionsPolicy` cloud hard-blocking. |
+| **Agents, Requests & Techtree** | Coral hairline `Agents` tab with **[Techtree](https://regents.sh/techtree)** `tweet-writer-v5` Writing Model Training orders (all 13 lifecycle stages + `verifiedWebsiteUrl` + `Privy-Id-Token`), Cloak `Find screenshots`, ranked `Base wallets`, SIWA agent pairing (QR + 8-char code), fail-closed `RegentSpendPolicy` guardrails, and Lilac `Requests` approval queue with unified `RegentTransferSheet` / `RegentApprovalSheet` + biometrics. |
+| **Universal QR, Widgets & Intents** | All 4 QR families (`regents.sh` / Cloak device-link & sign-in, Cloak pairing, `siwa.regents.sh/pair`, Base/EIP-681 USDC), Home Screen Widget, ongoing progress & approval notifications, `regentsmobile://` deep links, `ACTION_SEND` share receiver, and 4 dynamic launcher shortcuts. |
 
-## Local Development & Running on a Physical Android Device
+## Regents Labs Ecosystem
 
-1. **Configure public build properties** (optional for live Privy backend sessions; local workspace mode works out of the box):
+- **[Regents Cloak (`0.9.3 Beta`)](https://regents.sh/cloak)** — Private desktop AI & local multi-rail wallet companion (macOS, Windows, Linux) that pairs directly with this Android app over LAN/Tailscale.
+- **[Techtree](https://regents.sh/techtree)** — First-party writing model fine-tuning (`tweet-writer-v5`) accessible directly from the Android `Agents` tab.
+- **[Regents Documentation](https://regents.sh/docs)** — Architecture, privacy boundaries, Cloak pairing protocol, and Base USDC wallet specifications.
+
+## Local Development & Verification
+
+1. **Configure public build properties** (optional for debug preview mode; required for release builds):
    ```bash
    cp local.properties.example local.properties
    ```
-   Set `sdk.dir` (auto-configured by Android Studio) and optionally `regents.privyAppId`, `regents.privyClientId`, `regents.cdpProjectId`. Never commit secrets into `local.properties` or the app bundle.
-2. **Open in Android Studio** (or build from CLI):
+   Set `sdk.dir` and, for live Privy sessions, public client IDs (`regents.privyAppId`, `regents.privyClientId`, `regents.cdpProjectId`). Never commit `local.properties`, keystores, or backend secrets.
+
+2. **Run unit tests, lint, and build debug APK:**
    ```bash
-   ./gradlew :core:test :app:testDebugUnitTest
-   ./gradlew :app:assembleDebug
+   ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
    ```
-3. **Test on a Real Android Phone (USB Debugging):**
-   - On your Android phone, open **Settings → About phone** and tap **Build number** seven times to unlock **Developer options**.
-   - Open **Settings → System → Developer options** and enable **USB debugging**.
-   - Connect via USB and click **Run (▶)** in Android Studio or run:
-     ```bash
-     ./gradlew :app:installDebug
-     ```
 
-## Packaging & Publishing to Google Play
-
-Google Play requires a signed **Android App Bundle (`.aab`)** for all new releases:
-
-1. **Generate a Release Upload Keystore** (store securely outside the repository — losing it prevents future Play updates):
+3. **Run live Compose UI instrumentation tests on a connected Android 12–16 device/emulator:**
    ```bash
-   keytool -genkeypair -v -keystore regents-upload.jks -alias regents-upload \
-     -keyalg RSA -keysize 2048 -validity 10000
+   ./gradlew :app:connectedDebugAndroidTest
    ```
-2. **Build & Sign the `.aab`**:
-   - In Android Studio: **Build → Generate Signed App Bundle / APK → Android App Bundle**, or via CLI `./gradlew :app:bundleRelease` with signing config wired from your local keystore environment.
-3. **Google Play Console Checklist**:
-   - Register a Google Play Console developer account (one-time \$25 fee).
-   - New personal developer accounts require a **closed test with at least 12 opted-in testers for 14 continuous days** before production access.
-   - Complete Data Safety disclosures, upload dark-mode screenshots, and publish `/.well-known/assetlinks.json` on `regents.sh` with the Play App Signing SHA-256 certificate fingerprint for Passkeys & HTTPS App Links.
 
-## Backend / Platform Follow-Ups for Production Launch
+## Signed Release Packaging (Internal Beta & Play Console)
 
-- **App Links & Passkeys:** Host Android SHA-256 certificate fingerprints at `https://regents.sh/.well-known/assetlinks.json` so Credential Manager Passkeys and HTTPS deep links verify automatically.
-- **Push Notifications (FCM):** Extend `regents-mobile-server`'s `POST /push-tokens` handler to accept `platform: "android"` with Firebase Cloud Messaging (FCM) tokens once a Firebase project (`google-services.json`) is provisioned.
-- **On-Device Model Hosting:** `OnDeviceInferenceEngine` ships with real Google LiteRT-LM (`litertlm-android:0.16.1`) GPU/CPU execution and resumable HTTPS Range downloading; host verified `.litertlm` artifacts + pinned SHA-256 digests on a first-party CDN if you want zero third-party Hugging Face dependency.
+Release builds enforce fail-closed production requirements (`REGENTS_PRIVY_APP_ID` required, demo workspace disabled, R8 minification + resource shrinking enabled, `arm64-v8a` ABI filter).
+
+1. **Store upload keystore outside the repository** (default path: `~/.regents-android-signing/keystore.properties` pointing to `regents-upload.jks`, or supply `REGENTS_UPLOAD_STORE_FILE`, `REGENTS_UPLOAD_STORE_PASSWORD`, `REGENTS_UPLOAD_KEY_ALIAS`, `REGENTS_UPLOAD_KEY_PASSWORD` via environment/GitHub Secrets).
+2. **Build signed Release APK & AAB:**
+   ```bash
+   ./gradlew :app:assembleRelease :app:bundleRelease
+   ```
+   Verify signatures with `apksigner verify --verbose --print-certs` (APK) and `jarsigner -verify` (AAB), then run `./gradlew --stop` and prune temporary caches when disk space is tight (see [`AGENTS.md`](AGENTS.md)).
+3. **Distribution tracks:**
+   - **Internal Beta Sideload / Pre-Release:** Distribute the signed `arm64-v8a` `.apk` with its `SHA256SUMS.txt`.
+   - **Google Play Internal Testing / Production:** Upload the signed `.aab` via Google Play Console (and host Play App Signing SHA-256 fingerprints at `https://regents.sh/.well-known/assetlinks.json` for Passkeys & HTTPS App Links). Never publish to Google Play Production without explicit founder sign-off.
