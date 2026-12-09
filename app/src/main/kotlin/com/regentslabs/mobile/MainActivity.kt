@@ -1,14 +1,19 @@
 package com.regentslabs.mobile
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -34,6 +39,10 @@ class MainActivity : FragmentActivity() {
         RegentsAppViewModel.Factory((application as RegentsApplication).container)
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Permission result handled gracefully by RegentsNotificationCoordinator.canNotify() */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge(
@@ -42,17 +51,32 @@ class MainActivity : FragmentActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        requestNotificationsPermissionIfNeeded()
+
         lifecycleScope.launch(Dispatchers.IO) {
             publishDynamicLauncherShortcuts()
         }
         observeWindowSecurityAndEffects()
-        handleIncomingIntent(intent)
+        // S3: Only consume the launch Intent on initial cold creation, never re-fire on rotation/recreation.
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             RegentsRootApp(
                 viewModel = viewModel,
                 activity = this,
             )
+        }
+    }
+
+    private fun requestNotificationsPermissionIfNeeded() {
+        // M3: Request runtime POST_NOTIFICATIONS on Android 13+ so download, sync & approval notifications appear.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
     }
 
@@ -112,11 +136,20 @@ class MainActivity : FragmentActivity() {
             }
 
             Intent.ACTION_SEND -> {
-                if (intent.type?.startsWith("text/") == true) {
-                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-                    if (!sharedText.isNullOrBlank()) {
-                        viewModel.handleIncomingShareText(sharedText)
-                    }
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!sharedText.isNullOrBlank()) {
+                    viewModel.handleIncomingShareText(sharedText)
+                }
+                // S4: Also handle shared PDFs and images via EXTRA_STREAM by attaching directly to active private chat.
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    viewModel.setSelectedTab(0)
+                    viewModel.attachDocument(streamUri)
                 }
             }
 
@@ -129,10 +162,7 @@ class MainActivity : FragmentActivity() {
                         viewModel.createNewThread()
                     }
                     SHORTCUT_SCAN_QR -> viewModel.openModal(ActiveModalSheet.UniversalScanner)
-                    SHORTCUT_SEND_USDC -> {
-                        viewModel.setSelectedTab(1)
-                        viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
-                    }
+                    SHORTCUT_SEND_USDC -> viewModel.handleAppDeepLink("regentsmobile://send")
                     SHORTCUT_REQUESTS -> viewModel.setSelectedTab(3)
                     else -> {
                         if (BuildConfig.DEBUG && uri.scheme == "regentsmobile" && uri.host == "debug-ui") {

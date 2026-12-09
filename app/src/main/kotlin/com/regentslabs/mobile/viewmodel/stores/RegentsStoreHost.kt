@@ -9,7 +9,7 @@ import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import com.regentslabs.mobile.viewmodel.RegentsUiState
 import com.regentslabs.mobile.widget.RegentsWalletWidgetProvider
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
@@ -22,7 +22,7 @@ class RegentsStoreHost(
     val container: RegentsAppContainer,
     val scope: CoroutineScope,
     val uiState: MutableStateFlow<RegentsUiState>,
-    val effects: MutableSharedFlow<RegentsUiEffect>,
+    val effectsChannel: Channel<RegentsUiEffect>,
 ) {
     val json: Json = RegentsJson.default
 
@@ -34,7 +34,7 @@ class RegentsStoreHost(
     }
 
     fun emitEffect(effect: RegentsUiEffect) {
-        effects.tryEmit(effect)
+        effectsChannel.trySend(effect)
     }
 
     fun postSnackbar(message: String) {
@@ -54,9 +54,9 @@ class RegentsStoreHost(
         runCatching {
             RegentsWalletWidgetProvider.updateSnapshot(
                 context = container.application,
-                formattedBalance = current.smartAccountUsdc.formattedDollars(),
-                maskWidgets = current.preferences.privacyState.maskWidgets,
-                pendingApprovals = current.pendingApprovalsCount,
+                formattedBalance = if (current.isSignedIn) current.smartAccountUsdc.formattedDollars() else "$0.00",
+                maskWidgets = !current.isSignedIn || current.preferences.privacyState.maskWidgets,
+                pendingApprovals = if (current.isSignedIn) current.pendingApprovalsCount else 0,
             )
         }
     }

@@ -324,12 +324,18 @@ class VenicePrivateClient(
             if (!response.isSuccessful) {
                 throw RegentsApiException(response.code, "Venice refused Base USDC x402 top-up", body = raw)
             }
-            val root = json.parseToJsonElement(raw).jsonObject
-            val data = root["data"]?.jsonObject ?: root
-            val credited = data["amountCredited"]?.jsonPrimitive?.doubleOrNull
-                ?: throw RegentsApiException(502, "Missing amountCredited in x402 receipt")
-            val newBal = data["newBalance"]?.jsonPrimitive?.doubleOrNull
-                ?: throw RegentsApiException(502, "Missing newBalance in x402 receipt")
+            // Once Venice returns HTTP 2xx the payment has settled; never report a false failure on sparse receipt bodies.
+            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+            val data = (root?.get("data") as? JsonObject) ?: root
+            val credited = data?.get("amountCredited")?.jsonPrimitive?.doubleOrNull
+                ?: data?.get("amount_credited")?.jsonPrimitive?.doubleOrNull
+                ?: data?.get("creditedUsd")?.jsonPrimitive?.doubleOrNull
+                ?: amount.toBigDecimal().toDouble()
+            val newBal = data?.get("newBalance")?.jsonPrimitive?.doubleOrNull
+                ?: data?.get("new_balance")?.jsonPrimitive?.doubleOrNull
+                ?: data?.get("balanceUsd")?.jsonPrimitive?.doubleOrNull
+                ?: data?.get("balance_usd")?.jsonPrimitive?.doubleOrNull
+                ?: credited
             VeniceTopUpReceipt(creditedUsd = credited, newBalanceUsd = newBal)
         }
     }
@@ -767,23 +773,24 @@ private fun streamOpenAiRequest(
                 )
                 return@flow
             }
-            val parsed = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: continue
-            val usage = parsed["usage"]?.jsonObject
+            val parsed = runCatching { json.parseToJsonElement(data) as? JsonObject }.getOrNull() ?: continue
+            val usage = parsed["usage"] as? JsonObject
             if (usage != null) {
                 promptTokens = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: promptTokens
                 completionTokens = usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: completionTokens
             }
-            costUsd = parsed["cost"]?.jsonObject?.get("usd")?.jsonPrimitive?.doubleOrNull ?: costUsd
-            val choice = parsed["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+            val costObj = parsed["cost"] as? JsonObject
+            costUsd = costObj?.get("usd")?.jsonPrimitive?.doubleOrNull ?: costUsd
+            val choice = (parsed["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
             lastFinishReason = choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull ?: lastFinishReason
-            val deltaObj = choice?.get("delta")?.jsonObject
+            val deltaObj = choice?.get("delta") as? JsonObject
             val contentDelta = deltaObj?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
             val reasoningDelta = deltaObj?.get("reasoning_content")?.jsonPrimitive?.contentOrNull.orEmpty()
             val rawToolCalls = deltaObj?.get("tool_calls") as? JsonArray
             if (rawToolCalls != null && rawToolCalls.isNotEmpty()) {
                 val deltas = rawToolCalls.mapNotNull { elem ->
                     val tc = elem as? JsonObject ?: return@mapNotNull null
-                    val fn = tc["function"]?.jsonObject
+                    val fn = tc["function"] as? JsonObject
                     OpenAiToolCallDelta(
                         index = tc["index"]?.jsonPrimitive?.intOrNull ?: 0,
                         id = tc["id"]?.jsonPrimitive?.contentOrNull,

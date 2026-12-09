@@ -113,10 +113,13 @@ fun SignInSheet(
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
-    var method by remember { mutableStateOf(AuthOtpMethod.EMAIL) }
-    var identifier by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
-    var previewCodeSent by remember { mutableStateOf(false) }
+    // S5: Preserve OTP form state across rotation via rememberSaveable and derive effective target safely.
+    var method by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AuthOtpMethod.EMAIL) }
+    var identifier by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var otpCode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var previewCodeSent by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    val effectiveIdentifier = (otpSentTarget ?: identifier).trim()
 
     val showsForm = privyConfigured || BuildConfig.DEBUG
     val codeSent = otpSentTarget != null || previewCodeSent
@@ -134,7 +137,12 @@ fun SignInSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!isBusy) onDismiss() },
+        onDismissRequest = {
+            if (!isBusy) {
+                onResetOtp()
+                onDismiss()
+            }
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Bg,
         scrimColor = RegentColors.SheetDim,
@@ -255,14 +263,14 @@ fun SignInSheet(
                                 RegentPrimaryButton(
                                     text = "Verify & Open Wallet",
                                     loading = isBusy,
-                                    enabled = otpCode.length == 6,
+                                    enabled = otpCode.length == 6 && (effectiveIdentifier.isNotEmpty() || (!privyConfigured && BuildConfig.DEBUG)),
                                     onClick = {
                                         if (!privyConfigured && BuildConfig.DEBUG) {
                                             onContinueLocalSession()
                                         } else if (method == AuthOtpMethod.EMAIL) {
-                                            onVerifyEmailOtp(identifier.trim(), otpCode)
+                                            onVerifyEmailOtp(effectiveIdentifier, otpCode)
                                         } else {
-                                            onVerifySmsOtp(identifier.trim(), otpCode)
+                                            onVerifySmsOtp(effectiveIdentifier, otpCode)
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth(),

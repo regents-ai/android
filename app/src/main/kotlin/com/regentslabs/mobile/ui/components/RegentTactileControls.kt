@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -77,10 +78,19 @@ fun RegentHoldToConfirmButton(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
-    val talkBackEnabled = remember(context) {
+    val talkBackEnabledState = remember(context) {
         val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-        am?.isTouchExplorationEnabled == true
+        mutableStateOf(am?.isTouchExplorationEnabled == true)
     }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { enabled ->
+            talkBackEnabledState.value = enabled
+        }
+        am?.addTouchExplorationStateChangeListener(listener)
+        onDispose { am?.removeTouchExplorationStateChangeListener(listener) }
+    }
+    val talkBackEnabled = talkBackEnabledState.value
 
     if (reduceMotion || talkBackEnabled) {
         RegentSecondaryButton(
@@ -109,6 +119,15 @@ fun RegentHoldToConfirmButton(
             .semantics {
                 contentDescription = "$label (press and hold)"
                 role = Role.Button
+                // M6: Expose accessible click action for Switch Access & Voice Access users.
+                onClick(label = label) {
+                    if (enabled) {
+                        onConfirm()
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
             .pointerInput(enabled, holdDurationMs) {
                 if (!enabled) return@pointerInput

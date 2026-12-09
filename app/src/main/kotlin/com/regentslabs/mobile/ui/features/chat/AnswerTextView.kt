@@ -37,11 +37,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import com.regentslabs.mobile.ui.theme.YukonTileTone
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -340,10 +343,15 @@ private fun buildInlineAnnotated(
                 ) {
                     append(formatPrettyMath(span.expression))
                 }
-                is InlineSpan.Link -> withStyle(
-                    SpanStyle(
-                        color = accentColor,
-                        textDecoration = TextDecoration.Underline,
+                is InlineSpan.Link -> withLink(
+                    LinkAnnotation.Url(
+                        url = span.url,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = accentColor,
+                                textDecoration = TextDecoration.Underline,
+                            ),
+                        ),
                     ),
                 ) {
                     append(span.label)

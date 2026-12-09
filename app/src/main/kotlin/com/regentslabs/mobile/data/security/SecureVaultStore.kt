@@ -82,13 +82,15 @@ class SecureVaultStore(private val context: Context) {
      */
     suspend fun saveGuardianBundleWithCipher(bundleJson: String, authenticatedCipher: Cipher): Boolean =
         withContext(Dispatchers.IO) {
-            authenticatedCipher.updateAAD(GUARDIAN_AAD.toByteArray(Charsets.UTF_8))
-            val ciphertext = authenticatedCipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
-            val iv = authenticatedCipher.iv ?: return@withContext false
-            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-            val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-            guardianFile().writeText("$BIO_V1_PREFIX$ivB64:$ctB64", Charsets.UTF_8)
-            true
+            runCatching {
+                authenticatedCipher.updateAAD(GUARDIAN_AAD.toByteArray(Charsets.UTF_8))
+                val ciphertext = authenticatedCipher.doFinal(bundleJson.toByteArray(Charsets.UTF_8))
+                val iv = authenticatedCipher.iv ?: return@runCatching false
+                val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+                val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+                guardianFile().writeText("$BIO_V1_PREFIX$ivB64:$ctB64", Charsets.UTF_8)
+                true
+            }.getOrDefault(false)
         }
 
     /**
@@ -129,10 +131,12 @@ class SecureVaultStore(private val context: Context) {
      * (still gated by fail-closed device-credential authentication at the caller).
      */
     suspend fun saveGuardianBundleJson(bundleJson: String): Boolean = withContext(Dispatchers.IO) {
-        val file = guardianFile()
-        val sealed = encryptBlob(bundleJson, GUARDIAN_AAD)
-        file.writeText("$TINK_V1_PREFIX$sealed", Charsets.UTF_8)
-        true
+        runCatching {
+            val file = guardianFile()
+            val sealed = encryptBlob(bundleJson, GUARDIAN_AAD)
+            file.writeText("$TINK_V1_PREFIX$sealed", Charsets.UTF_8)
+            true
+        }.getOrDefault(false)
     }
 
     /**
@@ -166,11 +170,25 @@ class SecureVaultStore(private val context: Context) {
         val key = ensureBiometricKeystoreKeyExists() ?: return null
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         if (iv == null) {
-            cipher.init(Cipher.ENCRYPT_MODE, key)
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+            } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+                // C12: Regenerate invalidated biometric key on fresh seal so sealing stays biometric-backed after new enrollment.
+                val freshKey = regenerateBiometricKeystoreKey() ?: return null
+                cipher.init(Cipher.ENCRYPT_MODE, freshKey)
+            }
         } else {
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
         }
         cipher
+    }.getOrNull()
+
+    private fun regenerateBiometricKeystoreKey(): SecretKey? = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (keyStore.containsAlias(GUARDIAN_BIOMETRIC_ALIAS)) {
+            keyStore.deleteEntry(GUARDIAN_BIOMETRIC_ALIAS)
+        }
+        ensureBiometricKeystoreKeyExists()
     }.getOrNull()
 
     private fun ensureBiometricKeystoreKeyExists(): SecretKey? = runCatching {
@@ -198,8 +216,44 @@ class SecureVaultStore(private val context: Context) {
     }.getOrNull()
 
     /**
-     * Signs a Cloak Desktop remote approval decision (`approvalId|challengeNonce|decision`) using a
-     * device-bound ECDSA P-256 key stored in Android Keystore (matching iOS Build 22 Secure Enclave P-256 signing).
+     * Exports the SPKI Base64 public key matching the device's Android Keystore ECDSA P-256 signing key
+     * so Cloak Desktop can cryptographically verify remote approval signatures (C2).
+     */
+    suspend fun getCloakApprovalPublicKeySpkiB64(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureCloakApprovalEcPrivateKey() ?: return@withContext null
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val cert = keyStore.getCertificate(CLOAK_APPROVAL_EC_ALIAS) ?: return@withContext null
+            val encoded = cert.publicKey?.encoded ?: return@withContext null
+            Base64.encodeToString(encoded, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    /**
+     * Signs a Cloak Desktop remote approval decision using v2 canonical payload binding the exact
+     * action kind, canonical micro-USD amount, destination, title, and summary (C3).
+     */
+    suspend fun signCloakApprovalDecision(
+        approval: com.regentslabs.mobile.core.model.CloakPendingApproval,
+        decision: String,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val privateKey = ensureCloakApprovalEcPrivateKey() ?: return@withContext null
+            val payload = com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
+                approval = approval,
+                decision = decision,
+            )
+            val signer = Signature.getInstance("SHA256withECDSA")
+            signer.initSign(privateKey)
+            signer.update(payload)
+            val derSig = signer.sign()
+            com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.APPROVAL_SIGNATURE_PREFIX +
+                Base64.encodeToString(derSig, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    /**
+     * Legacy v1 signature helper retained for compatibility tests.
      */
     suspend fun signCloakApprovalDecision(
         approvalId: String,

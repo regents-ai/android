@@ -139,6 +139,9 @@ fun UniversalQrScannerSheet(
                 .addOnFailureListener {
                     statusMessage = "Could not inspect that image for a QR code."
                 }
+                .addOnCompleteListener {
+                    runCatching { scanner.close() }
+                }
         }.onFailure {
             statusMessage = "Failed to open selected photo."
         }
@@ -317,8 +320,13 @@ private fun CameraQrPreview(
         )
     }
 
+    val boundCameraProvider = remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
     DisposableEffect(Unit) {
         onDispose {
+            // T29: Explicitly unbind CameraX use cases so the camera hardware shuts off immediately when sheet closes.
+            runCatching { boundCameraProvider.value?.unbindAll() }
+            boundCameraProvider.value = null
             runCatching { barcodeScanner.close() }
             runCatching { analysisExecutor.shutdown() }
         }
@@ -334,6 +342,7 @@ private fun CameraQrPreview(
             cameraProviderFuture.addListener(
                 {
                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
+                    boundCameraProvider.value = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }

@@ -109,7 +109,7 @@ fun RequestsTabScreen(
     val waitingPayments = paymentRequests.filter { it.isWaiting }
     val resolvedPayments = paymentRequests.filterNot { it.isWaiting }
     val pendingTotalCount = waitingPayments.size + cloakApprovals.size
-    val pendingUsdc = waitingPayments.fold(BaseUSDC.ZERO) { acc, r -> acc + r.parsedAmount }
+    val pendingUsdc = waitingPayments.fold(BaseUSDC.ZERO) { acc, r -> acc.saturatingPlus(r.parsedAmount) }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
@@ -387,19 +387,27 @@ private fun PaymentRequestHairlineRow(
 ) {
     val chapter = LocalRegentChapter.current
     val isLargeFont = LocalDensity.current.fontScale >= 1.4f
-    val isPaid = request.status.equals("paid", ignoreCase = true)
+    val statusNorm = request.status.trim().lowercase()
+    val isPaid = statusNorm == "paid"
+    val isSubmitted = statusNorm == "submitted" || statusNorm == "broadcast_unconfirmed"
     val statusColor = when {
         request.isWaiting -> RegentColors.Warning
         isPaid -> RegentColors.Success
+        isSubmitted -> chapter.key
         else -> RegentColors.TextMuted
     }
     val statusLabel = when {
         request.isWaiting -> "Waiting"
         isPaid -> "Paid"
-        else -> "Declined"
+        isSubmitted -> "Submitted"
+        statusNorm == "expired" -> "Expired"
+        statusNorm == "failed" -> "Failed"
+        statusNorm == "cancelled" || statusNorm == "canceled" -> "Cancelled"
+        statusNorm == "declined" || statusNorm == "rejected" -> "Declined"
+        else -> request.status.replaceFirstChar { it.uppercase() }
     }
     val statusIcon = when {
-        request.isWaiting -> Icons.Rounded.Schedule
+        request.isWaiting || isSubmitted -> Icons.Rounded.Schedule
         isPaid -> Icons.Rounded.Check
         else -> Icons.Rounded.Remove
     }

@@ -26,13 +26,13 @@ import org.junit.Test
 class NetworkPostureAndOfflineTest {
 
     @Test
-    fun `classifies offline and unvalidated captive portals as OFFLINE`() {
+    fun `classifies offline as OFFLINE and unvalidated links as CONSTRAINED`() {
         assertEquals(
             NetworkPosture.OFFLINE,
             NetworkPosture.classify(hasInternet = false, isValidated = false, isUnmetered = false),
         )
         assertEquals(
-            NetworkPosture.OFFLINE,
+            NetworkPosture.CONSTRAINED,
             NetworkPosture.classify(hasInternet = true, isValidated = false, isUnmetered = true),
         )
     }

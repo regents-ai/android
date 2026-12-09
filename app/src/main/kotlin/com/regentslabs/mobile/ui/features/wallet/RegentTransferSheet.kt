@@ -267,10 +267,10 @@ private fun DirectSendContent(
         onOpenFunding = { amount -> onOpenShortfall(amount) },
     )
 
+    // R4: Never block a user's money press using stale cached balance; surface shortfall banner as guidance only.
     val canSubmit = parsedRecipient != null &&
         parsedAmount != null &&
-        parsedAmount.isPositive &&
-        fundingPlan is RegentFundingWaterfallPolicy.FundingPlan.Ready
+        parsedAmount.isPositive
 
     RegentSlideToSignControl(
         label = if (parsedAmount != null && parsedAmount.isPositive) {
@@ -304,7 +304,7 @@ private fun CloakRefillContent(
     val fundingPlan = evaluateWaterfall(parsedAmount, smartAccountUsdc, connectedVaults)
 
     RegentSectionEyebrow(text = "Refill ${target.title}", accent = chapter.key)
-    Text(text = "Gasless Base USDC transfer to ${target.deviceName}", style = RegentType.Title)
+    Text(text = "Base USDC transfer to ${target.deviceName}", style = RegentType.Title)
 
     RegentCard(containerColor = RegentColors.Bg) {
         RegentMetricRow("Target Rail", "${target.title} (${target.network})")
@@ -336,12 +336,10 @@ private fun CloakRefillContent(
         onOpenFunding = { amount -> onOpenShortfall(amount) },
     )
 
-    val canSubmit = parsedAmount != null &&
-        parsedAmount.isPositive &&
-        fundingPlan is RegentFundingWaterfallPolicy.FundingPlan.Ready
+    val canSubmit = parsedAmount != null && parsedAmount.isPositive
 
     RegentSlideToSignControl(
-        label = if (canSubmit) "Slide to refill ${parsedAmount.formattedDollars()}" else "Insufficient Base USDC",
+        label = if (canSubmit) "Slide to refill ${parsedAmount.formattedDollars()}" else "Enter refill amount",
         enabled = canSubmit,
         isLoading = isSubmitting,
         onCommit = {
@@ -364,7 +362,7 @@ private fun VeniceTopUpContent(
     var amountText by remember { mutableStateOf("5.00") }
     val parsed = BaseUSDC.parse(amountText)
     val fundingPlan = evaluateWaterfall(parsed, smartAccountUsdc, connectedVaults)
-    val canPay = parsed != null && parsed.isPositive && fundingPlan is RegentFundingWaterfallPolicy.FundingPlan.Ready
+    val canPay = parsed != null && parsed.isPositive
 
     RegentSectionEyebrow(text = "Venice Private x402 Top-Up", accent = RegentColors.Success)
     Text(text = "Sign EIP-3009 Base USDC authorization for zero-retention AI", style = RegentType.Title)
@@ -397,7 +395,7 @@ private fun VeniceTopUpContent(
     )
 
     RegentSlideToSignControl(
-        label = if (canPay) "Slide to authorize ${parsed.formattedDollars()} x402" else "Insufficient smart account USDC",
+        label = if (canPay) "Slide to authorize ${parsed.formattedDollars()} x402" else "Enter top-up amount",
         enabled = canPay,
         isLoading = isSubmitting,
         onCommit = { if (parsed != null) onTopUpVenice(parsed) },
@@ -424,9 +422,13 @@ private fun PaymentRequestContent(
 
     RegentCard(containerColor = RegentColors.Bg) {
         RegentMetricRow("Requesting Agent", request.agentName)
+        request.recipientLabel?.takeIf { it.isNotBlank() }?.let { label ->
+            RegentMetricRow("Recipient Name", label)
+        }
+        // T16: Always show the actual Base recipient address so an agent name can never masquerade as another payee.
         RegentMetricRow(
-            "Recipient",
-            request.recipientLabel ?: request.recipientAddress?.shortened ?: request.effectiveRecipient,
+            "Recipient Address",
+            request.recipientAddress?.shortened ?: request.effectiveRecipient,
             mono = true,
         )
         RegentMetricRow("Network", "Base Mainnet (8453)")
@@ -436,7 +438,7 @@ private fun PaymentRequestContent(
             when (decision) {
                 is SpendPolicyDecision.AutoApprove -> "Auto (${decision.remainingDailyUsdc.formattedDollars()} left)"
                 is SpendPolicyDecision.RequireBiometric -> "Biometric required"
-                is SpendPolicyDecision.Deny -> "Policy paused"
+                is SpendPolicyDecision.Deny -> if (applicablePolicy?.isPaused == true) "Policy paused" else "Blocked by policy"
             },
             valueColor = when (decision) {
                 is SpendPolicyDecision.AutoApprove -> RegentColors.Success
@@ -467,13 +469,13 @@ private fun PaymentRequestContent(
             onOpenFunding = { amount -> onOpenShortfall(amount) },
         )
 
-        val readyToSign = decision !is SpendPolicyDecision.Deny &&
-            fundingPlan is RegentFundingWaterfallPolicy.FundingPlan.Ready
+        // R4: Allow approval slide to reach the wallet even if cached balance is stale; only user's spend policy pause blocks.
+        val readyToSign = decision !is SpendPolicyDecision.Deny
 
         RegentSlideToSignControl(
             label = when {
-                decision is SpendPolicyDecision.Deny -> "Agent spend policy paused"
-                fundingPlan !is RegentFundingWaterfallPolicy.FundingPlan.Ready -> "Add Base USDC to approve"
+                decision is SpendPolicyDecision.Deny ->
+                    if (applicablePolicy?.isPaused == true) "Agent spend policy paused" else "Blocked by spend guardrail"
                 else -> "Slide to approve ${request.parsedAmount.formattedDollars()}"
             },
             enabled = readyToSign,
@@ -482,7 +484,7 @@ private fun PaymentRequestContent(
         )
         RegentHoldToConfirmButton(
             label = "Hold to decline request",
-            enabled = !isSubmitting,
+            enabled = true,
             onConfirm = { onDecline(request) },
         )
     }
@@ -501,13 +503,13 @@ internal fun RegentFundingShortfallBanner(
                 borderColor = RegentColors.Warning.copy(alpha = 0.35f),
             ) {
                 Text(
-                    text = "Shortfall of ${fundingPlan.shortfall.formattedDollars()} on smart account. Top up from '${fundingPlan.recommendedVault.label}' (${fundingPlan.recommendedVault.baseUsdcBalance.formattedDollars()}) or fund via Coinbase.",
+                    text = "Cached balance is ${fundingPlan.shortfall.formattedDollars()} short. Transfer from '${fundingPlan.recommendedVault.label}' (${fundingPlan.recommendedVault.baseUsdcBalance.formattedDollars()}) to your Receive address, or buy USDC via Coinbase.",
                     style = RegentType.Caption,
                     color = RegentColors.Warning,
                 )
                 Spacer(Modifier.height(8.dp))
                 RegentPrimaryButton(
-                    text = "Add ${fundingPlan.shortfall.formattedDollars()} Base USDC",
+                    text = "Buy ${fundingPlan.shortfall.formattedDollars()} via Coinbase",
                     onClick = { onOpenFunding(fundingPlan.shortfall) },
                     accentColor = chapter.key,
                     contentColor = RegentColors.OnAccent,

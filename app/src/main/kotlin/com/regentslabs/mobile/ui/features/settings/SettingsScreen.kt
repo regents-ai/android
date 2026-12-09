@@ -495,10 +495,10 @@ fun SettingsScreen(
                         mono = true,
                     )
                     val ramTierLabel = when {
-                        telemetry.totalRamGb >= 15.5 -> "16 GB+ Flagship (All Models)"
-                        telemetry.totalRamGb >= 11.5 -> "12 GB+ Flagship (Up to E4B)"
+                        telemetry.totalRamGb >= 14.2 -> "16 GB+ Flagship (All Models)"
+                        telemetry.totalRamGb >= 10.5 -> "12 GB+ Flagship (Up to E4B)"
                         telemetry.meetsLocalModelRamGate -> "8 GB+ Standard (Gemma 4 E2B)"
-                        telemetry.totalRamGb >= 4.0 -> "4–6 GB Compact (Qwen 1.5B)"
+                        telemetry.totalRamGb >= 3.5 -> "4–6 GB Compact (Qwen 1.5B)"
                         else -> "Recommend Cloak / Venice"
                     }
                     RegentMetricRow(
@@ -509,11 +509,11 @@ fun SettingsScreen(
                     val curatedById = remember { DefaultModels.curatedModels.associateBy { it.id } }
                     localModelStates.forEach { state ->
                         val descriptor = curatedById[state.modelId]
-                        val minRamGb = descriptor?.let { OnDeviceInferenceEngine.requiredTotalRamGb(it) } ?: 4.0
+                        val minRamGb = descriptor?.let { OnDeviceInferenceEngine.requiredTotalRamGb(it) } ?: 3.5
                         val ramTierChip = when {
-                            minRamGb >= 15.5 -> "16 GB+"
-                            minRamGb >= 11.5 -> "12 GB+"
-                            minRamGb >= 7.5 -> "8 GB+"
+                            minRamGb >= 14.2 -> "16 GB+"
+                            minRamGb >= 10.5 -> "12 GB+"
+                            minRamGb >= 6.8 -> "8 GB+"
                             else -> "4 GB+"
                         }
                         val meetsTier = telemetry.totalRamGb >= minRamGb &&

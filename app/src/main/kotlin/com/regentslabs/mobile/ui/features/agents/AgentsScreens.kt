@@ -869,11 +869,12 @@ fun PairAgentSheet(
                         shape = RoundedCornerShape(RegentDimens.CardRadius),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val normalizedTypedCode = com.regentslabs.mobile.core.qr.RegentUniversalQR.normalizeAgentCode(codeInput)
                     RegentPrimaryButton(
                         text = "Confirm Agent Code",
                         loading = isBusy,
-                        enabled = codeInput.trim().length >= 8,
-                        onClick = { onConfirmCode(codeInput.trim()) },
+                        enabled = normalizedTypedCode != null,
+                        onClick = { if (normalizedTypedCode != null) onConfirmCode(normalizedTypedCode) },
                         modifier = Modifier.fillMaxWidth(),
                     )
 

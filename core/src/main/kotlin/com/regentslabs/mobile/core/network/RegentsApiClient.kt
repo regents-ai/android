@@ -208,7 +208,7 @@ class RegentsApiClient(
             id = id.lowercase(),
             direction = direction,
             method = method,
-            amount = amount.formattedDollars(includeSymbol = false),
+            amount = amount.toPlainDecimalString(),
             amountSide = amountSide,
             country = country,
             subdivision = subdivision,

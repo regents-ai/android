@@ -94,8 +94,8 @@ object LatexMathFormatter {
     fun format(latex: String): String {
         if (latex.isBlank()) return ""
         var s = latex.trim()
-        // Strip scalable delimiter modifiers and matrix environment wrappers cleanly
-        s = s.replace("\\left", "").replace("\\right", "")
+        // Strip scalable delimiter modifiers (\left / \right) without corrupting \leftarrow / \rightarrow.
+        s = Regex("""\\(?:left|right)(?![A-Za-z])""").replace(s, "")
         s = formatEnvironments(s)
         // Expand structured commands recursively (innermost first)
         s = expandBinaryCommand(s, listOf("frac", "dfrac", "tfrac", "cfrac")) { num, den ->
@@ -178,15 +178,26 @@ object LatexMathFormatter {
         for (name in names) {
             val token = "\\$name"
             var safety = 0
-            while (safety++ < 32) {
-                val idx = result.indexOf(token)
+            var searchFrom = 0
+            while (safety++ < 32 && searchFrom < result.length) {
+                val idx = result.indexOf(token, searchFrom)
                 if (idx < 0) break
                 val afterCmd = idx + token.length
-                if (afterCmd < result.length && result[afterCmd].isLetter()) break
-                val first = readGroup(result, afterCmd) ?: break
-                val second = readGroup(result, first.endExclusive) ?: break
+                if (afterCmd < result.length && result[afterCmd].isLetter()) {
+                    searchFrom = afterCmd
+                    continue
+                }
+                val first = readGroup(result, afterCmd) ?: run {
+                    searchFrom = afterCmd
+                    continue
+                }
+                val second = readGroup(result, first.endExclusive) ?: run {
+                    searchFrom = first.endExclusive
+                    continue
+                }
                 val replacement = transform(first.content, second.content)
                 result = result.substring(0, idx) + replacement + result.substring(second.endExclusive)
+                searchFrom = idx + replacement.length
             }
         }
         return result
@@ -201,14 +212,22 @@ object LatexMathFormatter {
         for (name in names) {
             val token = "\\$name"
             var safety = 0
-            while (safety++ < 32) {
-                val idx = result.indexOf(token)
+            var searchFrom = 0
+            while (safety++ < 32 && searchFrom < result.length) {
+                val idx = result.indexOf(token, searchFrom)
                 if (idx < 0) break
                 val afterCmd = idx + token.length
-                if (afterCmd < result.length && result[afterCmd].isLetter()) break
-                val group = readGroup(result, afterCmd) ?: break
+                if (afterCmd < result.length && result[afterCmd].isLetter()) {
+                    searchFrom = afterCmd
+                    continue
+                }
+                val group = readGroup(result, afterCmd) ?: run {
+                    searchFrom = afterCmd
+                    continue
+                }
                 val replacement = transform(group.content)
                 result = result.substring(0, idx) + replacement + result.substring(group.endExclusive)
+                searchFrom = idx + replacement.length
             }
         }
         return result

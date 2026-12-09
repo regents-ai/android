@@ -254,7 +254,8 @@ class DeviceTelemetry(private val context: Context) {
     }
 
     companion object {
-        const val MIN_ON_DEVICE_RAM_GB = 7.5
+        // 8 GB Android phones typically report ~7.1–7.5 GB usable memory to ActivityManager.
+        const val MIN_ON_DEVICE_RAM_GB = 6.8
     }
 }
 
@@ -278,6 +279,10 @@ class LocalSpeechController(context: Context) {
                 ready = ok
                 if (ok) {
                     runCatching { created?.language = Locale.getDefault() }
+                } else {
+                    // M14: Reset failed TTS instance so subsequent taps can re-initialize instead of staying silent.
+                    runCatching { created?.shutdown() }
+                    if (tts === created) tts = null
                 }
                 queued = if (ok) pendingSpeak.also { pendingSpeak = null } else {
                     pendingSpeak = null
@@ -367,34 +372,43 @@ class LocalDocumentExtractor(private val context: Context) {
                 if (sizeIdx >= 0) sizeBytes = cursor.getLong(sizeIdx)
             }
         }
-        val mimeType = resolver.getType(uri) ?: "text/plain"
-        val bytes = resolver.openInputStream(uri)?.use { stream ->
+        val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+        val md = MessageDigest.getInstance("SHA-256")
+        var totalReadBytes = 0L
+        val previewBytes = resolver.openInputStream(uri)?.use { stream ->
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
-            var remaining = MAX_EXTRACTED_BYTES
-            while (remaining > 0) {
-                val n = stream.read(buf, 0, minOf(buf.size, remaining))
+            var remainingPreview = MAX_EXTRACTED_BYTES
+            while (true) {
+                val n = stream.read(buf)
                 if (n <= 0) break
-                out.write(buf, 0, n)
-                remaining -= n
+                md.update(buf, 0, n)
+                totalReadBytes += n
+                if (remainingPreview > 0) {
+                    val toCopy = minOf(n, remainingPreview)
+                    out.write(buf, 0, toCopy)
+                    remainingPreview -= toCopy
+                }
             }
             out.toByteArray()
         } ?: return@withContext null
 
-        if (sizeBytes <= 0L) sizeBytes = bytes.size.toLong()
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(Locale.US, it) }
+        if (sizeBytes <= 0L) sizeBytes = totalReadBytes
+        val digest = md.digest().joinToString("") { "%02x".format(Locale.US, it) }
 
-        val text = if (mimeType.startsWith("text/") ||
-            mimeType.contains("json") ||
-            mimeType.contains("xml") ||
-            fileName.endsWith(".md", ignoreCase = true) ||
-            fileName.endsWith(".txt", ignoreCase = true) ||
-            fileName.endsWith(".csv", ignoreCase = true) ||
-            fileName.endsWith(".kt", ignoreCase = true) ||
-            fileName.endsWith(".swift", ignoreCase = true)
-        ) {
-            bytes.toString(Charsets.UTF_8)
+        val hasBinaryNulls = previewBytes.take(4096).any { it == 0.toByte() }
+        val isTextType = !hasBinaryNulls && (
+            mimeType.startsWith("text/") ||
+                mimeType.contains("json") ||
+                mimeType.contains("xml") ||
+                fileName.endsWith(".md", ignoreCase = true) ||
+                fileName.endsWith(".txt", ignoreCase = true) ||
+                fileName.endsWith(".csv", ignoreCase = true) ||
+                fileName.endsWith(".kt", ignoreCase = true) ||
+                fileName.endsWith(".swift", ignoreCase = true)
+            )
+        val text = if (isTextType) {
+            previewBytes.toString(Charsets.UTF_8)
         } else {
             "[Attached binary file: $fileName ($mimeType, $sizeBytes bytes, sha256=${digest.take(12)}…)]"
         }
@@ -462,22 +476,24 @@ class OnDeviceInferenceEngine(private val context: Context) {
         maxStreams = ParallelRangePlanner.DEFAULT_MAX_STREAMS,
     )
     private val activeDownloadCalls: MutableSet<Call> = Collections.synchronizedSet(mutableSetOf())
+    private val inferenceMutex = kotlinx.coroutines.sync.Mutex()
     private val engineLock = Any()
     private var loadedModelPath: String? = null
+    private var loadedMaxTokens: Int = 0
     private var loadedEngine: Engine? = null
+    private var activeInferenceCount: Int = 0
+    private var pendingEngineClose: Boolean = false
 
     private fun isUnmeteredNetwork(): Boolean {
         val cm = connectivityManager ?: return false
         val active = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
-        if (cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) {
-            return false
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
             !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED)
         ) {
             return false
         }
+        // M5: System Data Saver restricts metered cellular data, NOT unmetered Wi-Fi.
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) &&
             !cm.isActiveNetworkMetered
@@ -603,6 +619,21 @@ class OnDeviceInferenceEngine(private val context: Context) {
         var existingBytes = checkpointProgress?.first ?: if (part.exists()) part.length() else 0L
         var savedValidator = etagMeta.takeIf { it.exists() }?.readText(Charsets.UTF_8)?.trim()?.takeIf { it.isNotEmpty() }
 
+        // M14: Check available storage before starting a multi-GB weight download.
+        val expectedBytes = checkpointProgress?.second ?: descriptor.sizeBytes ?: 0L
+        if (expectedBytes > 0L) {
+            val alreadyAllocated = if (part.exists()) part.length() else 0L
+            val neededBytes = (expectedBytes - alreadyAllocated).coerceAtLeast(0L) + (256L * 1024L * 1024L)
+            val usableBytes = modelsDir.usableSpace
+            if (usableBytes in 1L until neededBytes) {
+                val neededGb = neededBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                val availGb = usableBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                throw IOException(
+                    "Not enough free storage for ${descriptor.displayName} (${"%.1f".format(Locale.US, neededGb)} GB needed, ${"%.1f".format(Locale.US, availGb)} GB free)."
+                )
+            }
+        }
+
         send(
             ModelDownloadState(
                 modelId = descriptor.id,
@@ -697,17 +728,19 @@ class OnDeviceInferenceEngine(private val context: Context) {
             if (!allowMetered && !isUnmeteredNetwork()) {
                 throw WaitingForWifiException()
             }
-            if (hasParallelCheckpoint && !serverRejectedRanges) {
-                if (!allowMetered) {
+            if (hasParallelCheckpoint) {
+                if (!serverRejectedRanges && !allowMetered) {
                     // Build 23 parity: never discard paused parallel Range progress without explicit metered opt-in.
                     throw WaitingForWifiException()
                 }
+                // M2: Always clean up preallocated parallel `.part` + `.part.json` before single-stream fallback
+                // so single-stream NEVER appends after a full-length placeholder into a corrupt file.
                 checkpoint.delete()
                 part.delete()
                 etagMeta.delete()
                 existingBytes = 0L
                 savedValidator = null
-            } else if (!hasParallelCheckpoint && checkpoint.exists()) {
+            } else if (checkpoint.exists()) {
                 checkpoint.delete()
             }
 
@@ -728,13 +761,22 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 activeDownloadCalls.add(call)
                 try {
                     call.execute().use { response ->
-                        // Handle HTTP 416 Range Not Satisfiable by discarding stale partial data and retrying once from byte 0.
-                        if (response.code == 416 && existingBytes > 0L && attempt == 1) {
-                            part.delete()
-                            etagMeta.delete()
-                            existingBytes = 0L
-                            savedValidator = null
-                            return@use
+                        // M14: If HTTP 416 arrives on an already-complete partial file, verify it directly instead of wiping it.
+                        if (response.code == 416 && existingBytes > 0L) {
+                            val expectedSize = descriptor.sizeBytes ?: 0L
+                            if (expectedSize > 0L && part.exists() && part.length() == expectedSize) {
+                                downloaded = expectedSize
+                                total = expectedSize
+                                attempt = 2
+                                return@use
+                            }
+                            if (attempt == 1) {
+                                part.delete()
+                                etagMeta.delete()
+                                existingBytes = 0L
+                                savedValidator = null
+                                return@use
+                            }
                         }
                         if (!response.isSuccessful && response.code != 206) {
                             throw IOException("Model download failed (HTTP ${response.code}).")
@@ -848,16 +890,25 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
     fun deleteInstalledModel(modelId: String) {
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId) ?: return
+        val candidatePaths = listOf("litertlm", "task", "bin").mapNotNull { ext ->
+            runCatching { RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext") }.getOrNull()
+        }
         synchronized(engineLock) {
-            if (loadedModelPath?.contains(safe) == true) {
-                runCatching { loadedEngine?.close() }
-                loadedEngine = null
-                loadedModelPath = null
+            // M14 + M8: Exact path match (not substring `.contains(safe)`) and defer close if actively generating.
+            val matchesLoaded = loadedModelPath != null && candidatePaths.any { it.absolutePath == loadedModelPath }
+            if (matchesLoaded) {
+                if (activeInferenceCount > 0) {
+                    pendingEngineClose = true
+                } else {
+                    runCatching { loadedEngine?.close() }
+                    loadedEngine = null
+                    loadedModelPath = null
+                    loadedMaxTokens = 0
+                }
             }
         }
-        listOf("litertlm", "task", "bin").forEach { ext ->
-            runCatching { RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext") }
-                .getOrNull()?.takeIf { it.exists() }?.delete()
+        candidatePaths.forEach { file ->
+            file.takeIf { it.exists() }?.delete()
         }
         runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
         runCatching { checkpointFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
@@ -866,9 +917,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
     fun close() {
         synchronized(engineLock) {
+            // M8: Never rip native LiteRT-LM engine out from under an active conversation.
+            if (activeInferenceCount > 0) {
+                pendingEngineClose = true
+                return
+            }
             runCatching { loadedEngine?.close() }
             loadedEngine = null
             loadedModelPath = null
+            loadedMaxTokens = 0
+            pendingEngineClose = false
         }
     }
 
@@ -899,14 +957,18 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
     private fun getOrCreateLiteRtEngine(modelFile: File, maxTokens: Int): Engine = synchronized(engineLock) {
         val path = modelFile.absolutePath
-        loadedEngine?.takeIf { loadedModelPath == path && it.isInitialized() }?.let { return it }
+        val cappedTokens = maxTokens.coerceIn(512, 4096)
+        // M14: Recreate engine if requested maxTokens increased beyond the cached engine's configured window.
+        loadedEngine?.takeIf {
+            loadedModelPath == path && loadedMaxTokens >= cappedTokens && it.isInitialized()
+        }?.let { return it }
 
         runCatching { loadedEngine?.close() }
         loadedEngine = null
         loadedModelPath = null
+        loadedMaxTokens = 0
 
         val cachePath = File(context.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
-        val cappedTokens = maxTokens.coerceIn(512, 4096)
 
         val engine = tryInitializeEngine(path, Backend.GPU(), cappedTokens, cachePath)
             ?: tryInitializeEngine(path, Backend.CPU(), cappedTokens, cachePath)
@@ -914,6 +976,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
         loadedEngine = engine
         loadedModelPath = path
+        loadedMaxTokens = cappedTokens
+        pendingEngineClose = false
         engine
     }
 
@@ -936,54 +1000,74 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 throw IOException(gateRefusal)
             }
 
-            val systemText = messages.firstOrNull { it.role == "system" }?.content
-                ?.takeIf { it.isNotBlank() }
-                ?: "You are Regents, a concise private on-device AI assistant."
-            val clamped = parameters.clamped()
-            val engine = getOrCreateLiteRtEngine(weightFile, clamped.maxTokens + 1024)
-            val convConfig = ConversationConfig(
-                systemInstruction = Contents.of(systemText),
-                samplerConfig = SamplerConfig(
-                    topK = clamped.topK.coerceAtLeast(1),
-                    topP = clamped.topP,
-                    temperature = clamped.temperature,
-                    seed = 0,
-                ),
-            )
-            val promptWithHistory = buildString {
-                val prior = messages.filter { it.role != "system" }.dropLast(1).takeLast(6)
-                if (prior.isNotEmpty()) {
-                    appendLine("Recent conversation:")
-                    prior.forEach { m -> appendLine("${m.role.uppercase(Locale.US)}: ${m.content}") }
-                    appendLine()
-                }
-                append(lastUserPrompt)
-            }
-            var emittedChars = 0
-            engine.createConversation(convConfig).use { conversation ->
-                try {
-                    conversation.sendMessageAsync(promptWithHistory).collect { msg ->
-                        currentCoroutineContext().ensureActive()
-                        val piece = msg.contents.contents
-                            .filterIsInstance<Content.Text>()
-                            .joinToString("") { it.text }
-                        if (piece.isNotEmpty()) {
-                            emittedChars += piece.length
-                            emit(ChatCompletionChunk(deltaText = piece))
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    runCatching { conversation.cancelProcess() }
-                    throw ce
-                }
-            }
-            emit(
-                ChatCompletionChunk(
-                    promptTokens = (promptWithHistory.length / 4).coerceAtLeast(8),
-                    completionTokens = (emittedChars / 4).coerceAtLeast(1),
-                    finished = true,
+            // M8: Serialize concurrent on-device generations and pin the native Engine against mid-stream trim closes.
+            inferenceMutex.lock()
+            synchronized(engineLock) { activeInferenceCount += 1 }
+            try {
+                val systemText = messages.firstOrNull { it.role == "system" }?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "You are Regents, a concise private on-device AI assistant."
+                val clamped = parameters.clamped()
+                val windowTokens = (clamped.maxTokens + 1024).coerceIn(512, model.contextWindow.coerceAtMost(4096))
+                val engine = getOrCreateLiteRtEngine(weightFile, windowTokens)
+                val convConfig = ConversationConfig(
+                    systemInstruction = Contents.of(systemText.take(2_000)),
+                    samplerConfig = SamplerConfig(
+                        topK = clamped.topK.coerceAtLeast(1),
+                        topP = clamped.topP,
+                        temperature = clamped.temperature,
+                        seed = 0,
+                    ),
                 )
-            )
+                // M14: Bound history characters to fit safely inside the LiteRT-LM token window.
+                val maxPromptChars = ((windowTokens - clamped.maxTokens.coerceAtMost(windowTokens / 2)).coerceAtLeast(256) * 3)
+                val promptWithHistory = buildString {
+                    val prior = messages.filter { it.role != "system" }.dropLast(1).takeLast(6)
+                    if (prior.isNotEmpty()) {
+                        appendLine("Recent conversation:")
+                        prior.forEach { m -> appendLine("${m.role.uppercase(Locale.US)}: ${m.content.take(600)}") }
+                        appendLine()
+                    }
+                    append(lastUserPrompt)
+                }.takeLast(maxPromptChars)
+                var emittedChars = 0
+                engine.createConversation(convConfig).use { conversation ->
+                    try {
+                        conversation.sendMessageAsync(promptWithHistory).collect { msg ->
+                            currentCoroutineContext().ensureActive()
+                            val piece = msg.contents.contents
+                                .filterIsInstance<Content.Text>()
+                                .joinToString("") { it.text }
+                            if (piece.isNotEmpty()) {
+                                emittedChars += piece.length
+                                emit(ChatCompletionChunk(deltaText = piece))
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        runCatching { conversation.cancelProcess() }
+                        throw ce
+                    }
+                }
+                emit(
+                    ChatCompletionChunk(
+                        promptTokens = (promptWithHistory.length / 4).coerceAtLeast(8),
+                        completionTokens = (emittedChars / 4).coerceAtLeast(1),
+                        finished = true,
+                    )
+                )
+            } finally {
+                synchronized(engineLock) {
+                    activeInferenceCount = (activeInferenceCount - 1).coerceAtLeast(0)
+                    if (activeInferenceCount == 0 && pendingEngineClose) {
+                        runCatching { loadedEngine?.close() }
+                        loadedEngine = null
+                        loadedModelPath = null
+                        loadedMaxTokens = 0
+                        pendingEngineClose = false
+                    }
+                }
+                inferenceMutex.unlock()
+            }
             return@flow
         }
 

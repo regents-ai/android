@@ -35,12 +35,12 @@ enum class RegentHelpTopic(
     WALLET(
         screenTitle = "Base Wallet",
         activeViewTag = "Android · Base Wallet",
-        summary = "Your gasless Base Smart Account USDC vault, connected Venice/Cloak balances, Coinbase funding, cash outs, and transaction activity.",
+        summary = "Your Base USDC wallet, connected Venice/Cloak balances, Coinbase funding, cash outs, and transaction activity.",
         privacyNote = "Every transfer and top-up requires explicit biometric Slide-to-Sign confirmation. Keys remain hardware-backed in Keystore & Privy TEE.",
         offlineNote = "Airplane Mode: Your last synced balances, Receive QR, agents, and activity stay readable locally; reconnect to sign or send.",
         exposesFinancialBalances = true,
         tips = listOf(
-            HelpTip("Gasless Base Smart Account", "Base USDC transfers are sponsored by the CDP Paymaster — you don't need ETH for gas."),
+            HelpTip("Base Mainnet USDC Wallet", "Sends execute directly on Base Mainnet from your active Privy wallet. Keep a small Base ETH balance for network gas unless Privy gas sponsorship is active."),
             HelpTip("Send, Receive & Fund", "Use the action discs to send Base USDC, share your receive QR, or fund/cash out with Coinbase."),
             HelpTip("Balance Privacy Shield", "Tap the eye icon at the top right to mask balances across the wallet, activity rows, and home-screen widget."),
             HelpTip("Universal QR Scanner", "Tap the top-left QR icon to pay a Base 0x address, approve a regents.sh sign-in, or pair Cloak Desktop."),
@@ -148,20 +148,22 @@ enum class RegentHelpTopic(
     TRANSFER(
         screenTitle = "Transfers",
         activeViewTag = "Android · Send & Pay",
-        summary = "Send gasless Base USDC, top up Venice x402, refill Cloak Desktop rails, or co-sign an agent payment request.",
+        summary = "Send Base USDC, top up Venice x402, refill Cloak Desktop rails, or co-sign an agent payment request.",
         privacyNote = "Every outbound ERC-20 calldata payload is verified locally against the Base USDC contract before biometric Slide-to-Sign.",
         offlineNote = "Requires a network connection to broadcast Base transactions.",
+        exposesFinancialBalances = true,
         tips = listOf(
             HelpTip("Deliberate Slide-to-Sign", "Every Base USDC transfer requires an intentional drag gesture plus biometric confirmation."),
-            HelpTip("Shortfall assistance", "If your Smart Account balance is short, Regents calculates the exact top-up needed before sending."),
+            HelpTip("Shortfall assistance", "If your wallet balance is short, Regents calculates the exact top-up needed before sending."),
         ),
     ),
     FUNDING(
         screenTitle = "Funding",
         activeViewTag = "Android · Add or Cash Out",
-        summary = "Add Base USDC or cash out to debit card or bank via Coinbase hosted checkout straight to your Smart Account.",
+        summary = "Add Base USDC or cash out to debit card or bank via Coinbase hosted checkout straight to your wallet.",
         privacyNote = "Checkout URLs are strictly pinned to https://pay.coinbase.com and off-ramp sell transfers verify destination, asset, and expiry on-device.",
         offlineNote = "Requires a network connection for live Coinbase quotes and checkout.",
+        exposesFinancialBalances = true,
         tips = listOf(
             HelpTip("Coinbase Onramp & Receive QR", "Fund Base USDC via Google Pay, Debit Card, Coinbase Balance, ACH, or send directly to your Base Receive QR."),
             HelpTip("Verified Cash Out Quotes", "Review live payout quotes and explicitly co-sign sell transfers before any USDC leaves your Smart Account."),

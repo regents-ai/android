@@ -134,6 +134,28 @@ class PreferencesRepository(
         }
     }
 
+    /**
+     * Atomically updates [RegentUniversalPrivacyState] inside DataStore's serialized transaction
+     * so rapid consecutive privacy switches never overwrite each other.
+     */
+    suspend fun updatePrivacyState(
+        transform: (RegentUniversalPrivacyState) -> RegentUniversalPrivacyState,
+    ): RegentUniversalPrivacyState {
+        var result = RegentUniversalPrivacyState()
+        context.regentsDataStore.edit { prefs ->
+            val current = prefs[KEY_PRIVACY_STATE_JSON]
+                ?.let { runCatching { json.decodeFromString<RegentUniversalPrivacyState>(it) }.getOrNull() }
+                ?: RegentUniversalPrivacyState()
+            val next = transform(current)
+            result = next
+            prefs[KEY_PRIVACY_STATE_JSON] = json.encodeToString(next)
+            if (next.isMasterEnabled) {
+                prefs[KEY_PRIVACY_SHIELD] = true
+            }
+        }
+        return result
+    }
+
     suspend fun setPrivacyShieldEnabled(enabled: Boolean) {
         context.regentsDataStore.edit { it[KEY_PRIVACY_SHIELD] = enabled }
     }

@@ -98,14 +98,14 @@ class RegentsNotificationCoordinator(private val context: Context) {
         progressPercent: Int,
         statusText: String,
     ): Notification {
-        // 3-stage Live Update journey: Connect (10) -> Download Weights (80) -> SHA-256 Verify (10)
+        // 3-stage Live Update journey: Connect (5) -> Download Weights (94) -> SHA-256 Verify (1, lights at 99%+)
         val style = Notification.ProgressStyle()
             .setProgress(progressPercent)
             .setProgressSegments(
                 listOf(
-                    Notification.ProgressStyle.Segment(10).setColor(COLOR_LILAC),
-                    Notification.ProgressStyle.Segment(80).setColor(COLOR_LILAC),
-                    Notification.ProgressStyle.Segment(10).setColor(COLOR_MINT),
+                    Notification.ProgressStyle.Segment(5).setColor(COLOR_LILAC),
+                    Notification.ProgressStyle.Segment(94).setColor(COLOR_LILAC),
+                    Notification.ProgressStyle.Segment(1).setColor(COLOR_MINT),
                 )
             )
             .setProgressTrackerIcon(Icon.createWithResource(appContext, R.drawable.ic_qs_regents_crown))

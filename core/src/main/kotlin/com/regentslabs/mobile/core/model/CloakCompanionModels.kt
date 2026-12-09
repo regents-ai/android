@@ -225,7 +225,7 @@ data class CloakWalletsSummaryResponse(
         get() = if (totalSpendableMicroUSD > 0L) {
             BaseUSDC(totalSpendableMicroUSD)
         } else {
-            wallets.fold(BaseUSDC.ZERO) { acc, w -> acc + w.usdc }
+            wallets.fold(BaseUSDC.ZERO) { acc, w -> acc.saturatingPlus(w.usdc) }
         }
 
     val refillTargets: List<CloakRefillTarget>
@@ -276,11 +276,12 @@ enum class CloakRemoteApprovalKind(
     RAILGUN_SHIELDED("railgun_shielded", "RAILGUN Shielded", true),
     PRIVACY_POOLS_V2("privacy_pools_v2", "Privacy Pools v2", true),
     ZKAPI_CREDENTIAL("zkapi_credential", "zkAPI Anon Credential", true),
-    PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true);
+    PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true),
+    UNKNOWN("unknown", "Unknown Desktop Action", false);
 
     companion object {
         fun parse(raw: String?): CloakRemoteApprovalKind =
-            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) } ?: WALLET_TRANSFER
+            entries.firstOrNull { it != UNKNOWN && it.wire.equals(raw?.trim(), ignoreCase = true) } ?: UNKNOWN
     }
 }
 
@@ -357,16 +358,41 @@ data class CloakPendingApproval(
     }
 
     /**
-     * Fail-closed Pillar 3 mobile guardrails matching iOS Build 23 (`CloakCompanionModels.swift`):
-     * - Blocks approving a Privacy Pools v2 request while the Association Set (ASP) root is pending.
-     * - Blocks approving a Post-Quantum Frame transaction flagged as non-Tor clearnet.
+     * Canonical formatted amount derived from `amountMicroUSD` whenever present (never trusting free-text
+     * `formattedAmount` alone if both exist and disagree).
+     */
+    val displayAmountText: String?
+        get() = if (amountMicroUSD > 0L) BaseUSDC(amountMicroUSD).formattedDollars() else formattedAmount
+
+    val hasAmountMismatch: Boolean
+        get() {
+            if (amountMicroUSD <= 0L || formattedAmount.isNullOrBlank()) return false
+            // Strip optional trailing asset ticker (e.g. "$5.00 ETH", "$10.00 USDC", "$5.00 USD") before comparing value.
+            val numericToken = formattedAmount.trim()
+                .removePrefix("$")
+                .trim()
+                .substringBefore(' ')
+            val parsed = BaseUSDC.parse(numericToken) ?: return true
+            return parsed.microUnits != amountMicroUSD
+        }
+
+    /**
+     * Fail-closed Pillar 3 mobile guardrails:
+     * - Blocks unknown approval kinds instead of disguising them as wallet transfers.
+     * - Blocks mismatched `formattedAmount` vs `amountMicroUSD` (prevents $5,000 shown as $5).
+     * - Blocks Privacy Pools v2 unless Association Set (ASP) root is explicitly `"verified"`.
+     * - Blocks Post-Quantum Frame transactions unless `torRouted == true`.
      */
     val safetyBlockReason: String?
         get() = when {
-            resolvedKind == CloakRemoteApprovalKind.PRIVACY_POOLS_V2 && privacyMetadata?.isAspPending == true ->
-                "Blocked: Privacy Pools v2 Association Set (ASP) root is still pending verification."
-            resolvedKind == CloakRemoteApprovalKind.PQ_FRAME_TX && privacyMetadata?.torRouted == false ->
-                "Blocked: Post-quantum Frame transactions cannot bypass Cloak's Tor circuit."
+            resolvedKind == CloakRemoteApprovalKind.UNKNOWN ->
+                "Blocked: Unrecognized Cloak Desktop approval type ('$kind'). Update Regents Mobile before approving."
+            hasAmountMismatch ->
+                "Blocked: Approval display amount ('$formattedAmount') does not match canonical amount (${BaseUSDC(amountMicroUSD).formattedDollars()})."
+            resolvedKind == CloakRemoteApprovalKind.PRIVACY_POOLS_V2 && privacyMetadata?.isAspVerified != true ->
+                "Blocked: Privacy Pools v2 Association Set (ASP) root is not verified (status: ${privacyMetadata?.aspStatus ?: "missing"})."
+            resolvedKind == CloakRemoteApprovalKind.PQ_FRAME_TX && privacyMetadata?.torRouted != true ->
+                "Blocked: Post-quantum Frame transactions require confirmed Tor routing."
             else -> null
         }
 }
@@ -383,6 +409,8 @@ data class CloakRemoteApprovalDecisionRequest(
     val biometricVerified: Boolean,
     val decidedByDevice: String,
     val signature: String? = null,
+    val publicKey: String? = null,
+    val signaturePayloadVersion: Int = 2,
     val note: String? = null,
 ) {
     init {
@@ -402,11 +430,53 @@ data class CloakRemoteApprovalDecisionRequest(
         ): ByteArray = "${approvalId.trim().lowercase(Locale.US)}|${challengeNonce.trim()}|${decision.trim().lowercase(Locale.US)}"
             .toByteArray(Charsets.UTF_8)
 
+        /**
+         * v2 canonical approval payload binding the cryptographic signature directly to the exact
+         * action kind, canonical micro-USD amount, destination rail/address, title, and summary shown to the user.
+         */
+        fun canonicalSigningPayload(
+            approval: CloakPendingApproval,
+            decision: String,
+        ): ByteArray = listOf(
+            "v2",
+            approval.id.trim().lowercase(Locale.US),
+            approval.challengeNonce.trim(),
+            decision.trim().lowercase(Locale.US),
+            approval.kind.trim().lowercase(Locale.US),
+            approval.amountMicroUSD.toString(),
+            approval.sourceRail.trim().lowercase(Locale.US),
+            approval.destinationRail?.trim()?.lowercase(Locale.US).orEmpty(),
+            approval.destinationAddress?.trim()?.lowercase(Locale.US).orEmpty(),
+            approval.title.trim(),
+            approval.effectiveDetail.trim(),
+        ).joinToString("|").toByteArray(Charsets.UTF_8)
+
         fun verifyEcdsaP256Signature(
             signatureHeader: String?,
             approvalId: String,
             challengeNonce: String,
             decision: String,
+            publicKey: java.security.PublicKey,
+        ): Boolean = verifyEcdsaP256Payload(
+            signatureHeader = signatureHeader,
+            payload = canonicalSigningPayload(approvalId, challengeNonce, decision),
+            publicKey = publicKey,
+        )
+
+        fun verifyEcdsaP256ApprovalSignature(
+            signatureHeader: String?,
+            approval: CloakPendingApproval,
+            decision: String,
+            publicKey: java.security.PublicKey,
+        ): Boolean = verifyEcdsaP256Payload(
+            signatureHeader = signatureHeader,
+            payload = canonicalSigningPayload(approval, decision),
+            publicKey = publicKey,
+        )
+
+        private fun verifyEcdsaP256Payload(
+            signatureHeader: String?,
+            payload: ByteArray,
             publicKey: java.security.PublicKey,
         ): Boolean {
             val raw = signatureHeader?.trim() ?: return false
@@ -417,7 +487,7 @@ data class CloakRemoteApprovalDecisionRequest(
             return runCatching {
                 val verifier = java.security.Signature.getInstance("SHA256withECDSA")
                 verifier.initVerify(publicKey)
-                verifier.update(canonicalSigningPayload(approvalId, challengeNonce, decision))
+                verifier.update(payload)
                 verifier.verify(derBytes)
             }.getOrDefault(false)
         }
@@ -430,6 +500,7 @@ data class CloakRemoteApprovalDecisionResponse(
     val status: String,
     val decidedAt: String = "",
     val biometricVerified: Boolean = false,
+    val message: String? = null,
 )
 
 // MARK: - `.cloakvault` Recovery Guardian (`GET /v1/vault/guardian-bundle`)

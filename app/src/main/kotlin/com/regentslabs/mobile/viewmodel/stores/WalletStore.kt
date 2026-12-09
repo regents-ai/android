@@ -55,7 +55,11 @@ class WalletStore(
     private val onAppUnlocked: () -> Unit = {},
 ) {
     private var lastBackgroundTimestampMs: Long = 0L
-    private val actionInFlight = AtomicBoolean(false)
+    // R1: Per-action deduplication set instead of a single shared busy flag that drops unrelated money presses.
+    private val inFlightActionKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // T5 & T6: Track broadcast tx hashes whose server confirmation failed so refresh never resurrects them for double-payment.
+    private val pendingPaymentConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     // --- App Lock ---
 
@@ -65,7 +69,9 @@ class WalletStore(
 
     fun onAppForegrounded() {
         val prefs = host.state.preferences
-        val lockRequired = prefs.biometricAppLockEnabled || prefs.privacyState.appSwitcherCurtain
+        val lockRequired = prefs.biometricAppLockEnabled ||
+            prefs.privacyState.isMasterEnabled ||
+            prefs.privacyState.appSwitcherCurtain
         if (!lockRequired || lastBackgroundTimestampMs == 0L) return
         val elapsed = System.currentTimeMillis() - lastBackgroundTimestampMs
         if (elapsed >= RegentUniversalPrivacyMode.BACKGROUND_LOCK_GRACE_MS) {
@@ -120,6 +126,7 @@ class WalletStore(
         host.scope.launch {
             host.updateState { it.copy(authBusy = true, authError = null) }
             host.container.authManager.verifyEmailOtp(email, code)
+                .onSuccess { host.updateState { it.copy(otpSentTarget = null, authError = null) } }
                 .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
         }
     }
@@ -137,6 +144,7 @@ class WalletStore(
         host.scope.launch {
             host.updateState { it.copy(authBusy = true, authError = null) }
             host.container.authManager.verifySmsOtp(phone, code)
+                .onSuccess { host.updateState { it.copy(otpSentTarget = null, authError = null) } }
                 .onFailure { err -> host.updateState { it.copy(authBusy = false, authError = err.message) } }
         }
     }
@@ -159,10 +167,23 @@ class WalletStore(
                 it.copy(
                     activeModal = null,
                     isAppLocked = false,
+                    otpSentTarget = null,
+                    authError = null,
+                    smartAccountAddress = null,
+                    smartAccountUsdc = BaseUSDC.ZERO,
+                    connectedVaults = emptyList(),
                     serverAccount = null,
                     walletSnapshotCachedAtMs = null,
+                    agents = emptyList(),
+                    paymentRequests = emptyList(),
+                    activityFeed = emptyList(),
+                    rampSessions = emptyList(),
+                    veniceBalance = null,
+                    globalSpendPolicy = null,
+                    agentPolicies = emptyMap(),
                 )
             }
+            host.syncHomeScreenWidget()
         }
     }
 
@@ -320,31 +341,44 @@ class WalletStore(
             // Fan out independent backend reads in parallel (~3-4x faster on high-latency cellular links).
             coroutineScope {
                 val accountAndPortfolioJob = async {
-                    runCatching { host.container.apiClient.fetchAccountSummary(currentAddr) }.onSuccess { account ->
+                    // T2: Always anchor Android's active spendable address to the Privy embedded signer so the address
+                    // shown on Receive & balance matches the exact wallet that signs transactions.
+                    val localSigner = host.container.authManager.embeddedWalletAddress()
+                    runCatching { host.container.apiClient.fetchAccountSummary(localSigner ?: currentAddr) }.onSuccess { account ->
+                        val activeSpendable = localSigner?.value ?: account.primarySmartAccount
                         host.updateState {
                             it.copy(
                                 serverAccount = account,
-                                smartAccountAddress = account.primarySmartAccount ?: it.smartAccountAddress,
+                                smartAccountAddress = activeSpendable ?: it.smartAccountAddress,
                             )
                         }
                     }
                     val walletsToQuery = buildList {
+                        localSigner?.let { add(it) }
                         EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
+                        host.state.serverAccount?.primarySmartAccount?.let { EvmAddress.parse(it) }?.let { add(it) }
                         host.state.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
                     }.distinctBy { it.canonical }
 
                     if (walletsToQuery.isNotEmpty()) {
                         runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
-                            val primaryAddr = host.state.smartAccountAddress
-                            val primary = portfolio.wallets.firstOrNull { it.walletAddress.equals(primaryAddr, ignoreCase = true) }
-                                ?: portfolio.wallets.firstOrNull()
+                            val primaryAddr = localSigner?.value ?: host.state.smartAccountAddress
+                            // T2: Never promote an unrelated linked vault into the primary spendable wallet.
+                            val primary = primaryAddr?.let { target ->
+                                portfolio.wallets.firstOrNull { it.walletAddress.equals(target, ignoreCase = true) }
+                            }
+                            val serverSmartAddr = host.state.serverAccount?.primarySmartAccount
                             val vaults = portfolio.wallets
-                                .filterNot { it.walletAddress.equals(primary?.walletAddress, ignoreCase = true) }
+                                .filterNot { primaryAddr != null && it.walletAddress.equals(primaryAddr, ignoreCase = true) }
                                 .map { h ->
+                                    val isIosSmartAcct = serverSmartAddr != null &&
+                                        h.walletAddress.equals(serverSmartAddr, ignoreCase = true) &&
+                                        localSigner != null &&
+                                        !localSigner.equalsIgnoreCase(serverSmartAddr)
                                     WalletSummaryItem(
                                         address = h.walletAddress,
-                                        label = "Linked Vault",
-                                        kind = "external",
+                                        label = if (isIosSmartAcct) "Smart Account (iOS / Read-Only)" else "Linked Vault",
+                                        kind = if (isIosSmartAcct) "smart_account" else "external",
                                         usdcMicroUnits = h.usdc.microUnits,
                                         ethBalance = h.ethBalance,
                                         isConnectedVault = true,
@@ -352,8 +386,8 @@ class WalletStore(
                                 }
                             host.updateState {
                                 it.copy(
-                                    smartAccountAddress = primary?.walletAddress ?: it.smartAccountAddress,
-                                    smartAccountUsdc = primary?.usdc ?: it.smartAccountUsdc,
+                                    smartAccountAddress = primaryAddr ?: it.smartAccountAddress,
+                                    smartAccountUsdc = primary?.usdc ?: if (primaryAddr != null) BaseUSDC.ZERO else it.smartAccountUsdc,
                                     connectedVaults = vaults,
                                 )
                             }
@@ -372,8 +406,28 @@ class WalletStore(
                     }
                 }
                 val requestsJob = async {
+                    // T5: Retry any pending broadcast payment-request confirmations before merging server list.
+                    if (pendingPaymentConfirmations.isNotEmpty()) {
+                        val walletToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
+                        if (!walletToken.isNullOrBlank()) {
+                            pendingPaymentConfirmations.entries.toList().forEach { (reqId, txHash) ->
+                                runCatching {
+                                    host.container.apiClient.confirmPaymentRequestPaid(reqId, txHash, walletToken)
+                                }.onSuccess { pendingPaymentConfirmations.remove(reqId) }
+                            }
+                        }
+                    }
                     runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
-                        host.updateState { it.copy(paymentRequests = reqs) }
+                        val reconciled = reqs.map { r ->
+                            val localHash = pendingPaymentConfirmations[r.id]
+                            if (localHash != null && r.isWaiting) {
+                                r.copy(status = "submitted", txHash = localHash)
+                            } else {
+                                if (!r.isWaiting) pendingPaymentConfirmations.remove(r.id)
+                                r
+                            }
+                        }
+                        host.updateState { it.copy(paymentRequests = reconciled) }
                     }
                 }
                 val policiesJob = async {
@@ -387,12 +441,29 @@ class WalletStore(
                     }
                 }
                 val rampsJob = async {
+                    // T6: Retry any pending cash-out submission hash recordings so refresh never re-offers "Sign & Send".
+                    if (pendingRampConfirmations.isNotEmpty()) {
+                        pendingRampConfirmations.entries.toList().forEach { (rampId, txHash) ->
+                            runCatching {
+                                host.container.apiClient.recordRampSubmission(rampId, txHash, txHash)
+                            }.onSuccess { pendingRampConfirmations.remove(rampId) }
+                        }
+                    }
                     runCatching { host.container.apiClient.listRampActivity() }.onSuccess { ramps ->
+                        val reconciledRamps = ramps.map { r ->
+                            val localHash = pendingRampConfirmations[r.id]
+                            if (localHash != null && r.transactionHash.isNullOrBlank()) {
+                                r.copy(status = "submitted", userOperationHash = localHash, transactionHash = localHash)
+                            } else {
+                                if (!r.transactionHash.isNullOrBlank()) pendingRampConfirmations.remove(r.id)
+                                r
+                            }
+                        }
                         host.updateState { state ->
                             val merged = if (state.activityFeed.isEmpty()) {
-                                UnifiedActivityItem.mergeLocal(ramps, state.paymentRequests)
+                                UnifiedActivityItem.mergeLocal(reconciledRamps, state.paymentRequests)
                             } else state.activityFeed
-                            state.copy(rampSessions = ramps, activityFeed = merged)
+                            state.copy(rampSessions = reconciledRamps, activityFeed = merged)
                         }
                     }
                 }
@@ -453,7 +524,8 @@ class WalletStore(
                     runCatching { host.container.veniceClient.listModels() }.onSuccess { remoteModels ->
                         if (remoteModels.isNotEmpty()) {
                             host.updateState { state ->
-                                val merged = state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14)
+                                val merged = (state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14))
+                                    .distinctBy { "${it.route}_${it.id}" }
                                 state.copy(availableModels = merged)
                             }
                         }
@@ -463,7 +535,8 @@ class WalletStore(
                     runCatching { host.container.boundlessClient.listModels(host.state.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
                         if (boundlessModels.isNotEmpty()) {
                             host.updateState { state ->
-                                val merged = state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10)
+                                val merged = (state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10))
+                                    .distinctBy { "${it.route}_${it.id}" }
                                 state.copy(availableModels = merged)
                             }
                         }
@@ -488,7 +561,13 @@ class WalletStore(
         amount: BaseUSDC,
         memo: String,
     ) {
-        if (!actionInFlight.compareAndSet(false, true)) return
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in to your Regents account before sending Base USDC.")
+            host.openModal(ActiveModalSheet.SignIn)
+            return
+        }
+        val actionKey = "send:${recipient.canonical}:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
@@ -496,15 +575,21 @@ class WalletStore(
                     host.postSnackbar("Transfer amount must be positive.")
                     return@launch
                 }
+                val activeSigner = if (host.state.isPreviewSession) {
+                    EvmAddress.parse(host.state.smartAccountAddress)
+                } else {
+                    host.container.authManager.embeddedWalletAddress()
+                }
+                val smartAcct = activeSigner?.value
+                    ?: return@launch host.postSnackbar("No active signing wallet available. Sign in again.")
+                val recipientError = recipient.validateTransferRecipient(sender = activeSigner)
+                if (recipientError != null) {
+                    host.postSnackbar(recipientError)
+                    return@launch
+                }
                 val policyDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, amount)
                 if (policyDecision is SpendPolicyDecision.Deny) {
                     host.postSnackbar("Blocked by global spend guardrail (policy paused or invalid amount).")
-                    return@launch
-                }
-                if (amount > host.state.smartAccountUsdc) {
-                    host.postSnackbar(
-                        "Insufficient Base USDC balance (${host.state.smartAccountUsdc.formattedDollars()} available)."
-                    )
                     return@launch
                 }
 
@@ -523,8 +608,6 @@ class WalletStore(
                     return@launch
                 }
 
-                val smartAcct = host.state.smartAccountAddress
-                    ?: return@launch host.postSnackbar("No active smart account address.")
                 val calldata = amount.encodeErc20TransferCalldata(recipient)
                 val prepared = PreparedUsdcTransfer(
                     action = "pay",
@@ -549,12 +632,12 @@ class WalletStore(
                 txResult.onSuccess { txHash ->
                     val newRecord = UnifiedActivityItem(
                         id = "tx_${System.currentTimeMillis()}",
-                        kind = if (memo.startsWith("Refill", ignoreCase = true)) "refill" else "payment_request",
-                        title = "Sent to ${recipient.shortened}",
-                        subtitle = memo.ifBlank { "Base Mainnet USDC" },
-                        status = "complete",
+                        kind = if (memo.startsWith("Refill", ignoreCase = true)) "refill" else "transfer",
+                        title = "Submitted to ${recipient.shortened}",
+                        subtitle = memo.ifBlank { "Base Mainnet USDC · Pending receipt" },
+                        status = "submitted",
                         direction = "out",
-                        amountUSDC = amount.formattedDollars(includeSymbol = false),
+                        amountUSDC = amount.toPlainDecimalString(),
                         amountMicroUSDC = amount.microUnits,
                         counterparty = recipient.shortened,
                         txHash = txHash,
@@ -569,24 +652,33 @@ class WalletStore(
                         )
                     }
                     host.syncHomeScreenWidget()
-                    host.postSnackbar("Sent ${amount.formattedWithTicker()} on Base")
+                    host.postSnackbar("Broadcast ${amount.formattedWithTicker()} on Base (pending confirmation)")
                 }.onFailure { err ->
                     host.postSnackbar("Send failed: ${err.message}")
                 }
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                actionInFlight.set(false)
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
 
     fun startHostedRamp(direction: RampDirection, amount: BaseUSDC, paymentMethod: String) {
-        if (!actionInFlight.compareAndSet(false, true)) return
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in to your Regents account first.")
+            host.openModal(ActiveModalSheet.SignIn)
+            return
+        }
+        val actionKey = "ramp_start:${direction.wire}:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
-                val walletAddr = EvmAddress.parse(host.state.smartAccountAddress)
-                    ?: return@launch host.postSnackbar("Valid Base wallet address unavailable.")
+                val walletAddr = if (host.state.isPreviewSession) {
+                    EvmAddress.parse(host.state.smartAccountAddress)
+                } else {
+                    host.container.authManager.embeddedWalletAddress() ?: EvmAddress.parse(host.state.smartAccountAddress)
+                } ?: return@launch host.postSnackbar("Valid Base wallet address unavailable.")
 
                 val checkoutUrl: String?
                 val tx: RampTransaction
@@ -597,7 +689,7 @@ class WalletStore(
                         direction = direction,
                         method = RampMethod.COINBASE,
                         status = "awaitingCheckout",
-                        amount = amount.formattedDollars(includeSymbol = false),
+                        amount = amount.toPlainDecimalString(),
                         amountSide = if (direction == RampDirection.BUY) RampAmountSide.FIAT else RampAmountSide.CRYPTO,
                         paymentMethod = paymentMethod,
                         walletAddress = walletAddr.value,
@@ -636,8 +728,14 @@ class WalletStore(
                     checkoutUrl = res.second
                 }
 
-                persistEncryptedRampSubmission(tx, amount.microUnits)
                 val awaitingSellTransfer = tx.transferForSigning(walletAddr) != null
+                // T25: If neither a sell transfer nor a verified checkout link came back, do NOT silently dismiss.
+                if (!awaitingSellTransfer && checkoutUrl == null) {
+                    host.postSnackbar("Coinbase did not return a checkout link or sell transfer for this quote. Try another method.")
+                    return@launch
+                }
+
+                runCatching { persistEncryptedRampSubmission(tx, amount.microUnits) }
                 host.updateState { state ->
                     state.copy(
                         activeModal = if (awaitingSellTransfer) state.activeModal else null,
@@ -650,38 +748,48 @@ class WalletStore(
                     checkoutUrl?.let { host.emitEffect(RegentsUiEffect.OpenCustomTab(it)) }
                 }
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                actionInFlight.set(false)
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
 
     /**
      * Completes a Coinbase Offramp (`SELL`) session in `transferRequired` status by strictly validating
-     * [RampTransaction.transferForSigning], enforcing spend policy + balance + fail-closed biometrics,
-     * broadcasting the verified Base USDC ERC-20 transfer, and submitting the hash via `recordRampSubmission`.
+     * [RampTransaction.transferForSigning], enforcing spend policy + fail-closed biometrics,
+     * broadcasting the verified Base USDC ERC-20 transfer, and tracking confirmation against the server.
      */
     fun signOfframpTransfer(activity: FragmentActivity?, ramp: RampTransaction) {
-        if (!actionInFlight.compareAndSet(false, true)) return
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in to your Regents account first.")
+            host.openModal(ActiveModalSheet.SignIn)
+            return
+        }
+        val actionKey = "ramp_sign:${ramp.id}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
-                val walletAddr = EvmAddress.parse(host.state.smartAccountAddress)
-                    ?: return@launch host.postSnackbar("Valid Base wallet address unavailable.")
+                val walletAddr = if (host.state.isPreviewSession) {
+                    EvmAddress.parse(host.state.smartAccountAddress)
+                } else {
+                    host.container.authManager.embeddedWalletAddress()
+                } ?: return@launch host.postSnackbar("No active signing wallet available. Sign in again.")
                 val transfer = ramp.transferForSigning(walletAddr)
-                    ?: return@launch host.postSnackbar("Offramp transfer quote is expired or failed verification.")
+                    ?: return@launch host.postSnackbar("Offramp transfer quote is expired or does not match your signing wallet.")
                 val destination = EvmAddress.parse(transfer.address)
                     ?: return@launch host.postSnackbar("Invalid offramp destination address.")
+                val destErr = destination.validateTransferRecipient(sender = walletAddr)
+                if (destErr != null) {
+                    host.postSnackbar(destErr)
+                    return@launch
+                }
                 val amount = BaseUSDC.parse(transfer.amount)
                     ?: return@launch host.postSnackbar("Invalid offramp transfer amount.")
 
                 val policyDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, amount)
                 if (policyDecision is SpendPolicyDecision.Deny) {
                     host.postSnackbar("Blocked by global spend guardrail (policy paused or invalid amount).")
-                    return@launch
-                }
-                if (amount > host.state.smartAccountUsdc) {
-                    host.postSnackbar("Insufficient Base USDC balance (${host.state.smartAccountUsdc.formattedDollars()} available).")
                     return@launch
                 }
 
@@ -725,21 +833,28 @@ class WalletStore(
                         }
                 }
 
+                // T6: Record pending submission so even if the server POST fails, refresh never re-offers "Sign & Send".
+                var serverConfirmed = host.state.isPreviewSession
                 val updatedRamp = if (host.state.isPreviewSession) {
                     ramp.copy(status = "submitted", userOperationHash = txHash, transactionHash = txHash)
                 } else {
+                    pendingRampConfirmations[ramp.id] = txHash
                     runCatching {
                         host.container.apiClient.recordRampSubmission(
                             id = ramp.id,
                             userOperationHash = txHash,
                             transactionHash = txHash,
                         )
+                    }.onSuccess {
+                        serverConfirmed = true
+                        pendingRampConfirmations.remove(ramp.id)
                     }.getOrElse {
                         ramp.copy(status = "submitted", userOperationHash = txHash, transactionHash = txHash)
                     }
                 }
 
-                persistEncryptedRampSubmission(updatedRamp, amount.microUnits)
+                // T15: Never crash post-broadcast if local Keystore/Room persistence fails.
+                runCatching { persistEncryptedRampSubmission(updatedRamp, amount.microUnits) }
                 host.updateState { state ->
                     state.copy(
                         activeModal = null,
@@ -749,10 +864,16 @@ class WalletStore(
                     )
                 }
                 host.syncHomeScreenWidget()
-                host.postSnackbar("Submitted ${amount.formattedWithTicker()} Coinbase cash-out on Base")
+                host.postSnackbar(
+                    if (serverConfirmed) {
+                        "Submitted ${amount.formattedWithTicker()} Coinbase cash-out on Base"
+                    } else {
+                        "Cash-out broadcast on Base (${txHash.take(10)}…) — retrying server confirmation automatically"
+                    }
+                )
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                actionInFlight.set(false)
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -784,7 +905,13 @@ class WalletStore(
     }
 
     fun topUpVeniceX402(activity: FragmentActivity?, amount: BaseUSDC) {
-        if (!actionInFlight.compareAndSet(false, true)) return
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in to your Regents account before topping up Venice.")
+            host.openModal(ActiveModalSheet.SignIn)
+            return
+        }
+        val actionKey = "venice_topup:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
@@ -795,12 +922,6 @@ class WalletStore(
                 val policyDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, amount)
                 if (policyDecision is SpendPolicyDecision.Deny) {
                     host.postSnackbar("Blocked by global spend guardrail (policy paused or invalid amount).")
-                    return@launch
-                }
-                if (amount > host.state.smartAccountUsdc) {
-                    host.postSnackbar(
-                        "Insufficient Base USDC balance (${host.state.smartAccountUsdc.formattedDollars()} available)."
-                    )
                     return@launch
                 }
 
@@ -852,7 +973,12 @@ class WalletStore(
                         state.copy(
                             activeModal = null,
                             smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(amount),
-                            veniceBalance = VeniceAccountBalance(usd = receipt.newBalanceUsd, canSpend = true),
+                            // T11: Preserve existing DIEM balance and derive canSpend accurately.
+                            veniceBalance = VeniceAccountBalance(
+                                usd = receipt.newBalanceUsd,
+                                diem = state.veniceBalance?.diem,
+                                canSpend = receipt.newBalanceUsd > 0.0 || state.veniceBalance?.canSpend == true,
+                            ),
                             settlementBurstKey = System.currentTimeMillis(),
                         )
                     }
@@ -862,8 +988,8 @@ class WalletStore(
                     host.postSnackbar("Venice x402 top-up failed: ${err.message}")
                 }
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                actionInFlight.set(false)
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -898,11 +1024,17 @@ class WalletStore(
     }
 
     fun approvePaymentRequest(activity: FragmentActivity?, request: PaymentRequestRecord) {
-        if (!actionInFlight.compareAndSet(false, true)) return
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in to your Regents account before approving payments.")
+            host.openModal(ActiveModalSheet.SignIn)
+            return
+        }
+        val actionKey = "approve_req:${request.id}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
-                // Global pause always fails closed even if an agent-specific policy exists.
+                // Global pause & threshold always fail closed even if an agent-specific policy exists (T14).
                 val globalDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, request.parsedAmount)
                 if (globalDecision is SpendPolicyDecision.Deny) {
                     host.postSnackbar("Blocked by global spend guardrail (policy paused or invalid amount).")
@@ -914,17 +1046,26 @@ class WalletStore(
                     host.postSnackbar("Blocked by fail-closed spend guardrail (policy paused or invalid amount).")
                     return@launch
                 }
-                if (request.parsedAmount > host.state.smartAccountUsdc) {
-                    host.postSnackbar(
-                        "Insufficient Base USDC balance (${host.state.smartAccountUsdc.formattedDollars()} available)."
-                    )
+
+                val smartAcct = if (host.state.isPreviewSession) {
+                    EvmAddress.parse(host.state.smartAccountAddress)
+                } else {
+                    host.container.authManager.embeddedWalletAddress()
+                } ?: return@launch host.postSnackbar("No active signing wallet available. Sign in again.")
+                val expectedRecipient = request.recipientAddress
+                    ?: return@launch host.postSnackbar("Invalid recipient address on request.")
+                val recipientErr = expectedRecipient.validateTransferRecipient(sender = smartAcct)
+                if (recipientErr != null) {
+                    host.postSnackbar(recipientErr)
                     return@launch
                 }
-                if (decision is SpendPolicyDecision.RequireBiometric) {
+
+                // T14 + T16: Require biometric if EITHER global OR agent policy requires it, and always show recipient address.
+                if (globalDecision is SpendPolicyDecision.RequireBiometric || decision is SpendPolicyDecision.RequireBiometric) {
                     val bio = BiometricGate.authenticate(
                         activity,
                         "Approve Agent Payment",
-                        "${request.agentName} · ${request.parsedAmount.formattedWithTicker()}",
+                        "${request.agentName} · ${request.parsedAmount.formattedWithTicker()} to ${expectedRecipient.shortened}",
                     )
                     if (bio !is BiometricGate.Result.Authenticated) {
                         val reason = when (bio) {
@@ -936,10 +1077,6 @@ class WalletStore(
                         return@launch
                     }
                 }
-                val smartAcct = EvmAddress.parse(host.state.smartAccountAddress)
-                    ?: return@launch host.postSnackbar("No valid smart account address.")
-                val expectedRecipient = request.recipientAddress
-                    ?: return@launch host.postSnackbar("Invalid recipient address on request.")
 
                 val prepared = if (host.state.isPreviewSession) {
                     PreparedUsdcTransfer(
@@ -965,6 +1102,7 @@ class WalletStore(
                     is PreparedUsdcTransfer.ValidationResult.Valid -> Unit
                 }
 
+                var serverConfirmed = host.state.isPreviewSession
                 val txHash = if (host.state.isPreviewSession) {
                     "0x${UUID.randomUUID().toString().replace("-", "").padEnd(64, 'b')}"
                 } else {
@@ -972,34 +1110,74 @@ class WalletStore(
                         host.postSnackbar("Signing failed: ${err.message}")
                         return@launch
                     }
-                    val walletAccessToken = runCatching { host.container.apiClient.createCdpToken() }.getOrDefault("")
-                    runCatching { host.container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken) }
+                    // T5: Track pending confirmation so refresh never resurrects an already-broadcast payment for double-pay.
+                    pendingPaymentConfirmations[request.id] = hash
+                    val walletAccessToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
+                    if (!walletAccessToken.isNullOrBlank()) {
+                        runCatching {
+                            host.container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken)
+                        }.onSuccess {
+                            serverConfirmed = true
+                            pendingPaymentConfirmations.remove(request.id)
+                        }
+                    }
                     hash
                 }
 
+                val spentMicro = request.parsedAmount.microUnits
                 host.updateState { state ->
+                    // T12: Immediately increment spentTodayMicroUsdc on both global & agent policies so sequential approvals honor daily caps.
+                    val nextGlobal = state.globalSpendPolicy?.let { p ->
+                        p.copy(spentTodayMicroUsdc = p.spentTodayMicroUsdc.saturatingAdd(spentMicro))
+                    }
+                    val nextAgentPolicies = state.agentPolicies[request.agentId]?.let { ap ->
+                        state.agentPolicies + (request.agentId to ap.copy(spentTodayMicroUsdc = ap.spentTodayMicroUsdc.saturatingAdd(spentMicro)))
+                    } ?: state.agentPolicies
                     state.copy(
                         smartAccountUsdc = state.smartAccountUsdc.saturatingMinus(request.parsedAmount),
+                        globalSpendPolicy = nextGlobal,
+                        agentPolicies = nextAgentPolicies,
                         paymentRequests = state.paymentRequests.map {
-                            if (it.id == request.id) it.copy(status = "paid", txHash = txHash) else it
+                            if (it.id == request.id) {
+                                it.copy(status = if (serverConfirmed) "submitted" else "broadcast_unconfirmed", txHash = txHash)
+                            } else {
+                                it
+                            }
                         },
                         settlementBurstKey = System.currentTimeMillis(),
                         activeModal = null,
                     )
                 }
                 host.syncHomeScreenWidget()
-                host.postSnackbar("Approved & settled ${request.parsedAmount.formattedDollars()}")
+                host.postSnackbar(
+                    if (serverConfirmed) {
+                        "Submitted ${request.parsedAmount.formattedDollars()} on Base (pending confirmation)"
+                    } else {
+                        "Broadcast on Base (${txHash.take(10)}…) — retrying server confirmation automatically"
+                    }
+                )
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                actionInFlight.set(false)
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
 
+    private fun Long.saturatingAdd(other: Long): Long =
+        if (Long.MAX_VALUE - this < other) Long.MAX_VALUE else this + other
+
     fun declinePaymentRequest(request: PaymentRequestRecord) {
         host.scope.launch {
+            if (!host.state.isSignedIn) {
+                host.postSnackbar("Sign in to decline payment requests.")
+                return@launch
+            }
             if (!host.state.isPreviewSession) {
-                runCatching { host.container.apiClient.declinePaymentRequest(request.id) }
+                // T20: Report server refusal instead of falsely showing "Declined".
+                runCatching { host.container.apiClient.declinePaymentRequest(request.id) }.onFailure { err ->
+                    host.postSnackbar("Could not decline request: ${err.message ?: "Server rejected request"}")
+                    return@launch
+                }
             }
             host.updateState { state ->
                 state.copy(

@@ -174,8 +174,8 @@ fun WalletTabScreen(
         return
     }
 
-    val agentsUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
-    val totalWithAgents = smartAccountUsdc + agentsUsdc
+    val agentsUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc.saturatingPlus(a.balanceUsdc ?: BaseUSDC.ZERO) }
+    val totalWithAgents = smartAccountUsdc.saturatingPlus(agentsUsdc)
     val balanceDigits = if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(includeSymbol = false)
     val fontScale = LocalDensity.current.fontScale
     val isLargeFont = fontScale >= 1.4f
@@ -204,7 +204,7 @@ fun WalletTabScreen(
                             else -> "Compact sync"
                         }
                     } else {
-                        "base.org · gasless"
+                        "base.org · Base USDC"
                     }
 
                     if (isLargeFont) {

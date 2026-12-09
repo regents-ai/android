@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -82,6 +83,21 @@ object LanHostValidator {
             "http" -> isPrivateLanHost(host)
             else -> false
         }
+    }
+
+    /**
+     * Runtime DNS-rebinding guard for `.local` and hostname-based LAN endpoints:
+     * verifies that every resolved [InetAddress] actually belongs to a private LAN / loopback / link-local range.
+     */
+    fun isResolvedPrivateLanAddress(address: InetAddress): Boolean {
+        if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress) return true
+        val bytes = address.address
+        if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            // IPv6 Unique Local Address fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+        }
+        return false
     }
 
     private fun parseCleanOriginUri(raw: String): URI? {
@@ -387,9 +403,16 @@ object RegentUniversalQR {
             val toRaw = params["to"] ?: params["address"] ?: params["recipient"] ?: uri.path?.trim('/')
             val recipient = EvmAddress.parse(toRaw)
                 ?: return Payload.Unsupported("Invalid Base recipient address.", raw)
-            val amount = params["amount"]?.let { BaseUSDC.parse(it) }
-                ?: params["microUnits"]?.let { BaseUSDC.fromAtomicString(it) }
-            if ((params["amount"] != null || params["microUnits"] != null) && (amount == null || amount.isZero)) {
+            val amountParam = params["amount"]
+            val microParam = params["microUnits"]
+            val amount = when {
+                amountParam != null -> BaseUSDC.parse(amountParam)
+                    ?: return Payload.Unsupported("Invalid USDC amount in payment link.", raw)
+                microParam != null -> BaseUSDC.fromAtomicString(microParam)
+                    ?: return Payload.Unsupported("Invalid microUnits amount in payment link.", raw)
+                else -> null
+            }
+            if (amount != null && amount.isZero) {
                 return Payload.Unsupported("Invalid USDC amount in payment link.", raw)
             }
             val chainId = params["chainId"]?.toLongOrNull() ?: BaseChain.CHAIN_ID
@@ -464,9 +487,16 @@ object RegentUniversalQR {
 
         val recipient = EvmAddress.parse(targetPart) ?: EvmAddress.parse(params["address"] ?: params["to"])
             ?: return Payload.Unsupported("Invalid Base address in base: QR.", raw)
-        val amount = params["amount"]?.let { BaseUSDC.parse(it) }
-            ?: params["uint256"]?.let { BaseUSDC.fromAtomicString(it) }
-        if ((params["amount"] != null || params["uint256"] != null) && (amount == null || !amount.isPositive)) {
+        val amountParam = params["amount"]
+        val uintParam = params["uint256"]
+        val amount = when {
+            amountParam != null -> BaseUSDC.parse(amountParam)
+                ?: return Payload.Unsupported("Invalid amount in base: QR.", raw)
+            uintParam != null -> BaseUSDC.fromAtomicString(uintParam)
+                ?: return Payload.Unsupported("Invalid uint256 amount in base: QR.", raw)
+            else -> null
+        }
+        if (amount != null && !amount.isPositive) {
             return Payload.Unsupported("Invalid amount in base: QR.", raw)
         }
         return Payload.BasePayment(
@@ -538,10 +568,26 @@ object RegentUniversalQR {
                 chainId = chainId,
                 rawPayload = raw,
             )
+        } else if (functionPart.isNotEmpty()) {
+            Payload.Unsupported(
+                "Unsupported EIP-681 contract call '/$functionPart'; only Base USDC transfers are supported.",
+                raw,
+            )
+        } else if (params["value"] != null) {
+            // EIP-681 `value=` on a bare address is native ETH in wei, NEVER Base USDC micro-units.
+            Payload.Unsupported(
+                "Native ETH payment request (value in wei) is not a Base USDC transfer.",
+                raw,
+            )
         } else {
-            val amount = params["amount"]?.let { BaseUSDC.parse(it) }
-                ?: params["value"]?.let { BaseUSDC.fromAtomicString(it) }
-            if ((params["amount"] != null || params["value"] != null) && (amount == null || !amount.isPositive)) {
+            val amountParam = params["amount"]
+            val amount = if (amountParam != null) {
+                BaseUSDC.parse(amountParam)
+                    ?: return Payload.Unsupported("Invalid amount in EIP-681 payment URL.", raw)
+            } else {
+                null
+            }
+            if (amount != null && !amount.isPositive) {
                 return Payload.Unsupported("Invalid amount in EIP-681 payment URL.", raw)
             }
             Payload.BasePayment(
@@ -604,7 +650,7 @@ object RegentUniversalQR {
         )
     }
 
-    private fun normalizeAgentCode(raw: String?): String? {
+    fun normalizeAgentCode(raw: String?): String? {
         val cleaned = raw?.trim()?.uppercase(Locale.US)?.replace(" ", "") ?: return null
         if (BARE_AGENT_CODE_REGEX.matches(cleaned)) return cleaned
         val stripped = cleaned.replace("-", "")

@@ -241,7 +241,8 @@ fun RegentApprovalSheet(
                             RegentMetricRow("Desktop Device", approval.deviceName)
                             if (approval.sourceRail.isNotBlank()) RegentMetricRow("Source Rail", approval.sourceRail)
                             approval.destinationRail?.let { RegentMetricRow("Destination Rail", it) }
-                            approval.formattedAmount?.takeIf { it.isNotBlank() }?.let { formatted ->
+                            // C3: Always show canonical amount derived from amountMicroUSD (never spoofable free-text).
+                            approval.displayAmountText?.takeIf { it.isNotBlank() }?.let { formatted ->
                                 RegentMetricRow("Amount", formatted, mono = true)
                             } ?: approval.amount?.let { RegentMetricRow("Amount", it.formattedWithTicker(), mono = true) }
                             approval.destinationAddress?.let {
@@ -278,7 +279,7 @@ fun RegentApprovalSheet(
                         if (!expired) {
                             RegentHoldToConfirmButton(
                                 label = "Hold to reject on ${approval.deviceName}",
-                                enabled = !isSubmitting,
+                                enabled = true,
                                 onConfirm = { onCloakDecision(approval, false) },
                             )
                         } else {

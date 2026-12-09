@@ -87,8 +87,14 @@ class NavigationRouterStore(
             }
             RegentsAppLink.OpenScanner -> openModal(ActiveModalSheet.UniversalScanner)
             RegentsAppLink.OpenSendUsdc -> {
+                // T4: Never open Send sheet when signed out; prompt sign-in first.
                 host.emitEffect(RegentsUiEffect.SwitchTab(1))
-                openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
+                if (host.state.isSignedIn) {
+                    openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
+                } else {
+                    host.postSnackbar("Sign in to your Regents account to send Base USDC.")
+                    openModal(ActiveModalSheet.SignIn)
+                }
             }
             RegentsAppLink.OpenRequests -> {
                 dismissModal()
@@ -114,11 +120,16 @@ class NavigationRouterStore(
         when (val parsed = RegentUniversalQR.parse(rawPayload)) {
             is RegentUniversalQR.Payload.BasePayment -> {
                 host.emitEffect(RegentsUiEffect.SwitchTab(1))
+                if (!host.state.isSignedIn) {
+                    host.postSnackbar("Sign in to your Regents account to pay Base USDC.")
+                    openModal(ActiveModalSheet.SignIn)
+                    return
+                }
                 openModal(
                     ActiveModalSheet.Transfer(
                         RegentTransferMode.DirectSend(
                             initialRecipient = parsed.recipient.value,
-                            initialAmount = parsed.amount?.formattedDollars(includeSymbol = false).orEmpty(),
+                            initialAmount = parsed.amount?.toPlainDecimalString().orEmpty(),
                             initialMemo = parsed.memo.orEmpty(),
                         )
                     )
@@ -158,6 +169,11 @@ class NavigationRouterStore(
     }
 
     private fun fetchQrAuthChallenge(payload: RegentUniversalQR.Payload.RegentsAuth) {
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in on this phone first before approving desktop QR sign-in.")
+            openModal(ActiveModalSheet.SignIn)
+            return
+        }
         host.scope.launch {
             val details = if (host.state.isPreviewSession) {
                 RegentQrSignInChallenge(
@@ -179,6 +195,11 @@ class NavigationRouterStore(
     }
 
     fun submitQrAuthDecision(activity: FragmentActivity?, challengeId: String, approved: Boolean) {
+        if (!host.state.isSignedIn) {
+            host.postSnackbar("Sign in on this phone first before approving desktop sign-in.")
+            openModal(ActiveModalSheet.SignIn)
+            return
+        }
         if (!qrDecisionInFlight.compareAndSet(false, true)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }

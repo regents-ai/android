@@ -32,16 +32,25 @@ class CloakCompanionStore(
     private val host: RegentsStoreHost,
     private val onPersistImportedThread: suspend (ChatThread) -> Unit,
 ) {
-    private val approvalInFlight = AtomicBoolean(false)
+    private val inFlightApprovalIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pairingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private var refreshJob: kotlinx.coroutines.Job? = null
+    private var confirmationPollJob: kotlinx.coroutines.Job? = null
 
     fun startLanDiscovery() {
         host.container.cloakNsdDiscovery.startDiscovery()
+    }
+
+    fun stopLanDiscovery() {
+        host.container.cloakNsdDiscovery.stopDiscovery()
     }
 
     fun pairCloakDesktop(payload: RegentUniversalQR.Payload.CloakPairing) {
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             runCatching {
+                // C2: Export Android Keystore ECDSA P-256 public key during pairing so desktop can verify approvals.
+                val pubKeySpkiB64 = host.container.secureVaultStore.getCloakApprovalPublicKeySpkiB64()
                 host.container.cloakClient.pairDevice(
                     endpointUrl = payload.endpointUrl,
                     tailscaleUrl = payload.tailscaleUrl,
@@ -50,16 +59,21 @@ class CloakCompanionStore(
                     fingerprint = payload.fingerprint,
                     platform = payload.platform,
                     mobileDeviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    devicePublicKeySpkiB64 = pubKeySpkiB64,
                 )
             }.onSuccess { result ->
+                pairingGeneration.incrementAndGet()
                 host.container.secureVaultStore.putSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN, result.bearerToken)
+                // C14: Updating preferences triggers observePreferences() to run a single companion refresh.
                 host.container.preferencesRepository.setPairedCloakDevice(result.device)
                 host.updateState { it.copy(isSubmittingAction = false) }
                 host.postSnackbar(
                     if (result.device.confirmed) "Paired Cloak Desktop (${result.device.deviceName})"
                     else "Approve pairing on ${result.device.deviceName} to complete"
                 )
-                refreshCompanionState(result.device)
+                if (!result.device.confirmed) {
+                    startConfirmationPolling(result.device)
+                }
             }.onFailure { err ->
                 host.updateState { it.copy(isSubmittingAction = false) }
                 host.postSnackbar("Cloak pairing failed: ${err.message}")
@@ -67,28 +81,69 @@ class CloakCompanionStore(
         }
     }
 
+    private fun startConfirmationPolling(device: CloakPairedDevice) {
+        confirmationPollJob?.cancel()
+        val gen = pairingGeneration.get()
+        confirmationPollJob = host.scope.launch {
+            // C7: Poll desktop pairing confirmation every 4s for up to 2 minutes until confirmed or unpaired.
+            repeat(30) {
+                kotlinx.coroutines.delay(4_000L)
+                if (pairingGeneration.get() != gen) return@launch
+                val current = host.state.preferences.pairedCloakDevice ?: return@launch
+                if (current.deviceId != device.deviceId) return@launch
+                if (current.confirmed) return@launch
+                val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+                val updated = runCatching { host.container.cloakClient.confirmDeviceStatus(current, token) }.getOrNull()
+                if (updated != null && updated.confirmed && pairingGeneration.get() == gen) {
+                    host.container.preferencesRepository.setPairedCloakDevice(updated)
+                    host.postSnackbar("Cloak Desktop pairing confirmed (${updated.deviceName})")
+                    refreshCompanionState(updated)
+                    return@launch
+                }
+            }
+        }
+    }
+
     fun refreshCompanionState(device: CloakPairedDevice) {
-        host.scope.launch {
+        refreshJob?.cancel()
+        val gen = pairingGeneration.get()
+        refreshJob = host.scope.launch {
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             var active = device
             if (!device.confirmed) {
                 runCatching { host.container.cloakClient.confirmDeviceStatus(device, token) }.onSuccess { updated ->
+                    if (pairingGeneration.get() != gen || host.state.preferences.pairedCloakDevice?.deviceId != device.deviceId) {
+                        return@launch
+                    }
                     active = updated
                     host.container.preferencesRepository.setPairedCloakDevice(updated)
                 }
             }
-            if (!active.confirmed) return@launch
+            if (!active.confirmed) {
+                startConfirmationPolling(active)
+                return@launch
+            }
             val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
             runCatching { host.container.cloakClient.getWalletsSummary(active, token) }
-                .onSuccess { summary -> host.updateState { it.copy(cloakWallets = summary) } }
+                .onSuccess { summary ->
+                    if (pairingGeneration.get() == gen) host.updateState { it.copy(cloakWallets = summary) }
+                }
             runCatching { host.container.cloakClient.getControlStatus(active, token) }
-                .onSuccess { control -> applyControlStatus(active, control) }
+                .onSuccess { control ->
+                    if (pairingGeneration.get() == gen) applyControlStatus(active, control, gen)
+                }
             runCatching { host.container.cloakClient.fetchRemoteModels(active, token, allowTailscale = allowTailscale) }
-                .onSuccess { models -> applyCloakMeshModels(models) }
+                .onSuccess { models ->
+                    if (pairingGeneration.get() == gen) applyCloakMeshModels(models)
+                }
             runCatching { host.container.cloakClient.getPendingApprovals(active, token) }
-                .onSuccess { approvals -> host.updateState { it.copy(cloakApprovals = approvals) } }
+                .onSuccess { approvals ->
+                    if (pairingGeneration.get() == gen) host.updateState { it.copy(cloakApprovals = approvals) }
+                }
             runCatching { host.container.cloakClient.fetchIncomingTranscripts(active, token) }
-                .onSuccess { list -> host.updateState { it.copy(incomingCloakTranscripts = list) } }
+                .onSuccess { list ->
+                    if (pairingGeneration.get() == gen) host.updateState { it.copy(incomingCloakTranscripts = list) }
+                }
         }
     }
 
@@ -130,24 +185,38 @@ class CloakCompanionStore(
         }
     }
 
-    private suspend fun applyControlStatus(device: CloakPairedDevice, status: CloakRemoteControlStatus) {
+    private suspend fun applyControlStatus(
+        device: CloakPairedDevice,
+        status: CloakRemoteControlStatus,
+        expectedGen: Long = pairingGeneration.get(),
+    ) {
+        if (pairingGeneration.get() != expectedGen) return
+        val currentPaired = host.state.preferences.pairedCloakDevice
+        if (currentPaired == null || currentPaired.deviceId != device.deviceId) return
         host.updateState { it.copy(cloakControlStatus = status) }
         val resolved = status.resolvedPlatform.wire
-        if (resolved != "unknown" && device.platform != resolved) {
-            host.container.preferencesRepository.setPairedCloakDevice(device.copy(platform = resolved))
+        if (resolved != "unknown" && currentPaired.platform != resolved) {
+            host.container.preferencesRepository.setPairedCloakDevice(currentPaired.copy(platform = resolved))
         }
     }
 
     fun setCloakAppsPaused(paused: Boolean) {
         val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        val gen = pairingGeneration.get()
         host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+                ?: return@launch host.postSnackbar("Cloak token missing — re-pair Cloak Desktop.")
             host.updateState { it.copy(isSubmittingAction = true) }
             runCatching { host.container.cloakClient.setAppsPaused(device, token, paused) }
                 .onSuccess { status ->
-                    applyControlStatus(device, status)
+                    applyControlStatus(device, status, gen)
                     host.updateState { it.copy(isSubmittingAction = false) }
-                    host.postSnackbar(if (paused) "Paused CloakDoor apps on ${device.deviceName}" else "Resumed CloakDoor apps on ${device.deviceName}")
+                    // C6: Verify desktop actually applied the requested pause state before reporting success.
+                    if (status.appsPaused == paused) {
+                        host.postSnackbar(if (paused) "Paused CloakDoor apps on ${device.deviceName}" else "Resumed CloakDoor apps on ${device.deviceName}")
+                    } else {
+                        host.postSnackbar("Cloak Desktop did not confirm apps ${if (paused) "pause" else "resume"} — check desktop.")
+                    }
                 }
                 .onFailure { err ->
                     host.updateState { it.copy(isSubmittingAction = false) }
@@ -158,14 +227,23 @@ class CloakCompanionStore(
 
     fun setCloakEarnServing(provider: String, start: Boolean) {
         val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        val gen = pairingGeneration.get()
         host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+                ?: return@launch host.postSnackbar("Cloak token missing — re-pair Cloak Desktop.")
             host.updateState { it.copy(isSubmittingAction = true) }
             runCatching { host.container.cloakClient.setEarnServing(device, token, provider, start) }
                 .onSuccess { status ->
-                    applyControlStatus(device, status)
+                    applyControlStatus(device, status, gen)
                     host.updateState { it.copy(isSubmittingAction = false) }
-                    host.postSnackbar(if (start) "Started $provider idle earn" else "Stopped $provider idle earn")
+                    val providerMatches = status.earn.providers.firstOrNull {
+                        it.id.equals(provider, ignoreCase = true)
+                    }?.isServing == start
+                    if (providerMatches) {
+                        host.postSnackbar(if (start) "Started $provider idle earn" else "Stopped $provider idle earn")
+                    } else {
+                        host.postSnackbar("Desktop did not confirm $provider idle earn ${if (start) "start" else "stop"}.")
+                    }
                 }
                 .onFailure { err ->
                     host.updateState { it.copy(isSubmittingAction = false) }
@@ -176,14 +254,21 @@ class CloakCompanionStore(
 
     fun lockCloakDesktopToLocalOnly() {
         val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
+        val gen = pairingGeneration.get()
         host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+                ?: return@launch host.postSnackbar("Cloak token missing — re-pair Cloak Desktop.")
             host.updateState { it.copy(isSubmittingAction = true) }
             runCatching { host.container.cloakClient.lockDesktopToLocalOnly(device, token) }
                 .onSuccess { status ->
-                    applyControlStatus(device, status)
+                    applyControlStatus(device, status, gen)
                     host.updateState { it.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Locked ${device.deviceName} strictly to Local Only")
+                    // C6: Confirm desktop actually entered localOnly before claiming emergency lock succeeded.
+                    if (status.securityProfile.equals("localOnly", ignoreCase = true)) {
+                        host.postSnackbar("Locked ${device.deviceName} strictly to Local Only")
+                    } else {
+                        host.postSnackbar("Emergency lock not confirmed (desktop profile: ${status.securityProfile}).")
+                    }
                 }
                 .onFailure { err ->
                     host.updateState { it.copy(isSubmittingAction = false) }
@@ -220,6 +305,7 @@ class CloakCompanionStore(
 
                 // Prefer hardware biometric CryptoObject sealing via Keystore AES-256-GCM key.
                 val encryptCipher = host.container.secureVaultStore.createGuardianBiometricCipher(iv = null)
+                var sealedWithHardwareBiometric = false
                 val sealedOk = if (encryptCipher != null && activity != null) {
                     when (
                         val res = BiometricGate.authenticateWithCrypto(
@@ -232,13 +318,14 @@ class CloakCompanionStore(
                         is BiometricGate.CryptoResult.Authenticated -> {
                             val unlockedCipher = res.cryptoObject.cipher
                             if (unlockedCipher != null) {
-                                host.container.secureVaultStore.saveGuardianBundleWithCipher(encodedJson, unlockedCipher)
+                                host.container.secureVaultStore.saveGuardianBundleWithCipher(encodedJson, unlockedCipher).also {
+                                    sealedWithHardwareBiometric = it
+                                }
                             } else {
                                 false
                             }
                         }
                         is BiometricGate.CryptoResult.Unavailable -> {
-                            // Device has no Strong Biometric hardware enrolled; require fail-closed device credential.
                             val fallback = BiometricGate.authenticate(
                                 activity = activity,
                                 title = "Seal Guardian Vault",
@@ -275,11 +362,16 @@ class CloakCompanionStore(
                     return@launch
                 }
 
+                // C12: Report accurately whether hardware biometric CryptoObject or device-lock fallback sealed the backup.
                 host.updateState {
                     it.copy(
                         cloakGuardianBundle = bundle,
                         hasSealedGuardianBackup = true,
-                        cloakGuardianStatus = "Verified & sealed with biometric Android Keystore",
+                        cloakGuardianStatus = if (sealedWithHardwareBiometric) {
+                            "Verified & sealed with hardware biometric Android Keystore"
+                        } else {
+                            "Verified & sealed with device-lock Keystore fallback"
+                        },
                     )
                 }
                 host.postSnackbar("Cloak Guardian vault synced & sealed")
@@ -447,16 +539,18 @@ class CloakCompanionStore(
             host.postSnackbar(approval.safetyBlockReason ?: "Blocked by Pillar 3 private-money safety guardrail.")
             return
         }
-        if (!approvalInFlight.compareAndSet(false, true)) return
+        // R5: Deduplicate per approval ID rather than blocking unrelated approvals/rejects.
+        if (!inFlightApprovalIds.add(approval.id)) return
         host.scope.launch {
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 var biometricVerified = false
                 if (approved) {
+                    val amountNote = approval.displayAmountText?.let { " · $it" }.orEmpty()
                     val bio = BiometricGate.authenticate(
                         activity,
                         if (approval.isPrivateMoneyRail) "Co-Sign Private Money Intent" else "Approve Desktop Action",
-                        "Verify identity for ${approval.deviceName}",
+                        "${approval.title}$amountNote on ${approval.deviceName}",
                     )
                     if (bio !is BiometricGate.Result.Authenticated) {
                         val reason = when (bio) {
@@ -467,21 +561,37 @@ class CloakCompanionStore(
                         host.postSnackbar(reason)
                         return@launch
                     }
+                    // C9: Re-check expiry AFTER biometric prompt completes.
+                    if (approval.isExpired()) {
+                        host.postSnackbar("Approval expired before confirmation could be sent.")
+                        return@launch
+                    }
                     biometricVerified = true
                 }
-                val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
+                val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+                if (token.isNullOrBlank()) {
+                    // C15: Surface clear error when bearer token is missing instead of silently returning.
+                    host.postSnackbar("Cloak Desktop session token missing — re-pair Cloak Desktop.")
+                    return@launch
+                }
                 val decisionStr = if (approved) "approved" else "rejected"
+                // C3 + C10: Sign full v2 approval payload binding amount/destination/kind; fail closed if signing fails.
                 val deviceSignature = host.container.secureVaultStore.signCloakApprovalDecision(
-                    approvalId = approval.id,
-                    challengeNonce = nonce,
+                    approval = approval,
                     decision = decisionStr,
                 )
+                if (deviceSignature == null) {
+                    host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
+                    return@launch
+                }
+                val pubKeySpkiB64 = host.container.secureVaultStore.getCloakApprovalPublicKeySpkiB64()
                 val decisionBody = CloakRemoteApprovalDecisionRequest(
                     decision = decisionStr,
                     challengeNonce = nonce,
                     biometricVerified = biometricVerified,
                     decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
                     signature = deviceSignature,
+                    publicKey = pubKeySpkiB64,
                 )
                 runCatching { host.container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
                     .onSuccess {
@@ -499,14 +609,20 @@ class CloakCompanionStore(
                         host.postSnackbar("Decision failed: ${err.message}")
                     }
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
-                approvalInFlight.set(false)
+                inFlightApprovalIds.remove(approval.id)
+                host.updateState { it.copy(isSubmittingAction = inFlightApprovalIds.isNotEmpty()) }
             }
         }
     }
 
     fun unpairCloakDesktop() {
         val device = host.state.preferences.pairedCloakDevice ?: return
+        // C14: Bump generation and cancel active refresh/polling BEFORE unpairing so stale refreshes never restore device.
+        pairingGeneration.incrementAndGet()
+        refreshJob?.cancel()
+        refreshJob = null
+        confirmationPollJob?.cancel()
+        confirmationPollJob = null
         host.scope.launch {
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
             if (token != null) runCatching { host.container.cloakClient.unpairDevice(device, token) }

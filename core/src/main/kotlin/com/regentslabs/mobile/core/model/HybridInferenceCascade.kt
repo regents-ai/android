@@ -29,7 +29,7 @@ data class HybridCascadeInput(
     val veniceConfigured: Boolean = false,
     val boundlessConfigured: Boolean = false,
     val preferredCloudRoute: InferenceRoute = InferenceRoute.VENICE_TEE,
-    val allowCloudEscalation: Boolean = true,
+    val allowCloudEscalation: Boolean = false,
     val isInternetOnline: Boolean = true,
     val isLocalWiFiAvailable: Boolean = true,
 ) {
@@ -104,6 +104,8 @@ object HybridInferenceCascade {
                 }
             }
         } else {
+            // Local routes (ON_DEVICE / CLOAK_DESKTOP) NEVER silently escalate to paid/remote cloud unless
+            // the caller explicitly opts in via allowCloudEscalation = true (user-confirmed cloud hand-off).
             val canEscalateToCloud = input.allowCloudEscalation && (input.veniceConfigured || input.boundlessConfigured)
             when {
                 input.preferredRoute.isCloud -> {

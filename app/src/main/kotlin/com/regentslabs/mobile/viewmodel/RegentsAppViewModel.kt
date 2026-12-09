@@ -40,14 +40,14 @@ import com.regentslabs.mobile.viewmodel.stores.NavigationRouterStore
 import com.regentslabs.mobile.viewmodel.stores.RegentsStoreHost
 import com.regentslabs.mobile.viewmodel.stores.WalletStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -92,14 +92,15 @@ class RegentsAppViewModel(
         DebugUiStressFixtures.persistPreset(container.application, preset)
     }
 
-    private val _effects = MutableSharedFlow<RegentsUiEffect>(extraBufferCapacity = 16)
-    val effects: SharedFlow<RegentsUiEffect> = _effects.asSharedFlow()
+    // S2: Buffered Channel preserves cold-start deep-link navigation effects emitted before Compose subscribes.
+    private val _effects = Channel<RegentsUiEffect>(Channel.BUFFERED)
+    val effects: Flow<RegentsUiEffect> = _effects.receiveAsFlow()
 
     private val host = RegentsStoreHost(
         container = container,
         scope = viewModelScope,
         uiState = _uiState,
-        effects = _effects,
+        effectsChannel = _effects,
     )
 
     val chatStore: ChatStore = ChatStore(host)
@@ -147,18 +148,49 @@ class RegentsAppViewModel(
         viewModelScope.launch {
             container.authManager.authStatus.collect { status ->
                 _uiState.update { state ->
-                    val acct = (status as? RegentsAuthStatus.Authenticated)?.account
-                    state.copy(
-                        authStatus = status,
-                        smartAccountAddress = acct?.primarySmartAccount ?: state.smartAccountAddress,
-                        authBusy = false,
-                        authError = null,
-                        activeModal = if (status is RegentsAuthStatus.Authenticated && state.activeModal == ActiveModalSheet.SignIn) {
-                            null
-                        } else {
-                            state.activeModal
-                        },
-                    )
+                    when (status) {
+                        is RegentsAuthStatus.Authenticated -> {
+                            val acct = status.account
+                            val switchedAccount = state.serverAccount?.privyUserId != null &&
+                                state.serverAccount.privyUserId != acct.privyUserId
+                            state.copy(
+                                authStatus = status,
+                                smartAccountAddress = acct.primarySmartAccount,
+                                smartAccountUsdc = if (switchedAccount) BaseUSDC.ZERO else state.smartAccountUsdc,
+                                connectedVaults = if (switchedAccount) emptyList() else state.connectedVaults,
+                                serverAccount = if (switchedAccount) null else state.serverAccount,
+                                agents = if (switchedAccount) emptyList() else state.agents,
+                                paymentRequests = if (switchedAccount) emptyList() else state.paymentRequests,
+                                activityFeed = if (switchedAccount) emptyList() else state.activityFeed,
+                                veniceBalance = if (switchedAccount) null else state.veniceBalance,
+                                authBusy = false,
+                                authError = null,
+                                otpSentTarget = null,
+                                activeModal = if (state.activeModal == ActiveModalSheet.SignIn) null else state.activeModal,
+                            )
+                        }
+                        RegentsAuthStatus.SignedOut -> {
+                            // T4: Clear all account/wallet state immediately on sign-out so Receive/Send/Widget never show stale data.
+                            state.copy(
+                                authStatus = status,
+                                smartAccountAddress = null,
+                                smartAccountUsdc = BaseUSDC.ZERO,
+                                connectedVaults = emptyList(),
+                                serverAccount = null,
+                                agents = emptyList(),
+                                paymentRequests = emptyList(),
+                                activityFeed = emptyList(),
+                                rampSessions = emptyList(),
+                                veniceBalance = null,
+                                globalSpendPolicy = null,
+                                agentPolicies = emptyMap(),
+                                authBusy = false,
+                                authError = null,
+                                otpSentTarget = null,
+                            )
+                        }
+                        RegentsAuthStatus.Loading -> state.copy(authStatus = status)
+                    }
                 }
                 if (status is RegentsAuthStatus.Authenticated) {
                     if (status.isPreviewSession) {
@@ -167,6 +199,8 @@ class RegentsAppViewModel(
                         walletStore.hydrateOfflineSnapshot()
                         walletStore.refreshAllLiveData()
                     }
+                    host.syncHomeScreenWidget()
+                } else if (status is RegentsAuthStatus.SignedOut) {
                     host.syncHomeScreenWidget()
                 }
             }
@@ -177,7 +211,12 @@ class RegentsAppViewModel(
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
                 RegentsHttpFactory.setGlobalConnectionsPolicy(prefs.privacyState.allowedConnectionsPolicy)
-                val engageColdLaunchLock = !hasEvaluatedInitialAppLock && prefs.biometricAppLockEnabled
+                val requiresLock = prefs.biometricAppLockEnabled ||
+                    prefs.privacyState.isMasterEnabled ||
+                    prefs.privacyState.appSwitcherCurtain
+                val engageColdLaunchLock = !hasEvaluatedInitialAppLock &&
+                    requiresLock &&
+                    com.regentslabs.mobile.data.security.BiometricGate.isAvailable(container.application)
                 hasEvaluatedInitialAppLock = true
                 _uiState.update { state ->
                     state.copy(
@@ -243,17 +282,33 @@ class RegentsAppViewModel(
             container.database.chatThreadDao().observeAll().collect { entities ->
                 val decrypted = withContext(Dispatchers.Default) {
                     entities.mapNotNull { entity ->
+                        if (chatStore.isThreadDeleted(entity.id)) return@mapNotNull null
                         val plain = container.secureVaultStore.decryptBlob(entity.encryptedPayload, "chat:${entity.id}")
                             ?: return@mapNotNull null
                         runCatching { host.json.decodeFromString<ChatThread>(plain) }.getOrNull()
                     }
                 }
+                // P7: Sweep stale `isStreaming == true` messages left behind by process death so bubbles never hang on "Thinking...".
+                val streamingIdNow = chatStore.activeStreamingThreadId
+                val cleaned = decrypted.map { thread ->
+                    if (thread.id != streamingIdNow && thread.messages.any { it.isStreaming }) {
+                        val fixed = thread.copy(
+                            messages = thread.messages.map { m ->
+                                if (m.isStreaming) m.copy(isStreaming = false, wasStopped = true) else m
+                            }
+                        )
+                        viewModelScope.launch { chatStore.persistThread(fixed) }
+                        fixed
+                    } else {
+                        thread
+                    }
+                }
                 _uiState.update { state ->
                     val streamingId = chatStore.activeStreamingThreadId
-                    val merged = if (streamingId != null) {
+                    val merged = if (streamingId != null && !chatStore.isThreadDeleted(streamingId)) {
                         val inMemoryStreaming = state.threads.firstOrNull { it.id == streamingId }
                         if (inMemoryStreaming != null) {
-                            val replaced = decrypted.map { dbThread ->
+                            val replaced = cleaned.map { dbThread ->
                                 if (dbThread.id == streamingId && inMemoryStreaming.updatedAtEpochMs >= dbThread.updatedAtEpochMs) {
                                     inMemoryStreaming
                                 } else {
@@ -262,10 +317,10 @@ class RegentsAppViewModel(
                             }
                             if (replaced.any { it.id == streamingId }) replaced else listOf(inMemoryStreaming) + replaced
                         } else {
-                            decrypted
+                            cleaned
                         }
                     } else {
-                        decrypted
+                        cleaned
                     }
                     val resolvedList = if (merged.isEmpty()) listOf(chatStore.createDefaultThread(state.preferences)) else merged
                     val activeId = state.activeThreadId?.takeIf { id -> resolvedList.any { it.id == id } }
@@ -297,6 +352,10 @@ class RegentsAppViewModel(
                     .map { container.onDeviceInferenceEngine.inspectState(it) }
             }
             chatStore.hydrateOfflineOutbox()
+            // P16: Drain any queued offline prompts if the app launches already online.
+            if (_uiState.value.networkStatus.isOnline) {
+                chatStore.drainOfflineOutboxIfOnline()
+            }
             _uiState.update {
                 it.copy(
                     veniceKeySaved = veniceSet,
@@ -400,6 +459,7 @@ class RegentsAppViewModel(
         }
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
+    fun stopLanDiscovery() = cloakStore.stopLanDiscovery()
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
     fun refreshCloakModels() = cloakStore.refreshCloakModels()
     fun selectCloakMeshModel(modelId: String?) = cloakStore.selectCloakMeshModel(modelId)
@@ -422,13 +482,15 @@ class RegentsAppViewModel(
     // --- Preferences & Keystore Settings ---
 
     fun setMasterPrivacyEnabled(enabled: Boolean) {
-        val next = _uiState.value.preferences.privacyState.withMasterEnabled(enabled)
-        viewModelScope.launch { container.preferencesRepository.setPrivacyState(next) }
+        viewModelScope.launch {
+            container.preferencesRepository.updatePrivacyState { it.withMasterEnabled(enabled) }
+        }
     }
 
     fun setPrivacySubsystem(subsystem: RegentPrivacySubsystem, enabled: Boolean) {
-        val next = _uiState.value.preferences.privacyState.withSubsystem(subsystem, enabled)
-        viewModelScope.launch { container.preferencesRepository.setPrivacyState(next) }
+        viewModelScope.launch {
+            container.preferencesRepository.updatePrivacyState { it.withSubsystem(subsystem, enabled) }
+        }
     }
 
     fun setPrivacyShieldEnabled(enabled: Boolean) {
@@ -448,6 +510,10 @@ class RegentsAppViewModel(
     }
 
     fun setBiometricAppLock(enabled: Boolean) {
+        if (enabled && !com.regentslabs.mobile.data.security.BiometricGate.isAvailable(container.application)) {
+            host.postSnackbar("Set up a biometric or device screen lock in Android Settings before enabling App Lock.")
+            return
+        }
         viewModelScope.launch {
             container.preferencesRepository.setBiometricAppLock(enabled)
             if (!enabled) {
@@ -466,6 +532,13 @@ class RegentsAppViewModel(
     }
 
     fun setActiveRouteAndModel(route: InferenceRoute, modelId: String) {
+        val wasLocal = !_uiState.value.preferences.activeRoute.isCloud
+        val switchingToCloudWithFiles = wasLocal && route.isCloud && _uiState.value.pendingAttachments.isNotEmpty()
+        if (switchingToCloudWithFiles) {
+            // P11: Never silently carry files attached on a local route over to a cloud route.
+            _uiState.update { it.copy(pendingAttachments = emptyList()) }
+            host.postSnackbar("Cleared local attachments before switching to ${route.displayName}")
+        }
         viewModelScope.launch { container.preferencesRepository.setActiveRouteAndModel(route, modelId) }
     }
 
@@ -497,23 +570,39 @@ class RegentsAppViewModel(
 
     fun saveVeniceApiKey(apiKey: String) {
         viewModelScope.launch {
-            container.secureVaultStore.putSecret(SecureVaultStore.KEY_VENICE_API_KEY, apiKey)
-            _uiState.update { it.copy(veniceKeySaved = true) }
-            host.postSnackbar("Venice API key sealed in Android Keystore")
-            walletStore.refreshCloudStatus()
+            runCatching {
+                container.secureVaultStore.putSecret(SecureVaultStore.KEY_VENICE_API_KEY, apiKey)
+            }.onSuccess {
+                _uiState.update { it.copy(veniceKeySaved = true) }
+                host.postSnackbar("Venice API key sealed in Android Keystore")
+                walletStore.refreshCloudStatus()
+            }.onFailure { err ->
+                host.postSnackbar("Could not seal Venice API key: ${err.message ?: "Keystore unavailable"}")
+            }
         }
     }
 
     fun saveBoundlessConfig(gatewayUrl: String, apiKey: String) {
         viewModelScope.launch {
-            if (gatewayUrl.startsWith("https://", ignoreCase = true)) {
-                container.preferencesRepository.setBoundlessGatewayUrl(gatewayUrl)
+            val trimmedUrl = gatewayUrl.trim()
+            if (trimmedUrl.isNotEmpty() && !trimmedUrl.startsWith("https://", ignoreCase = true)) {
+                host.postSnackbar("Boundless gateway URL must start with https://")
+                return@launch
             }
-            if (apiKey.isNotBlank()) {
-                container.secureVaultStore.putSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY, apiKey)
-                _uiState.update { it.copy(boundlessKeySaved = true) }
+            val result = runCatching {
+                if (trimmedUrl.isNotEmpty()) {
+                    container.preferencesRepository.setBoundlessGatewayUrl(trimmedUrl)
+                }
+                if (apiKey.isNotBlank()) {
+                    container.secureVaultStore.putSecret(SecureVaultStore.KEY_BOUNDLESS_API_KEY, apiKey)
+                    _uiState.update { it.copy(boundlessKeySaved = true) }
+                }
             }
-            host.postSnackbar("Boundless MPP settings saved")
+            if (result.isSuccess) {
+                host.postSnackbar("Boundless MPP settings saved")
+            } else {
+                host.postSnackbar("Could not save Boundless settings: ${result.exceptionOrNull()?.message ?: "Storage error"}")
+            }
         }
     }
 

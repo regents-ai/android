@@ -302,7 +302,9 @@ fun RegentsRootApp(
                             onOpenAddAgentAddress = { viewModel.openModal(ActiveModalSheet.AddAgentAddress) },
                             onOpenGlobalGuardrails = { viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(null)) },
                             onRefreshRequests = viewModel::refreshAllLiveData,
-                            onOpenSettings = { backStack.add(RegentsNavKey.Settings) },
+                            onOpenSettings = {
+                                if (backStack.lastOrNull() != RegentsNavKey.Settings) backStack.add(RegentsNavKey.Settings)
+                            },
                             onOpenHelp = { openHelpFor() },
                         )
                     }
@@ -405,9 +407,13 @@ fun RegentsRootApp(
                                         onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                                         onOpenConnectedVaults = { viewModel.openModal(ActiveModalSheet.ConnectedVaults) },
                                         onOpenVeniceTopUp = { viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.VeniceTopUp)) },
-                                        onOpenFullActivity = { backStack.add(RegentsNavKey.UnifiedActivity) },
+                                        onOpenFullActivity = {
+                                            if (backStack.lastOrNull() != RegentsNavKey.UnifiedActivity) backStack.add(RegentsNavKey.UnifiedActivity)
+                                        },
                                         onOpenCloakHandoff = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
-                                        onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
+                                        onOpenGuardian = {
+                                            if (backStack.lastOrNull() != RegentsNavKey.GuardianVault) backStack.add(RegentsNavKey.GuardianVault)
+                                        },
                                         onToggleCloakAppsPaused = viewModel::setCloakAppsPaused,
                                         onRefillCloakTarget = viewModel::openCloakRefill,
                                         onSelectCloakApproval = { app ->
@@ -420,7 +426,7 @@ fun RegentsRootApp(
                                     2 -> AgentsTabScreen(
                                         isSignedIn = state.isSignedIn,
                                         agents = state.agents,
-                                        globalSpendPolicy = state.globalSpendPolicy,
+                                        globalSpendPolicy = state.globalSpendPolicy ?: com.regentslabs.mobile.core.model.RegentSpendPolicy(),
                                         agentPolicies = state.agentPolicies,
                                         pairedCloak = state.preferences.pairedCloakDevice,
                                         writingOrdersCount = state.writingOrders.size,
@@ -443,11 +449,11 @@ fun RegentsRootApp(
                                         onDeleteAgent = viewModel::deleteAgent,
                                         onOpenScreenshotSearch = {
                                             viewModel.refreshScreenshotFolders()
-                                            backStack.add(RegentsNavKey.ScreenshotSearch)
+                                            if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
                                         },
                                         onOpenWritingTraining = {
                                             viewModel.refreshWritingOrders()
-                                            backStack.add(RegentsNavKey.WritingTraining)
+                                            if (backStack.lastOrNull() != RegentsNavKey.WritingTraining) backStack.add(RegentsNavKey.WritingTraining)
                                         },
                                         onOpenCloakOrTrio = {
                                             viewModel.openModal(
@@ -512,7 +518,9 @@ fun RegentsRootApp(
                                     onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
                                     onDeleteLocalModel = viewModel::deleteLocalModel,
                                     onClearDiagnostics = viewModel::clearExitDiagnostics,
-                                    onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
+                                    onOpenGuardian = {
+                                        if (backStack.lastOrNull() != RegentsNavKey.GuardianVault) backStack.add(RegentsNavKey.GuardianVault)
+                                    },
                                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                                     onOpenAccountDetail = { viewModel.openModal(ActiveModalSheet.AccountDetail) },
                                     onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
@@ -618,7 +626,10 @@ fun RegentsRootApp(
                 ActiveModalSheet.UniversalScanner -> UniversalQrScannerSheet(
                     onPayloadScanned = viewModel::handleQrOrDeepLink,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
-                    onDismiss = viewModel::dismissModal,
+                    onDismiss = {
+                        viewModel.stopLanDiscovery()
+                        viewModel.dismissModal()
+                    },
                 )
 
                 ActiveModalSheet.CommandPalette -> RegentCommandPaletteSheet(
@@ -627,7 +638,11 @@ fun RegentsRootApp(
                             viewModel.openModal(ActiveModalSheet.UniversalScanner)
                         })
                         add(CommandPaletteAction("send", "Send Base USDC", "Slide-to-Sign ERC-20 transfer on Base 8453", "Wallet", Icons.Rounded.Payments) {
-                            viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
+                            if (state.isSignedIn) {
+                                viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
+                            } else {
+                                viewModel.openModal(ActiveModalSheet.SignIn)
+                            }
                         })
                         add(CommandPaletteAction("trio", "Connect Phone, Desktop & Web", "3-step guide to pair Cloak Desktop and regents.sh", "Guide", Icons.Rounded.Devices) {
                             viewModel.openModal(ActiveModalSheet.TrioSetup)
@@ -640,13 +655,13 @@ fun RegentsRootApp(
                         })
                         add(CommandPaletteAction("screenshots", "Cloak Screenshot Search", "Search local desktop screenshots privately", "Cloak", Icons.Rounded.ImageSearch) {
                             viewModel.refreshScreenshotFolders()
-                            backStack.add(RegentsNavKey.ScreenshotSearch)
+                            if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
                         })
                         add(CommandPaletteAction("guardian", "Cloak Vault Guardian", "Verify, sync & export .cloakvault QR offline", "Security", Icons.Rounded.Shield) {
-                            backStack.add(RegentsNavKey.GuardianVault)
+                            if (backStack.lastOrNull() != RegentsNavKey.GuardianVault) backStack.add(RegentsNavKey.GuardianVault)
                         })
                         add(CommandPaletteAction("settings", "Settings & Privacy", "4-shield Privacy Mode, Keystore keys & memory", "System", Icons.Rounded.Settings) {
-                            backStack.add(RegentsNavKey.Settings)
+                            if (backStack.lastOrNull() != RegentsNavKey.Settings) backStack.add(RegentsNavKey.Settings)
                         })
                         add(CommandPaletteAction("help", "Help & Send Feedback", "Guide for this view + direct feedback & screenshot", "System", Icons.AutoMirrored.Rounded.HelpOutline) {
                             openHelpFor()
@@ -719,11 +734,14 @@ fun RegentsRootApp(
                     onPullTranscript = viewModel::pullCloakTranscript,
                     onOpenScreenshotSearch = {
                         viewModel.refreshScreenshotFolders()
-                        backStack.add(RegentsNavKey.ScreenshotSearch)
+                        if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
                     },
                     onUnpair = viewModel::unpairCloakDesktop,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
-                    onDismiss = viewModel::dismissModal,
+                    onDismiss = {
+                        viewModel.stopLanDiscovery()
+                        viewModel.dismissModal()
+                    },
                 )
 
                 ActiveModalSheet.InferenceInspector -> state.telemetry?.let { tel ->
@@ -839,7 +857,10 @@ fun RegentsRootApp(
                         viewModel.setDismissedTrioSetupGuide(dismissed = dismissed, notify = !dismissed)
                     },
                     onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
-                    onDismiss = viewModel::dismissModal,
+                    onDismiss = {
+                        viewModel.stopLanDiscovery()
+                        viewModel.dismissModal()
+                    },
                 )
 
                 ActiveModalSheet.AccountDetail -> RegentsAccountDetailSheet(
@@ -870,7 +891,9 @@ fun RegentsRootApp(
                 )
 
                 is ActiveModalSheet.AgentSpendPolicy -> {
-                    val policy = modal.agent?.id?.let { state.agentPolicies[it] } ?: state.globalSpendPolicy
+                    val policy = modal.agent?.id?.let { state.agentPolicies[it] }
+                        ?: state.globalSpendPolicy
+                        ?: com.regentslabs.mobile.core.model.RegentSpendPolicy()
                     AgentSpendPolicySheet(
                         agent = modal.agent,
                         currentPolicy = policy,
@@ -916,7 +939,18 @@ fun RegentsRootApp(
             }
 
             if (state.isAppLocked) {
-                RegentPrivacyCurtain(onUnlock = { viewModel.unlockAppWithBiometrics(activity) })
+                // M7: Full-screen Dialog window covers open ModalBottomSheets and isolates TalkBack/accessibility focus.
+                androidx.compose.ui.window.Dialog(
+                    onDismissRequest = {},
+                    properties = androidx.compose.ui.window.DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        decorFitsSystemWindows = false,
+                    ),
+                ) {
+                    RegentPrivacyCurtain(onUnlock = { viewModel.unlockAppWithBiometrics(activity) })
+                }
             }
 
             if (BuildConfig.DEBUG) {

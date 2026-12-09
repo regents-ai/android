@@ -68,11 +68,16 @@ private data class PendingCloudTurn(
 class ChatStore(
     private val host: RegentsStoreHost,
 ) {
-    private val redactionMap = RedactionMap()
+    private val threadRedactionMaps = java.util.concurrent.ConcurrentHashMap<String, RedactionMap>()
+    private val deletedThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val outboxDrainInFlight = AtomicBoolean(false)
     private var streamingJob: Job? = null
     private var modelDownloadJob: Job? = null
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
+    private var pendingTripwireQueuedPrompt: QueuedOfflinePrompt? = null
+
+    private fun redactionMapFor(threadId: String): RedactionMap =
+        threadRedactionMaps.computeIfAbsent(threadId) { RedactionMap() }
 
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
@@ -163,8 +168,8 @@ class ChatStore(
             )
             executePreparedTurn(
                 rawPrompt = item.rawPrompt,
-                outboundText = item.rawPrompt,
-                attachments = emptyList(),
+                outboundText = buildCombinedPromptText(item.rawPrompt, item.attachments),
+                attachments = item.attachments,
                 redactionCount = 0,
                 preparedCloud = null,
                 routeOverride = InferenceRoute.ON_DEVICE,
@@ -191,6 +196,8 @@ class ChatStore(
                         streamingJob?.join()
                     }
                     if (!host.state.networkStatus.isOnline) break
+                    // Re-check queue membership after waiting so Run Local / Discard taps are strictly honored (P6).
+                    if (host.state.queuedOfflinePrompts.none { it.id == nextItem.id }) continue
 
                     host.container.notificationCoordinator.updateOfflineOutboxSync(completed, total)
                     val remaining = host.state.queuedOfflinePrompts.filterNot { it.id == nextItem.id }
@@ -200,7 +207,11 @@ class ChatStore(
                     }
                     persistOfflineOutbox(remaining)
 
-                    dispatchQueuedCloudPrompt(nextItem)
+                    val dispatched = dispatchQueuedCloudPrompt(nextItem)
+                    if (!dispatched) {
+                        // Blocked by Secret Tripwire or awaiting Pre-Send Cloud Review: stop draining and don't count as synced.
+                        break
+                    }
                     streamingJob?.join()
                     completed++
                     host.container.notificationCoordinator.updateOfflineOutboxSync(completed, total)
@@ -215,31 +226,108 @@ class ChatStore(
         }
     }
 
-    private fun dispatchQueuedCloudPrompt(item: QueuedOfflinePrompt) {
+    private fun buildCombinedPromptText(rawPrompt: String, attachments: List<ChatAttachment>): String = buildString {
+        append(rawPrompt)
+        attachments.forEach {
+            append("\n\n[File: ${it.fileName}]\n")
+            append(it.extractedText)
+        }
+    }
+
+    private fun buildCloudWireHistory(
+        thread: ChatThread,
+        route: InferenceRoute,
+        shieldEnabled: Boolean,
+        customEntities: List<String>,
+        threadMap: RedactionMap,
+        maxTurns: Int,
+        presetPrompt: String,
+        outboundText: String,
+    ): Triple<List<CloudWireMessage>, Int, Int> {
+        var excludedLocalTurnCount = 0
+        val recent = thread.messages.takeLast(24)
+        val kept = mutableListOf<ChatMessage>()
+        var idx = 0
+        while (idx < recent.size) {
+            val msg = recent[idx]
+            if (msg.role == ChatRole.USER && idx + 1 < recent.size && recent[idx + 1].role == ChatRole.ASSISTANT) {
+                val reply = recent[idx + 1]
+                val replyRoute = reply.route
+                if (replyRoute != null && !replyRoute.isCloud) {
+                    excludedLocalTurnCount++
+                    idx += 2
+                    continue
+                }
+                kept += msg
+                kept += reply
+                idx += 2
+            } else {
+                val msgRoute = msg.route
+                if (msgRoute == null || msgRoute.isCloud) kept += msg
+                idx++
+            }
+        }
+        // maxTurns counts user+assistant turns (2 messages per turn).
+        val cappedHistory = kept.takeLast(maxTurns * 2)
+        val wireMessages = buildList {
+            if (route.isCloud) {
+                val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
+                add(CloudWireMessage("0-system", "system", cloudSystem))
+            }
+            cappedHistory.forEachIndexed { i, m ->
+                // P1: ALWAYS re-redact EVERY history message (user + assistant, including previously restored replies
+                // or turns typed before new custom entities were added) through the thread's RedactionMap before egress.
+                val baseText = if (route.isCloud && m.redactedOutboundContent != null) m.redactedOutboundContent!! else m.content
+                val safeContent = if (route.isCloud && shieldEnabled) {
+                    threadMap.redact(baseText, customEntities).redactedText
+                } else {
+                    baseText
+                }
+                add(CloudWireMessage("${i + 1}-${m.role.name.lowercase()}", if (m.role == ChatRole.USER) "user" else "assistant", safeContent))
+            }
+            add(CloudWireMessage("final-user", "user", outboundText))
+        }
+        return Triple(wireMessages, cappedHistory.size / 2, excludedLocalTurnCount)
+    }
+
+    /** Returns true if the queued prompt was dispatched immediately, false if paused for Tripwire or Cloud Review. */
+    private fun dispatchQueuedCloudPrompt(
+        item: QueuedOfflinePrompt,
+        allowTripwireOverride: Boolean = false,
+    ): Boolean {
         val state = host.state
         val prefs = state.preferences
-        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
-        val decision = PrivacyShieldPolicy.prepareOutbound(
-            rawText = item.rawPrompt,
-            redactionMap = redactionMap,
-            isCloudRoute = item.route.isCloud,
-            privacyShieldEnabled = shieldEnabled,
-            customEntities = prefs.customPrivateEntities,
-            allowTripwireOverride = false,
-        )
-        if (decision is PrivacyShieldPolicy.OutboundDecision.BlockedByTripwire) {
-            host.updateState { it.copy(pendingTripwireHits = decision.hits) }
-            return
-        }
-        val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
         val activeThread = state.threads.firstOrNull { it.id == item.threadId }
             ?: state.activeThread
             ?: createDefaultThread(prefs)
+        val threadMap = redactionMapFor(activeThread.id)
+        val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
+        val combined = buildCombinedPromptText(item.rawPrompt, item.attachments)
+        val decision = PrivacyShieldPolicy.prepareOutbound(
+            rawText = combined,
+            redactionMap = threadMap,
+            isCloudRoute = item.route.isCloud,
+            privacyShieldEnabled = shieldEnabled,
+            customEntities = prefs.customPrivateEntities,
+            allowTripwireOverride = allowTripwireOverride,
+        )
+        if (decision is PrivacyShieldPolicy.OutboundDecision.BlockedByTripwire) {
+            pendingTripwireQueuedPrompt = item
+            host.updateState { it.copy(pendingTripwireHits = decision.hits) }
+            return false
+        }
+        pendingTripwireQueuedPrompt = null
+        val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
         val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
-        val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
-        val wireMessages = listOf(
-            CloudWireMessage("0-system", "system", cloudSystem),
-            CloudWireMessage("final-user", "user", ready.outboundText),
+        val (wireMessages, priorTurns, excludedLocalTurns) = buildCloudWireHistory(
+            thread = activeThread,
+            route = item.route,
+            shieldEnabled = shieldEnabled,
+            customEntities = prefs.customPrivateEntities,
+            threadMap = threadMap,
+            maxTurns = state.networkStatus.posture.maxCloudHistoryTurns,
+            presetPrompt = presetPrompt,
+            outboundText = ready.outboundText,
         )
         val preparedCloud = if (item.route.isCloud) {
             PreparedCloudRequest.build(
@@ -248,39 +336,72 @@ class ChatStore(
                 modelName = item.modelId,
                 wireMessages = wireMessages,
                 outgoingText = ready.outboundText,
-                redactionEntries = redactionMap.snapshot(),
-                priorTurnCount = 0,
-                excludedLocalTurnCount = 0,
+                redactionEntries = threadMap.snapshot(),
+                priorTurnCount = priorTurns,
+                excludedLocalTurnCount = excludedLocalTurns,
             )
         } else null
+        // P5: Honor Review Before Cloud Send on reconnect-dispatched queued prompts too.
+        if (item.route.isCloud && prefs.reviewBeforeCloudSend && preparedCloud != null) {
+            pendingReviewedCloudTurn = PendingCloudTurn(
+                prepared = preparedCloud,
+                rawPrompt = item.rawPrompt,
+                attachments = item.attachments,
+                redactionCount = ready.redactionCount,
+            )
+            host.updateState {
+                it.copy(
+                    pendingTripwireHits = null,
+                    redactionSnapshot = threadMap.snapshot(),
+                    activeModal = ActiveModalSheet.PreSendCloudReview(preparedCloud),
+                )
+            }
+            return false
+        }
         executePreparedTurn(
             rawPrompt = item.rawPrompt,
             outboundText = ready.outboundText,
-            attachments = emptyList(),
+            attachments = item.attachments,
             redactionCount = ready.redactionCount,
             preparedCloud = preparedCloud,
             routeOverride = item.route,
             modelIdOverride = item.modelId,
         )
+        return true
     }
 
     fun selectThread(threadId: String) {
-        redactionMap.clear()
-        host.updateState { it.copy(activeThreadId = threadId, redactionSnapshot = emptyList()) }
+        val snapshot = threadRedactionMaps[threadId]?.snapshot().orEmpty()
+        host.updateState { it.copy(activeThreadId = threadId, redactionSnapshot = snapshot) }
     }
 
     fun createNewThread() {
         host.scope.launch {
             val thread = createDefaultThread(host.state.preferences)
             persistThread(thread)
-            redactionMap.clear()
             host.updateState { it.copy(activeThreadId = thread.id, redactionSnapshot = emptyList()) }
         }
     }
 
     fun deleteThread(threadId: String) {
+        deletedThreadIds.add(threadId)
+        threadRedactionMaps.remove(threadId)
+        if (activeStreamingThreadId == threadId) {
+            streamingJob?.cancel()
+            streamingJob = null
+            activeStreamingThreadId = null
+            _streamingOverlay.value = null
+            host.updateState { it.copy(isStreamingChat = false) }
+        }
+        host.updateState { state ->
+            val remaining = state.threads.filterNot { it.id == threadId }
+            val nextActive = if (state.activeThreadId == threadId) remaining.firstOrNull()?.id else state.activeThreadId
+            state.copy(threads = remaining, activeThreadId = nextActive)
+        }
         host.scope.launch { host.container.database.chatThreadDao().deleteById(threadId) }
     }
+
+    fun isThreadDeleted(threadId: String): Boolean = threadId in deletedThreadIds
 
     fun attachDocument(uri: Uri) {
         host.scope.launch {
@@ -302,44 +423,76 @@ class ChatStore(
     }
 
     fun dismissTripwireWarning() {
+        pendingTripwireQueuedPrompt = null
         host.updateState { it.copy(pendingTripwireHits = null) }
     }
 
-    fun stopChatStreaming() {
+    private fun finalizeActiveStreamingThreads(markStopped: Boolean): List<ChatThread> {
         val snapshot = _streamingOverlay.value
         streamingJob?.cancel()
         streamingJob = null
         activeStreamingThreadId = null
         _streamingOverlay.value = null
+        val changed = mutableListOf<ChatThread>()
         host.updateState { state ->
             state.copy(
                 isStreamingChat = false,
                 threads = state.threads.map { t ->
-                    t.copy(
-                        messages = t.messages.map { m ->
-                            if (m.isStreaming) {
-                                val partialText = if (snapshot != null && snapshot.messageId == m.id && snapshot.content.isNotBlank()) {
-                                    snapshot.content
+                    if (t.messages.none { it.isStreaming }) {
+                        t
+                    } else {
+                        val updated = t.copy(
+                            messages = t.messages.map { m ->
+                                if (m.isStreaming) {
+                                    val partialText = if (snapshot != null && snapshot.messageId == m.id && snapshot.content.isNotBlank()) {
+                                        snapshot.content
+                                    } else {
+                                        m.content
+                                    }
+                                    m.copy(
+                                        content = partialText,
+                                        reasoningContent = snapshot?.takeIf { it.messageId == m.id }?.reasoning ?: m.reasoningContent,
+                                        isStreaming = false,
+                                        wasStopped = markStopped || m.wasStopped,
+                                    )
                                 } else {
-                                    m.content
+                                    m
                                 }
-                                m.copy(
-                                    content = partialText,
-                                    reasoningContent = snapshot?.takeIf { it.messageId == m.id }?.reasoning ?: m.reasoningContent,
-                                    isStreaming = false,
-                                    wasStopped = true,
-                                )
-                            } else {
-                                m
-                            }
-                        }
-                    )
+                            },
+                            updatedAtEpochMs = System.currentTimeMillis(),
+                        )
+                        changed += updated
+                        updated
+                    }
                 },
             )
+        }
+        return changed
+    }
+
+    fun stopChatStreaming() {
+        val changed = finalizeActiveStreamingThreads(markStopped = true)
+        if (changed.isNotEmpty()) {
+            host.scope.launch {
+                changed.forEach { thread ->
+                    if (thread.id !in deletedThreadIds) {
+                        persistThread(thread)
+                    }
+                }
+            }
         }
     }
 
     fun sendChatPrompt(allowTripwireOverride: Boolean = false) {
+        // P13: If overriding a Tripwire block from a queued prompt, dispatch that queued prompt directly.
+        if (allowTripwireOverride && pendingTripwireQueuedPrompt != null) {
+            val queuedItem = pendingTripwireQueuedPrompt!!
+            pendingTripwireQueuedPrompt = null
+            host.updateState { it.copy(pendingTripwireHits = null) }
+            dispatchQueuedCloudPrompt(queuedItem, allowTripwireOverride = true)
+            return
+        }
+
         val state = host.state
         val rawPrompt = _composerText.value.trim()
         val attachments = state.pendingAttachments
@@ -353,18 +506,14 @@ class ChatStore(
             return
         }
 
-        val combinedForScan = buildString {
-            append(rawPrompt)
-            attachments.forEach {
-                append("\n\n[File: ${it.fileName}]\n")
-                append(it.extractedText)
-            }
-        }
+        val activeThread = state.activeThread ?: createDefaultThread(prefs)
+        val threadMap = redactionMapFor(activeThread.id)
+        val combinedForScan = buildCombinedPromptText(rawPrompt, attachments)
 
         val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
         val decision = PrivacyShieldPolicy.prepareOutbound(
             rawText = combinedForScan,
-            redactionMap = redactionMap,
+            redactionMap = threadMap,
             isCloudRoute = route.isCloud,
             privacyShieldEnabled = shieldEnabled,
             customEntities = prefs.customPrivateEntities,
@@ -377,11 +526,9 @@ class ChatStore(
         }
 
         val ready = decision as PrivacyShieldPolicy.OutboundDecision.Ready
-        val activeThread = state.activeThread ?: createDefaultThread(prefs)
         val networkPosture = state.networkStatus.posture
 
-        // Offline Resilience: never lose a cloud prompt on a plane, elevator, or subway tunnel.
-        // Seal into Tink-encrypted offline outbox for auto-sync on reconnect or 1-tap local execution.
+        // Offline Resilience: never lose a cloud prompt or its attachments on a plane, elevator, or subway tunnel.
         if (route.isCloud && !networkPosture.isOnline) {
             val queued = QueuedOfflinePrompt(
                 id = "q_${System.currentTimeMillis()}",
@@ -390,6 +537,7 @@ class ChatStore(
                 route = route,
                 modelId = prefs.activeModelId,
                 queuedAtEpochMs = System.currentTimeMillis(),
+                attachments = attachments,
             )
             _composerText.value = ""
             host.scope.launch {
@@ -407,51 +555,23 @@ class ChatStore(
             return
         }
 
-        // Build exact wire messages for cloud review & transmission:
-        // - NEVER sends USER.md or MEMORY.md to cloud!
-        // - Per-thread local-to-cloud privacy boundary: excludes prior local-only turns
-        // - Low-bandwidth compact context: trims history turns on constrained / 2G / satellite links
         val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
-        var excludedLocalTurnCount = 0
-        val cloudEligibleHistory = if (route.isCloud) {
-            val recent = activeThread.messages.takeLast(12)
-            val kept = mutableListOf<ChatMessage>()
-            var idx = 0
-            while (idx < recent.size) {
-                val msg = recent[idx]
-                if (msg.role == ChatRole.USER && idx + 1 < recent.size && recent[idx + 1].role == ChatRole.ASSISTANT) {
-                    val reply = recent[idx + 1]
-                    val replyRoute = reply.route
-                    if (replyRoute != null && !replyRoute.isCloud) {
-                        excludedLocalTurnCount++
-                        idx += 2
-                        continue
-                    }
-                    kept += msg
-                    kept += reply
-                    idx += 2
-                } else {
-                    val msgRoute = msg.route
-                    if (msgRoute == null || msgRoute.isCloud) kept += msg
-                    idx++
-                }
-            }
-            kept.takeLast(networkPosture.maxCloudHistoryTurns)
+        val (wireMessages, priorTurnCount, excludedLocalTurnCount) = if (route.isCloud) {
+            buildCloudWireHistory(
+                thread = activeThread,
+                route = route,
+                shieldEnabled = shieldEnabled,
+                customEntities = prefs.customPrivateEntities,
+                threadMap = threadMap,
+                maxTurns = networkPosture.maxCloudHistoryTurns,
+                presetPrompt = presetPrompt,
+                outboundText = ready.outboundText,
+            )
         } else {
-            activeThread.messages.takeLast(8)
-        }
-
-        val wireMessages = buildList {
-            if (route.isCloud) {
-                val cloudSystem = presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." }
-                add(CloudWireMessage("0-system", "system", cloudSystem))
-            }
-            cloudEligibleHistory.forEachIndexed { idx, m ->
-                val redacted = m.redactedOutboundContent
-                val content = if (route.isCloud && redacted != null) redacted else m.content
-                add(CloudWireMessage("${idx + 1}-${m.role.name.lowercase()}", if (m.role == ChatRole.USER) "user" else "assistant", content))
-            }
-            add(CloudWireMessage("final-user", "user", ready.outboundText))
+            val localWire = activeThread.messages.takeLast(8).mapIndexed { i, m ->
+                CloudWireMessage("${i + 1}-${m.role.name.lowercase()}", if (m.role == ChatRole.USER) "user" else "assistant", m.content)
+            } + CloudWireMessage("final-user", "user", ready.outboundText)
+            Triple(localWire, activeThread.messages.size / 2, 0)
         }
 
         val preparedCloud = if (route.isCloud) {
@@ -461,8 +581,8 @@ class ChatStore(
                 modelName = prefs.activeModelId,
                 wireMessages = wireMessages,
                 outgoingText = ready.outboundText,
-                redactionEntries = redactionMap.snapshot(),
-                priorTurnCount = cloudEligibleHistory.size / 2,
+                redactionEntries = threadMap.snapshot(),
+                priorTurnCount = priorTurnCount,
                 excludedLocalTurnCount = excludedLocalTurnCount,
             )
         } else null
@@ -477,7 +597,7 @@ class ChatStore(
             host.updateState {
                 it.copy(
                     pendingTripwireHits = null,
-                    redactionSnapshot = redactionMap.snapshot(),
+                    redactionSnapshot = threadMap.snapshot(),
                     activeModal = ActiveModalSheet.PreSendCloudReview(preparedCloud),
                 )
             }
@@ -515,13 +635,16 @@ class ChatStore(
         routeOverride: InferenceRoute? = null,
         modelIdOverride: String? = null,
     ) {
-        val state = host.state
-        val prefs = state.preferences
+        // P8: Finalize and persist any prior active stream before starting a new answer so no bubble is stranded.
+        val finalizedPrior = finalizeActiveStreamingThreads(markStopped = true)
+        val freshState = host.state
+        val prefs = freshState.preferences
         val route = routeOverride ?: prefs.activeRoute
         val targetModelId = modelIdOverride ?: prefs.activeModelId
         val shieldEnabled = prefs.privacyShieldEnabled || prefs.privacyState.isMasterEnabled
-        val activeThread = state.activeThread ?: createDefaultThread(prefs)
-        val networkPosture = state.networkStatus.posture
+        val activeThread = freshState.activeThread ?: createDefaultThread(prefs)
+        val turnRedactionMap = redactionMapFor(activeThread.id)
+        val networkPosture = freshState.networkStatus.posture
         val effectiveCloudParams = prefs.inferenceParameters.copy(
             maxTokens = networkPosture.recommendedMaxOutputTokens(prefs.inferenceParameters.maxTokens),
         )
@@ -531,7 +654,7 @@ class ChatStore(
             it.copy(
                 pendingAttachments = emptyList(),
                 pendingTripwireHits = null,
-                redactionSnapshot = redactionMap.snapshot(),
+                redactionSnapshot = turnRedactionMap.snapshot(),
             )
         }
 
@@ -540,19 +663,19 @@ class ChatStore(
             id = "msg_u_$now",
             role = ChatRole.USER,
             content = rawPrompt.ifBlank { "Analyze attached document(s)." },
-            redactedOutboundContent = if (redactionCount > 0) outboundText else null,
+            redactedOutboundContent = if (route.isCloud && shieldEnabled) outboundText else null,
             redactionCount = redactionCount,
             attachments = attachments,
             createdAtEpochMs = now,
         )
 
         val toolSnapshot = RegentsToolContextSnapshot(
-            smartAccountAddress = state.smartAccountAddress,
-            smartAccountUsdc = state.smartAccountUsdc,
-            connectedVaults = state.connectedVaults,
-            agents = state.agents,
-            pendingRequests = state.paymentRequests,
-            spendPolicy = state.globalSpendPolicy,
+            smartAccountAddress = freshState.smartAccountAddress,
+            smartAccountUsdc = freshState.smartAccountUsdc,
+            connectedVaults = freshState.connectedVaults,
+            agents = freshState.agents,
+            pendingRequests = freshState.paymentRequests,
+            spendPolicy = freshState.globalSpendPolicy ?: com.regentslabs.mobile.core.model.RegentSpendPolicy(),
             hideBalances = prefs.privacyState.hideBalances,
         )
         val initialToolTraces = if (!route.isCloud) {
@@ -561,7 +684,12 @@ class ChatStore(
             emptyList()
         }
         val collectedToolTraces = initialToolTraces.toMutableList()
-        val cloudToolDefs = RegentsToolKind.entries.map { OpenAiToolDefinition(it.toolName, it.description) }
+        // P4: When Review Before Cloud Send is enabled, do not allow silent follow-up wallet tool rounds.
+        val cloudToolDefs = if (prefs.reviewBeforeCloudSend) {
+            emptyList()
+        } else {
+            RegentsToolKind.entries.map { OpenAiToolDefinition(it.toolName, it.description) }
+        }
 
         val assistantId = "msg_a_${now + 1}"
         val assistantPlaceholder = ChatMessage(
@@ -585,7 +713,6 @@ class ChatStore(
             updatedAtEpochMs = now,
         )
 
-        streamingJob?.cancel()
         activeStreamingThreadId = threadWithPending.id
         _streamingOverlay.value = StreamingMessageOverlay(
             threadId = threadWithPending.id,
@@ -608,6 +735,9 @@ class ChatStore(
         }
 
         streamingJob = host.scope.launch {
+            finalizedPrior.filter { it.id != threadWithPending.id && it.id !in deletedThreadIds }.forEach {
+                persistThread(it)
+            }
             persistThread(threadWithPending)
 
             val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
@@ -616,8 +746,8 @@ class ChatStore(
             } else {
                 val localSystem = buildString {
                     appendLine(presetPrompt.ifBlank { "You are Regents, a concise private AI assistant." })
-                    if (state.userMdContent.isNotBlank()) appendLine("User profile:\n${state.userMdContent.take(1_500)}")
-                    if (state.memoryMdContent.isNotBlank()) appendLine("Local notes:\n${state.memoryMdContent.take(1_500)}")
+                    if (freshState.userMdContent.isNotBlank()) appendLine("User profile:\n${freshState.userMdContent.take(1_500)}")
+                    if (freshState.memoryMdContent.isNotBlank()) appendLine("Local notes:\n${freshState.memoryMdContent.take(1_500)}")
                     if (initialToolTraces.isNotEmpty()) {
                         appendLine("Verified local Regents tool output:")
                         initialToolTraces.forEach { appendLine("- ${it.toolName}: ${it.resultSummary}") }
@@ -636,7 +766,7 @@ class ChatStore(
             var firstTokenMs: Long? = null
             var lastUiFlushMs = 0L
             val rawAccumulatedText = StringBuilder()
-            val streamingRestorer = redactionMap.createStreamingRestorer()
+            val streamingRestorer = turnRedactionMap.createStreamingRestorer()
             val accumulatedReasoning = StringBuilder()
             var promptTokens: Int? = null
             var completionTokens: Int? = null
@@ -677,6 +807,9 @@ class ChatStore(
                 val conversationMsgs = initialMessages.toMutableList()
                 for (round in 0..2) {
                     var pendingCalls: List<OpenAiToolCall> = emptyList()
+                    var roundPromptTokens: Int? = null
+                    var roundCompletionTokens: Int? = null
+                    var roundCostUsd: Double? = null
                     streamTurn(conversationMsgs).collect { chunk ->
                         if (chunk.reasoningDelta.isNotEmpty()) {
                             if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
@@ -691,10 +824,14 @@ class ChatStore(
                             flushOverlay(force = false)
                         }
                         if (chunk.completedToolCalls.isNotEmpty()) pendingCalls = chunk.completedToolCalls
-                        if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
-                        if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
-                        if (chunk.costUsd != null) costUsd = chunk.costUsd
+                        if (chunk.promptTokens != null) roundPromptTokens = chunk.promptTokens
+                        if (chunk.completionTokens != null) roundCompletionTokens = chunk.completionTokens
+                        if (chunk.costUsd != null) roundCostUsd = chunk.costUsd
                     }
+                    // P17: Accumulate token & cost metrics across all tool-loop rounds instead of overwriting.
+                    if (roundPromptTokens != null) promptTokens = (promptTokens ?: 0) + roundPromptTokens!!
+                    if (roundCompletionTokens != null) completionTokens = (completionTokens ?: 0) + roundCompletionTokens!!
+                    if (roundCostUsd != null) costUsd = (costUsd ?: 0.0) + roundCostUsd!!
                     flushOverlay(force = true)
                     if (pendingCalls.isEmpty() || round == 2) break
 
@@ -705,7 +842,7 @@ class ChatStore(
                         // Redact every cloud tool-loop output through PrivacyShieldPolicy before egress!
                         val safeToolContent = redactCloudToolOutput(
                             rawOutput = trace.resultSummary,
-                            redactionMap = redactionMap,
+                            redactionMap = turnRedactionMap,
                             shieldEnabled = shieldEnabled,
                             customEntities = prefs.customPrivateEntities,
                         )
@@ -716,7 +853,9 @@ class ChatStore(
                             content = safeToolContent,
                         )
                     }
-                    host.updateState { it.copy(redactionSnapshot = redactionMap.snapshot()) }
+                    if (host.state.activeThreadId == threadWithPending.id) {
+                        host.updateState { it.copy(redactionSnapshot = turnRedactionMap.snapshot()) }
+                    }
                     flushOverlay(force = true)
                 }
             }
@@ -784,11 +923,12 @@ class ChatStore(
             }
 
             suspend fun streamOnDeviceTier() {
-                val model = state.availableModels.firstOrNull {
+                val model = freshState.availableModels.firstOrNull {
                     it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                 } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
                 actualRoute = InferenceRoute.ON_DEVICE
                 actualModelId = model.id
+                usedCloudRedaction = false
                 host.container.onDeviceInferenceEngine.streamLocalReply(
                     model = model,
                     messages = openAiMessages,
@@ -810,7 +950,7 @@ class ChatStore(
             suspend fun escalateToShieldedCloud(cloudRoute: InferenceRoute) {
                 val decision = PrivacyShieldPolicy.prepareOutbound(
                     rawText = outboundText,
-                    redactionMap = redactionMap,
+                    redactionMap = turnRedactionMap,
                     isCloudRoute = true,
                     privacyShieldEnabled = shieldEnabled,
                     customEntities = prefs.customPrivateEntities,
@@ -837,7 +977,7 @@ class ChatStore(
                     modelName = cloudModelId,
                     wireMessages = cloudWire,
                     outgoingText = ready.outboundText,
-                    redactionEntries = redactionMap.snapshot(),
+                    redactionEntries = turnRedactionMap.snapshot(),
                     priorTurnCount = 0,
                     excludedLocalTurnCount = activeThread.messages.size / 2,
                 )
@@ -845,7 +985,9 @@ class ChatStore(
                 actualRoute = cloudRoute
                 actualModelId = cloudModelId
                 usedCloudRedaction = true
-                host.updateState { it.copy(redactionSnapshot = redactionMap.snapshot()) }
+                if (host.state.activeThreadId == threadWithPending.id) {
+                    host.updateState { it.copy(redactionSnapshot = turnRedactionMap.snapshot()) }
+                }
 
                 when (cloudRoute) {
                     InferenceRoute.VENICE_TEE -> {
@@ -885,7 +1027,7 @@ class ChatStore(
                     InferenceRoute.VENICE_TEE -> {
                         val auth = host.resolveVeniceAuth()
                             ?: throw IllegalStateException("Add a Venice API key in Settings or sign in with Privy for x402 wallet auth.")
-                        val selectedModel = state.availableModels.firstOrNull { it.id == targetModelId }
+                        val selectedModel = freshState.availableModels.firstOrNull { it.id == targetModelId }
                         val advertisedTools = if (selectedModel?.supportsTools == false) emptyList() else cloudToolDefs
                         runCloudToolLoop(openAiMessages, advertisedTools) { msgs ->
                             host.container.veniceClient.streamChat(
@@ -921,7 +1063,7 @@ class ChatStore(
                         val cloakToken = device?.let {
                             host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
                         }
-                        val onDeviceModel = state.availableModels.firstOrNull {
+                        val onDeviceModel = freshState.availableModels.firstOrNull {
                             it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                         } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
                         val onDeviceFile = host.container.onDeviceInferenceEngine.modelFile(onDeviceModel.id, onDeviceModel)
@@ -932,6 +1074,7 @@ class ChatStore(
                             route == InferenceRoute.CLOAK_DESKTOP && it != DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
                         }
 
+                        // P2: Local routes NEVER silently escalate to Venice/Boundless cloud without explicit user action.
                         val cascadePlan = HybridInferenceCascade.resolve(
                             HybridCascadeInput(
                                 preferredRoute = route,
@@ -947,13 +1090,11 @@ class ChatStore(
                                     ),
                                 onDeviceWeightsInstalled = onDeviceInstalled,
                                 onDeviceLoadGateClear = onDeviceGateClear,
-                                veniceConfigured = state.veniceKeySaved || host.resolveVeniceAuth() != null,
-                                boundlessConfigured = state.boundlessKeySaved,
-                                allowCloudEscalation = networkPosture.isOnline &&
-                                    !prefs.reviewBeforeCloudSend &&
-                                    prefs.privacyState.allowedConnectionsPolicy.allowsRemoteAi,
-                                isInternetOnline = state.networkStatus.isOnline,
-                                isLocalWiFiAvailable = state.networkStatus.isOnWifiOrEthernet,
+                                veniceConfigured = freshState.veniceKeySaved || host.resolveVeniceAuth() != null,
+                                boundlessConfigured = freshState.boundlessKeySaved,
+                                allowCloudEscalation = false,
+                                isInternetOnline = freshState.networkStatus.isOnline,
+                                isLocalWiFiAvailable = freshState.networkStatus.isOnWifiOrEthernet,
                             )
                         )
 
@@ -1010,10 +1151,23 @@ class ChatStore(
             }
 
             val rawReply = rawAccumulatedText.toString()
-            val restoredCount = redactionMap.snapshot().count { rawReply.contains(it.placeholder) }
-            val finalText = if (usedCloudRedaction) streamingRestorer.finish() else rawReply
+            val restoredCount = turnRedactionMap.snapshot().count { rawReply.contains(it.placeholder) }
+            // P12: Preserve any streamed local/cloud text even if a secondary step failed.
+            val finalText = if (usedCloudRedaction) {
+                streamingRestorer.finish().ifBlank { rawReply }
+            } else {
+                rawReply
+            }
             val finalReceipt = sentReceipt?.copy(restoredPlaceholderCount = restoredCount)
             val latency = System.currentTimeMillis() - startMs
+
+            // P15: If user deleted this thread mid-stream, do NOT resurrect it in memory or Room.
+            if (threadWithPending.id in deletedThreadIds) {
+                activeStreamingThreadId = null
+                _streamingOverlay.value = null
+                host.updateState { it.copy(isStreamingChat = false) }
+                return@launch
+            }
 
             val completedThread = (host.state.threads.firstOrNull { it.id == threadWithPending.id } ?: threadWithPending)
                 .let { t ->
@@ -1022,6 +1176,7 @@ class ChatStore(
                             if (m.id == assistantId) {
                                 m.copy(
                                     content = finalText.ifBlank { if (errorMsg != null) "Unable to complete request." else "" },
+                                    redactedOutboundContent = if (usedCloudRedaction) rawReply.takeIf { it.isNotBlank() } else null,
                                     reasoningContent = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
                                     route = actualRoute,
                                     modelId = actualModelId,
@@ -1048,7 +1203,9 @@ class ChatStore(
                     threads = current.threads.map { if (it.id == completedThread.id) completedThread else it },
                 )
             }
-            persistThread(completedThread)
+            if (completedThread.id !in deletedThreadIds) {
+                persistThread(completedThread)
+            }
         }
     }
 
@@ -1119,6 +1276,7 @@ class ChatStore(
                         statusText = progressState.statusLabel,
                     )
                 }
+                host.container.notificationCoordinator.clearModelDownloadProgress()
                 host.postSnackbar(
                     if (finalVerified) "Installed & verified $modelId locally"
                     else "Installed $modelId (warning: unverified checksum)"

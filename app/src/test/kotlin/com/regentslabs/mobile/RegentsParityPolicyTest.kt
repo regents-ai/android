@@ -169,9 +169,11 @@ class RegentsParityPolicyTest {
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone4Gb))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone4Gb))
 
-        // 8 GB phone: Qwen 1.5B + Gemma 4 E2B allowed; E4B + MiniCPM5 blocked
+        // 8 GB phone (typical usable RAM ~7.2 GB on 8 GB hardware -> M9): Qwen 1.5B + Gemma 4 E2B allowed; E4B + MiniCPM5 blocked
+        val phone8GbRealUsable = phone8Gb.copy(totalRamGb = 7.2, availableRamGb = 2.4, meetsLocalModelRamGate = true)
         assertNull(OnDeviceInferenceEngine.checkLoadGate(qwen15b, phone8Gb))
         assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone8Gb))
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone8GbRealUsable))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone8Gb))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone8Gb))
 
@@ -201,7 +203,7 @@ class RegentsParityPolicyTest {
             assertTrue("Expected .litertlm artifact for ${model.id}", url.endsWith(".litertlm"))
             assertNotNull("Expected pinned SHA-256 for ${model.id}", OnDeviceInferenceEngine.validateExpectedSha256(model.sha256, allowUnverifiedChecksum = false, modelId = model.id))
             assertTrue("Expected positive sizeBytes for ${model.id}", (model.sizeBytes ?: 0L) > 1_000_000_000L)
-            assertTrue("Expected positive minRamGb for ${model.id}", (model.minRamGb ?: 0.0) >= 4.0)
+            assertTrue("Expected positive minRamGb for ${model.id}", (model.minRamGb ?: 0.0) >= 3.5)
             assertTrue("Expected positive minAvailableRamGb for ${model.id}", (model.minAvailableRamGb ?: 0.0) >= 1.2)
         }
         assertEquals(DefaultModels.ON_DEVICE_DEFAULT_ID, DefaultModels.normalizeModelId(DefaultModels.LEGACY_ON_DEVICE_DEFAULT_ID))

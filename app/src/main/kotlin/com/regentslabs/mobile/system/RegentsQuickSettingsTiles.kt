@@ -41,21 +41,34 @@ class RegentsPrivacyTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val scope = tileScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { tileScope = it }
-        scope.launch {
-            val container = (application as? RegentsApplication)?.container ?: return@launch
-            val current = container.preferencesRepository.preferences.first()
-            val nextEnabled = !current.privacyState.isMasterEnabled
-            val updated = current.privacyState.withMasterEnabled(nextEnabled)
-            container.preferencesRepository.setPrivacyState(updated)
-            RegentsHttpFactory.setGlobalConnectionsPolicy(updated.allowedConnectionsPolicy)
-            RegentsWalletWidgetProvider.updateSnapshot(
-                context = applicationContext,
-                formattedBalance = if (updated.maskWidgets) "" else "Base USDC",
-                maskWidgets = updated.maskWidgets,
-                pendingApprovals = 0,
-            )
-            applyTileState(isActive = updated.isMasterEnabled, activeCount = updated.activeCount)
+        // S8: Require unlocking the device before toggling Privacy Mode from the Quick Settings shade.
+        unlockAndRun {
+            val scope = tileScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { tileScope = it }
+            scope.launch {
+                val container = (application as? RegentsApplication)?.container ?: return@launch
+                // S7: Atomic updatePrivacyState so rapid consecutive switches never race.
+                val updated = container.preferencesRepository.updatePrivacyState { current ->
+                    current.withMasterEnabled(!current.isMasterEnabled)
+                }
+                RegentsHttpFactory.setGlobalConnectionsPolicy(updated.allowedConnectionsPolicy)
+                // S8: Preserve real cached balance & pending approval count from encrypted wallet snapshot instead of fake strings.
+                val cachedSnapshot = runCatching {
+                    val raw = container.secureVaultStore.getSecret(
+                        com.regentslabs.mobile.data.security.SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT
+                    ) ?: return@runCatching null
+                    com.regentslabs.mobile.core.network.RegentsJson.default
+                        .decodeFromString<com.regentslabs.mobile.core.model.OfflineWalletSnapshot>(raw)
+                }.getOrNull()
+                val formattedBal = cachedSnapshot?.smartAccountUsdc?.formattedDollars() ?: "$0.00"
+                val pendingCount = cachedSnapshot?.paymentRequests?.count { it.isWaiting } ?: 0
+                RegentsWalletWidgetProvider.updateSnapshot(
+                    context = applicationContext,
+                    formattedBalance = formattedBal,
+                    maskWidgets = updated.maskWidgets,
+                    pendingApprovals = pendingCount,
+                )
+                applyTileState(isActive = updated.isMasterEnabled, activeCount = updated.activeCount)
+            }
         }
     }
 

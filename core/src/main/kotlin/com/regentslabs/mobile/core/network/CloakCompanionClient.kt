@@ -101,11 +101,24 @@ class CloakCompanionClient(
         bonjourServiceName: String? = null,
         platform: String? = null,
         mobileDeviceName: String = "Regents Android",
+        devicePublicKeySpkiB64: String? = null,
     ): PairResult {
         val generatedToken = generateDeviceBearerToken()
         @Serializable
-        data class PairBody(val name: String, val token: String)
-        val pairBody = json.encodeToString(PairBody(name = mobileDeviceName, token = generatedToken))
+        data class PairBody(
+            val name: String,
+            val token: String,
+            val publicKey: String? = null,
+            val publicKeyAlgorithm: String? = null,
+        )
+        val pairBody = RegentsJson.omitNulls.encodeToString(
+            PairBody(
+                name = mobileDeviceName,
+                token = generatedToken,
+                publicKey = devicePublicKeySpkiB64,
+                publicKeyAlgorithm = if (devicePublicKeySpkiB64 != null) "ecdsa-p256-spki-b64" else null,
+            )
+        )
 
         executeWithFailover(
             lanEndpoint = endpointUrl,
@@ -116,6 +129,8 @@ class CloakCompanionClient(
             bodyJson = pairBody,
             requireHmacSignature = false,
             allowAccepted202 = true,
+            expectedFingerprint = fingerprint,
+            extraHeaders = devicePublicKeySpkiB64?.let { mapOf("X-Cloak-Device-PubKey" to it) }.orEmpty(),
         )
 
         val (statusCode, rawDevice, transport) = executeWithFailoverDetailed(
@@ -126,6 +141,7 @@ class CloakCompanionClient(
             bearerToken = generatedToken,
             requireHmacSignature = false,
             allowAccepted202 = true,
+            expectedFingerprint = fingerprint,
         )
 
         @Serializable
@@ -288,7 +304,8 @@ class CloakCompanionClient(
             path = "/v1/approvals/pending",
             method = "GET",
             bearerToken = bearerToken,
-            requireHmacSignature = false,
+            requireHmacSignature = true,
+            expectedFingerprint = device.fingerprint,
         )
         val list = runCatching { json.decodeFromString<CloakPendingApprovalsResponse>(raw).approvals }
             .getOrElse { json.decodeFromString<List<CloakPendingApproval>>(raw) }
@@ -310,15 +327,23 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             bodyJson = json.encodeToString(decision),
             requireHmacSignature = false,
+            expectedFingerprint = device.fingerprint,
+            extraHeaders = decision.publicKey?.let { mapOf("X-Cloak-Device-PubKey" to it) }.orEmpty(),
         )
-        return runCatching { json.decodeFromString<CloakRemoteApprovalDecisionResponse>(raw) }
-            .getOrElse {
-                CloakRemoteApprovalDecisionResponse(
-                    id = validApprovalId,
-                    status = decision.decision,
-                    biometricVerified = decision.biometricVerified,
-                )
+        // Never fabricate approval success if the desktop returned an unparseable or rejected reply.
+        val parsed = runCatching { json.decodeFromString<CloakRemoteApprovalDecisionResponse>(raw) }
+            .getOrElse { err ->
+                throw IOException("Cloak Desktop returned an unreadable approval reply: ${err.message}", err)
             }
+        val expectedStatus = decision.decision.trim().lowercase(Locale.US)
+        val actualStatus = parsed.status.trim().lowercase(Locale.US)
+        if (actualStatus != expectedStatus && actualStatus != "ok" && actualStatus != "accepted") {
+            throw IOException(
+                parsed.message?.takeIf { it.isNotBlank() }
+                    ?: "Cloak Desktop did not accept '$expectedStatus' (status: '${parsed.status}')."
+            )
+        }
+        return parsed
     }
 
     suspend fun fetchRemoteModels(
@@ -592,6 +617,8 @@ class CloakCompanionClient(
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
         allowTailscale: Boolean = defaultAllowTailscale(),
+        expectedFingerprint: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Pair<String, String> {
         val (_, raw, transport) = executeWithFailoverDetailed(
             lanEndpoint,
@@ -604,6 +631,8 @@ class CloakCompanionClient(
             allowAccepted202,
             readTimeoutMsOverride,
             allowTailscale,
+            expectedFingerprint,
+            extraHeaders,
         )
         return raw to transport
     }
@@ -619,6 +648,8 @@ class CloakCompanionClient(
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
         allowTailscale: Boolean = defaultAllowTailscale(),
+        expectedFingerprint: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Triple<Int, String, String> = withContext(Dispatchers.IO) {
         val candidates = buildCandidates(lanEndpoint, tailscaleEndpoint, allowTailscale)
         if (candidates.isEmpty()) {
@@ -627,6 +658,16 @@ class CloakCompanionClient(
         var lastError: Exception? = null
         for ((base, isTailscale) in candidates) {
             try {
+                // DNS-rebinding guard for `.local` / hostname LAN targets before sending any bearer token.
+                if (!isTailscale) {
+                    val host = runCatching { java.net.URI(base).host }.getOrNull().orEmpty()
+                    if (host.endsWith(".local", ignoreCase = true)) {
+                        val resolved = java.net.InetAddress.getAllByName(host)
+                        if (resolved.isEmpty() || resolved.any { !LanHostValidator.isResolvedPrivateLanAddress(it) }) {
+                            throw CloakSignatureException("Blocked LAN host '$host': resolved outside private network.")
+                        }
+                    }
+                }
                 val baseClient = if (isTailscale) tailscaleClient else lanClient
                 val httpClient = if (readTimeoutMsOverride != null) {
                     baseClient.newBuilder()
@@ -639,6 +680,7 @@ class CloakCompanionClient(
                     .url("${base.trimEnd('/')}$path")
                     .header("Accept", "application/json")
                     .header("X-Regents-Client", "android/3.0.0")
+                extraHeaders.forEach { (k, v) -> requestBuilder.header(k, v) }
                 if (!bearerToken.isNullOrBlank()) {
                     requestBuilder.header("Authorization", "Bearer $bearerToken")
                 }
@@ -661,6 +703,13 @@ class CloakCompanionClient(
                     if (!ok) {
                         throw RegentsApiException(response.code, "Cloak companion error", body = rawText.take(512))
                     }
+                    val pinnedFp = expectedFingerprint?.trim()?.takeIf { it.isNotEmpty() }
+                    val serverFp = response.header("X-Cloak-Device-Fingerprint")?.trim()?.takeIf { it.isNotEmpty() }
+                    if (pinnedFp != null && serverFp != null &&
+                        !CloakVaultGuardianBundle.constantTimeEquals(pinnedFp.lowercase(Locale.US), serverFp.lowercase(Locale.US))
+                    ) {
+                        throw CloakSignatureException("Cloak Desktop fingerprint mismatch on $path.")
+                    }
                     if (requireHmacSignature) {
                         val token = bearerToken
                             ?: throw CloakSignatureException("Missing bearer token for HMAC verification.")
@@ -672,6 +721,8 @@ class CloakCompanionClient(
                     }
                     return@withContext Triple(response.code, rawText, if (isTailscale) "tailscale" else "lan")
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (sig: CloakSignatureException) {
                 throw sig
             } catch (e: Exception) {

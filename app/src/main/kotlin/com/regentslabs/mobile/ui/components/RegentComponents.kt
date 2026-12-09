@@ -524,7 +524,7 @@ fun RegentPrimaryButton(
 
     Button(
         onClick = onClick,
-        enabled = enabled && !loading,
+        enabled = enabled,
         shape = CircleShape,
         interactionSource = interactionSource,
         colors = ButtonDefaults.buttonColors(
@@ -583,7 +583,7 @@ fun RegentSecondaryButton(
 
     Button(
         onClick = onClick,
-        enabled = enabled && !loading,
+        enabled = enabled,
         shape = CircleShape,
         interactionSource = interactionSource,
         border = if (borderColor != Color.Transparent) BorderStroke(1.dp, borderColor) else null,
@@ -779,10 +779,12 @@ fun QrCodeImage(
     size: Dp = 220.dp,
     modifier: Modifier = Modifier,
 ) {
+    var encodeFailed by remember(payload) { mutableStateOf(false) }
     val imageBitmap by produceState<ImageBitmap?>(initialValue = null, payload) {
+        encodeFailed = false
         value = withContext(Dispatchers.Default) {
             runCatching {
-                val px = 512
+                val px = if (payload.length > 800) 768 else 512
                 val hints = mapOf(EncodeHintType.MARGIN to 1)
                 val matrix = MultiFormatWriter().encode(payload, BarcodeFormat.QR_CODE, px, px, hints)
                 val pixels = IntArray(px * px)
@@ -795,7 +797,7 @@ fun QrCodeImage(
                 Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).apply {
                     setPixels(pixels, 0, px, 0, 0, px, px)
                 }.asImageBitmap()
-            }.getOrNull()
+            }.onFailure { encodeFailed = true }.getOrNull()
         }
     }
 
@@ -813,6 +815,15 @@ fun QrCodeImage(
                     .fillMaxSize()
                     .padding(12.dp),
             )
+        } else if (encodeFailed) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Backup payload is too large for a single QR code. Use Copy / Export instead.",
+                    style = RegentType.Caption,
+                    color = Color(0xFF1C1C1C),
+                    textAlign = TextAlign.Center,
+                )
+            }
         } else {
             Box(contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(

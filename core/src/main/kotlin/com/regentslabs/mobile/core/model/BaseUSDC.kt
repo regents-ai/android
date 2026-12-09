@@ -36,6 +36,50 @@ value class EvmAddress private constructor(val value: String) {
     val shortened: String
         get() = "${value.take(6)}…${value.takeLast(4)}"
 
+    val isZeroAddress: Boolean
+        get() = canonical == ZERO_ADDRESS
+
+    val isUsdcContract: Boolean
+        get() = equalsIgnoreCase(BaseChain.USDC_CONTRACT)
+
+    /**
+     * Returns true if the address is all-lowercase, all-uppercase, or has a valid EIP-55 Keccak-256 checksum.
+     * Catches single-character typos in mixed-case addresses before funds are sent.
+     */
+    val hasValidEip55Checksum: Boolean
+        get() {
+            val hex = value.removePrefix("0x")
+            val hasUpper = hex.any { it in 'A'..'F' }
+            val hasLower = hex.any { it in 'a'..'f' }
+            if (!hasUpper || !hasLower) return true
+            val hash = keccak256Hex(hex.lowercase(Locale.US))
+            for (i in 0 until 40) {
+                val c = hex[i]
+                if (c in '0'..'9') continue
+                val nibble = Character.digit(hash[i], 16)
+                val shouldBeUpper = nibble >= 8
+                if (shouldBeUpper && c !in 'A'..'F') return false
+                if (!shouldBeUpper && c !in 'a'..'f') return false
+            }
+            return true
+        }
+
+    /**
+     * Validates this address as a safe Base USDC transfer recipient.
+     * Returns a user-facing refusal reason if unsafe, or null if valid.
+     */
+    fun validateTransferRecipient(
+        sender: EvmAddress? = null,
+        requireValidMixedCaseChecksum: Boolean = true,
+    ): String? = when {
+        isZeroAddress -> "Cannot send Base USDC to the zero burn address (0x0000…0000)."
+        isUsdcContract -> "Cannot send Base USDC to the USDC token contract itself."
+        sender != null && equalsIgnoreCase(sender) -> "Recipient address matches your own active wallet."
+        requireValidMixedCaseChecksum && !hasValidEip55Checksum ->
+            "Invalid mixed-case EIP-55 address checksum. Verify the recipient address carefully."
+        else -> null
+    }
+
     fun equalsIgnoreCase(other: String): Boolean = value.equals(other.trim(), ignoreCase = true)
 
     fun equalsIgnoreCase(other: EvmAddress): Boolean = value.equals(other.value, ignoreCase = true)
@@ -43,6 +87,7 @@ value class EvmAddress private constructor(val value: String) {
     override fun toString(): String = value
 
     companion object {
+        const val ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
         private val ADDRESS_REGEX = Regex("^0x[0-9a-fA-F]{40}$")
 
         fun parse(raw: String?): EvmAddress? {
@@ -55,6 +100,85 @@ value class EvmAddress private constructor(val value: String) {
             parse(raw) ?: throw IllegalArgumentException("Invalid EVM address: $raw")
 
         fun isValid(raw: String?): Boolean = parse(raw) != null
+
+        /** Pure-Kotlin Keccak-256 (original Ethereum padding 0x01) for EIP-55 checksum validation. */
+        internal fun keccak256Hex(ascii: String): String {
+            val input = ascii.toByteArray(Charsets.US_ASCII)
+            val rate = 136
+            val state = LongArray(25)
+            val paddedLen = ((input.size / rate) + 1) * rate
+            val padded = ByteArray(paddedLen)
+            System.arraycopy(input, 0, padded, 0, input.size)
+            padded[input.size] = 0x01
+            padded[paddedLen - 1] = (padded[paddedLen - 1].toInt() or 0x80).toByte()
+
+            var offset = 0
+            while (offset < paddedLen) {
+                for (i in 0 until rate / 8) {
+                    var lane = 0L
+                    for (b in 0 until 8) {
+                        lane = lane or ((padded[offset + i * 8 + b].toLong() and 0xFFL) shl (8 * b))
+                    }
+                    state[i] = state[i] xor lane
+                }
+                keccakF1600(state)
+                offset += rate
+            }
+            val out = StringBuilder(64)
+            for (i in 0 until 4) {
+                val lane = state[i]
+                for (b in 0 until 8) {
+                    val v = ((lane ushr (8 * b)) and 0xFFL).toInt()
+                    out.append("0123456789abcdef"[v ushr 4])
+                    out.append("0123456789abcdef"[v and 0x0F])
+                }
+            }
+            return out.toString()
+        }
+
+        private val KECCAK_RC = longArrayOf(
+            0x0000000000000001L, 0x0000000000008082L, -0x7fffffffffff7f76L, -0x7fffffff7fff8000L,
+            0x000000000000808bL, 0x0000000080000001L, -0x7fffffff7fff7f7fL, -0x7fffffffffff7ff7L,
+            0x000000000000008aL, 0x0000000000000088L, 0x0000000080008009L, 0x000000008000000aL,
+            0x000000008000808bL, -0x7fffffffffffff75L, -0x7fffffffffff7f77L, -0x7fffffffffff7ffdL,
+            -0x7fffffffffff7ffeL, -0x7fffffffffffff80L, 0x000000000000800aL, -0x7fffffff7ffffff6L,
+            -0x7fffffff7fff7f7fL, -0x7fffffffffff7f80L, 0x0000000080000001L, -0x7fffffff7fff7ff8L,
+        )
+        private val KECCAK_ROTC = intArrayOf(
+            1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44,
+        )
+        private val KECCAK_PILN = intArrayOf(
+            10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1,
+        )
+
+        private fun keccakF1600(st: LongArray) {
+            val bc = LongArray(5)
+            for (round in 0 until 24) {
+                for (i in 0 until 5) bc[i] = st[i] xor st[i + 5] xor st[i + 10] xor st[i + 15] xor st[i + 20]
+                for (i in 0 until 5) {
+                    val t = bc[(i + 4) % 5] xor java.lang.Long.rotateLeft(bc[(i + 1) % 5], 1)
+                    var j = 0
+                    while (j < 25) {
+                        st[j + i] = st[j + i] xor t
+                        j += 5
+                    }
+                }
+                var t = st[1]
+                for (i in 0 until 24) {
+                    val j = KECCAK_PILN[i]
+                    bc[0] = st[j]
+                    st[j] = java.lang.Long.rotateLeft(t, KECCAK_ROTC[i])
+                    t = bc[0]
+                }
+                var j = 0
+                while (j < 25) {
+                    for (i in 0 until 5) bc[i] = st[j + i]
+                    for (i in 0 until 5) st[j + i] = st[j + i] xor (bc[(i + 1) % 5].inv() and bc[(i + 2) % 5])
+                    j += 5
+                }
+                st[0] = st[0] xor KECCAK_RC[round]
+            }
+        }
     }
 }
 
@@ -76,6 +200,11 @@ value class BaseUSDC(val microUnits: Long) : Comparable<BaseUSDC> {
     operator fun plus(other: BaseUSDC): BaseUSDC =
         BaseUSDC(Math.addExact(microUnits, other.microUnits))
 
+    fun saturatingPlus(other: BaseUSDC): BaseUSDC {
+        val sum = BigInteger.valueOf(microUnits).add(BigInteger.valueOf(other.microUnits))
+        return if (sum > MAX_ATOMIC) MAX else BaseUSDC(sum.longValueExact())
+    }
+
     operator fun minus(other: BaseUSDC): BaseUSDC {
         require(microUnits >= other.microUnits) {
             "Insufficient BaseUSDC: $microUnits < ${other.microUnits}"
@@ -92,6 +221,23 @@ value class BaseUSDC(val microUnits: Long) : Comparable<BaseUSDC> {
 
     fun toBigDecimal(): BigDecimal =
         BigDecimal.valueOf(microUnits, BaseChain.USDC_DECIMALS)
+
+    /**
+     * Plain machine-readable decimal string with NO thousands separators (e.g. `"1000.00"`, `"12.505"`),
+     * safe for API request bodies and wire payloads (never sends `"1,000.00"`).
+     */
+    fun toPlainDecimalString(trimTrailingSubCents: Boolean = true): String {
+        val whole = microUnits / BaseChain.MICRO_UNITS_PER_DOLLAR
+        val frac = microUnits % BaseChain.MICRO_UNITS_PER_DOLLAR
+        val fracPadded = String.format(Locale.US, "%06d", frac)
+        val fractionalPart = if (trimTrailingSubCents) {
+            val trimmed = fracPadded.trimEnd('0')
+            if (trimmed.length <= 2) fracPadded.substring(0, 2) else trimmed
+        } else {
+            fracPadded
+        }
+        return "$whole.$fractionalPart"
+    }
 
     fun formattedDollars(
         includeSymbol: Boolean = true,
@@ -139,6 +285,11 @@ value class BaseUSDC(val microUnits: Long) : Comparable<BaseUSDC> {
 
         private val MAX_ATOMIC = BigInteger.valueOf(Long.MAX_VALUE)
         private val HUMAN_DECIMAL_REGEX = Regex("^\\d*(?:\\.\\d{0,6})?$")
+        private val US_THOUSANDS_WITH_DOT_REGEX = Regex("^\\d{1,3}(?:,\\d{3})+(?:\\.\\d{0,6})?$")
+        private val EU_THOUSANDS_WITH_COMMA_REGEX = Regex("^\\d{1,3}(?:\\.\\d{3})+,\\d{0,6}$")
+        private val MULTI_COMMA_THOUSANDS_REGEX = Regex("^\\d{1,3}(?:,\\d{3}){2,}$")
+        private val SINGLE_DECIMAL_COMMA_REGEX = Regex("^\\d*,\\d{1,6}$")
+        private const val MAX_ATOMIC_INPUT_LENGTH = 64
 
         fun fromMicroUnits(microUnits: Long): BaseUSDC? =
             if (microUnits >= 0L) BaseUSDC(microUnits) else null
@@ -152,39 +303,83 @@ value class BaseUSDC(val microUnits: Long) : Comparable<BaseUSDC> {
         }
 
         /**
-         * Parses user-entered dollar amounts such as "12.50", "$1,234.567890", ".25", "5 USDC".
-         * Rejects negative values and inputs with more than 6 decimal places to prevent silent rounding.
+         * Parses user-entered dollar amounts such as "12.50", "12,50" (European decimal comma),
+         * "$1,234.567890", "1.234,50", ".25", "5 USDC".
+         * Rejects negative values, ambiguous single-comma 3-digit grouping like "1,250" (could mean
+         * 1.250 or 1250), and inputs with more than 6 decimal places to prevent silent rounding.
          */
         fun parse(raw: String?): BaseUSDC? {
-            val cleaned = raw
+            val stripped = raw
                 ?.trim()
                 ?.removePrefix("$")
                 ?.removeSuffix("USDC")
                 ?.removeSuffix("usdc")
-                ?.replace(",", "")
                 ?.replace("_", "")
                 ?.trim()
                 .orEmpty()
-            if (cleaned.isEmpty() || cleaned == ".") return null
-            if (!HUMAN_DECIMAL_REGEX.matches(cleaned)) return null
+            if (stripped.isEmpty() || stripped.length > MAX_ATOMIC_INPUT_LENGTH) return null
+
+            val normalized = normalizeDecimalSeparators(stripped) ?: return null
+            if (normalized.isEmpty() || normalized == ".") return null
+            if (!HUMAN_DECIMAL_REGEX.matches(normalized)) return null
 
             return runCatching {
-                val decimal = BigDecimal(cleaned)
+                val decimal = BigDecimal(normalized)
                 if (decimal.signum() < 0) return null
                 val atomic = decimal.movePointRight(BaseChain.USDC_DECIMALS).toBigIntegerExact()
                 fromBigIntegerAtomic(atomic)
             }.getOrNull()
         }
 
+        private fun normalizeDecimalSeparators(input: String): String? {
+            val hasComma = input.contains(',')
+            val hasDot = input.contains('.')
+            if (!hasComma) return input
+
+            if (hasDot) {
+                val lastComma = input.lastIndexOf(',')
+                val lastDot = input.lastIndexOf('.')
+                return when {
+                    lastComma < lastDot && US_THOUSANDS_WITH_DOT_REGEX.matches(input) ->
+                        input.replace(",", "")
+                    lastDot < lastComma && EU_THOUSANDS_WITH_COMMA_REGEX.matches(input) ->
+                        input.replace(".", "").replace(',', '.')
+                    else -> null
+                }
+            }
+
+            // Only commas, no dots:
+            val commaCount = input.count { it == ',' }
+            if (commaCount > 1) {
+                // Multi-group thousands like "1,000,000"
+                return if (MULTI_COMMA_THOUSANDS_REGEX.matches(input)) input.replace(",", "") else null
+            }
+
+            // Single comma with no dot:
+            if (!SINGLE_DECIMAL_COMMA_REGEX.matches(input)) return null
+            val before = input.substringBefore(',')
+            val after = input.substringAfter(',')
+            // Treat "12,50", "1,5", "0,25", "0,125", "12,3456" as decimal comma;
+            // reject ambiguous "1,250" (non-zero integer + exactly 3 digits after single comma) so we never 1000x a user's send.
+            if (after.length == 3 && before.isNotEmpty() && before != "0") return null
+            return input.replace(',', '.')
+        }
+
         /**
          * Parses atomic integer or EIP-681 scientific notation uint256 strings (e.g., "1500000", "1.5e6", "2e6").
+         * Strictly bounds string length and exponent magnitude BEFORE materializing BigInteger so crafted
+         * inputs like `1e20000000` fail immediately in O(1) time without freezing the UI thread.
          */
         fun fromAtomicString(raw: String?): BaseUSDC? {
             val trimmed = raw?.trim().orEmpty()
-            if (trimmed.isEmpty() || trimmed.startsWith("-")) return null
+            if (trimmed.isEmpty() || trimmed.length > MAX_ATOMIC_INPUT_LENGTH || trimmed.startsWith("-")) return null
             return runCatching {
                 val decimal = BigDecimal(trimmed)
                 if (decimal.signum() < 0) return null
+                // Long.MAX_VALUE has 19 decimal digits; bound scale & integer digits before toBigIntegerExact().
+                val scale = decimal.scale()
+                val integerDigits = decimal.precision() - scale
+                if (scale < -20 || scale > 20 || integerDigits > 20) return null
                 val atomic = decimal.toBigIntegerExact()
                 fromBigIntegerAtomic(atomic)
             }.getOrNull()

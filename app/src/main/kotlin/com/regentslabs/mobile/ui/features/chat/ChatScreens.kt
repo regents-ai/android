@@ -293,18 +293,12 @@ fun ChatTabScreen(
                     }
                 }
 
-                // Compact Tools / Shield pill matching iOS `toolsSwitch`
+                // Compact Tools / Shield pill: tapping opens sampling & privacy controls instead of silently disabling Shield (P17).
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(chapter.keyTintFill)
-                        .clickable {
-                            if (activeRoute.isCloud && !strictModeForcesShield) {
-                                onTogglePrivacyShield(!privacyShieldEnabled)
-                            } else {
-                                onOpenSamplingControls()
-                            }
-                        }
+                        .clickable { onOpenSamplingControls() }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -461,8 +455,8 @@ fun ChatTabScreen(
             }
         }
 
-        // Attachment pills strip (when files attached; middle-truncated so version & extension stay distinct)
-        if (pendingAttachments.isNotEmpty() && !isShortViewport) {
+        // Attachment pills strip (always visible including landscape so attached files are never sent unseen - P11)
+        if (pendingAttachments.isNotEmpty()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1270,10 +1264,10 @@ fun ModelPickerSheet(
                             val badge = when (route) {
                                 InferenceRoute.CLOAK_DESKTOP -> if (pairedCloak != null) "Paired" else "Pair in Cloak Deck"
                                 InferenceRoute.ON_DEVICE -> when {
-                                    telemetry.totalRamGb >= 15.5 -> "16GB+ Flagship"
-                                    telemetry.totalRamGb >= 11.5 -> "12GB+ Ready"
+                                    telemetry.totalRamGb >= 14.2 -> "16GB+ Flagship"
+                                    telemetry.totalRamGb >= 10.5 -> "12GB+ Ready"
                                     telemetry.meetsLocalModelRamGate -> "8GB+ Ready"
-                                    telemetry.totalRamGb >= 4.0 -> "4GB Compact"
+                                    telemetry.totalRamGb >= 3.5 -> "4GB Compact"
                                     else -> "Low RAM"
                                 }
                                 InferenceRoute.VENICE_TEE -> if (veniceConfigured) "API / x402 Ready" else "Wallet x402 / Key"
@@ -1295,9 +1289,9 @@ fun ModelPickerSheet(
                                 if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
                                     val minRamGb = model.minRamGb!!
                                     val tierLabel = when {
-                                        minRamGb >= 15.5 -> "16 GB+"
-                                        minRamGb >= 11.5 -> "12 GB+"
-                                        minRamGb >= 7.5 -> "8 GB+"
+                                        minRamGb >= 14.2 -> "16 GB+"
+                                        minRamGb >= 10.5 -> "12 GB+"
+                                        minRamGb >= 6.8 -> "8 GB+"
                                         else -> "4 GB+"
                                     }
                                     val meetsTier = telemetry.totalRamGb >= minRamGb &&

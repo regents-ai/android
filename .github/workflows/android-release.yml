@@ -49,8 +49,11 @@ jobs:
           REGENTS_PRIVY_CLIENT_ID: ${{ vars.REGENTS_PRIVY_CLIENT_ID }}
           REGENTS_CDP_PROJECT_ID: ${{ vars.REGENTS_CDP_PROJECT_ID }}
         run: |
+          set -euo pipefail
           ./gradlew :core:test :app:testDebugUnitTest :app:bundleRelease --stacktrace
-          jarsigner -verify -verbose -certs app/build/outputs/bundle/release/app-release.aab | grep -E "jar verified|CN=Regents" | head -n 5
+          VERIFY_OUT="$(jarsigner -verify -verbose -certs app/build/outputs/bundle/release/app-release.aab)"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "jar verified."
+          printf '%s\n' "$VERIFY_OUT" | grep -E "jar verified|CN=Regents" | head -n 5
 
       - name: Shred temporary keystore
         if: always()

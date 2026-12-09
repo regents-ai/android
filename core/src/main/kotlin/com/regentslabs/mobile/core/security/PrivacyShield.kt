@@ -28,8 +28,9 @@ object SecretTripwire {
     )
 
     private val rulePatterns: List<Pair<SecretRule, Regex>> = listOf(
+        // Linear-time PEM & PGP private key header detector (no overlapping quantifiers -> ReDoS-safe).
         SecretRule.PEM_PRIVATE_KEY to Regex(
-            """-----BEGIN\s+(?:[A-Z0-9 ]+\s+)?PRIVATE\s+KEY-----""",
+            """-----BEGIN[ \t]+(?:[A-Z0-9]+(?:[ \t]+[A-Z0-9]+){0,4}[ \t]+)?PRIVATE[ \t]+KEY(?:[ \t]+BLOCK)?-----""",
             RegexOption.IGNORE_CASE,
         ),
         SecretRule.ANTHROPIC_KEY to Regex(
@@ -52,12 +53,27 @@ object SecretTripwire {
             """\bAKIA[0-9A-Z]{16}\b""",
             RegexOption.IGNORE_CASE,
         ),
+        // Labeled private keys in JSON, .env, quoted strings, or prose ("my private key is 0x...")
         SecretRule.HEX_PRIVATE_KEY to Regex(
-            """\b(?:private[_\s-]?key|privkey|secret[_\s-]?key|signing[_\s-]?key)\s*[:=]\s*(?:0x)?[0-9a-f]{64}\b""",
+            """\b(?:private[_\s-]?key|privkey|secret[_\s-]?key|signing[_\s-]?key|wallet[_\s-]?key|eth[_\s-]?key)["']?\s*(?:[:=]|\bis\b)\s*["']?(?:0x)?[0-9a-f]{64}["']?""",
             RegexOption.IGNORE_CASE,
         ),
+        // Bare 0x-prefixed 64-hex private key (not preceded by tx/hash/commit/sha256 label)
+        SecretRule.HEX_PRIVATE_KEY to Regex(
+            """(?<![0-9a-fA-F])0x[0-9a-fA-F]{64}(?![0-9a-fA-F])""",
+        ),
+        // Bare unlabeled 64-hex private key on its own line or standalone token with mixed hex entropy
+        SecretRule.HEX_PRIVATE_KEY to Regex(
+            """(?:^|[\s"'=:])(?=[0-9a-fA-F]{64}(?:$|[\s"',;]))(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{64}""",
+        ),
+        // Labeled seed / recovery / mnemonic phrases (prose "is", ":", "=", quotes, newlines, or numbered lists)
         SecretRule.SEED_PHRASE to Regex(
-            """\b(?:seed\s*phrase|recovery\s*phrase|mnemonic(?:\s+phrase)?)\s*[:=]?\s*(?:[a-z]{3,12}[\s,]+){11,23}[a-z]{3,12}\b""",
+            """\b(?:seed\s*phrase|recovery\s*phrase|mnemonic(?:\s+phrase)?|backup\s*words?)["']?\s*(?:[:=]|\bis\b|\bare\b)?\s*["']?(?:(?:\d{1,2}[.)]\s*)?[a-z]{3,12}[\s,;]+){11,23}(?:\d{1,2}[.)]\s*)?[a-z]{3,12}\b""",
+            RegexOption.IGNORE_CASE,
+        ),
+        // Numbered 12-to-24 word recovery list ("1. abandon 2. ability ... 12. about")
+        SecretRule.SEED_PHRASE to Regex(
+            """(?:^|[\s\n])1[.)]\s*[a-z]{3,12}(?:[\s,;]+\d{1,2}[.)]\s*[a-z]{3,12}){11,23}\b""",
             RegexOption.IGNORE_CASE,
         ),
         SecretRule.JWT_BEARER to Regex(
@@ -66,12 +82,35 @@ object SecretTripwire {
         ),
     )
 
+    // Common non-seed English stop-words that almost never make up an entire 12-word BIP-39 phrase;
+    // paired with BIP-39 anchor vocabulary so bare 12/15/18/21/24-word seed phrases are caught with zero prose false positives.
+    private val PROSE_STOP_WORDS = setOf(
+        "the", "and", "for", "that", "this", "with", "from", "have", "will", "your",
+        "please", "check", "could", "would", "should", "there", "their", "where", "which", "when",
+        "what", "into", "been", "were", "they", "them", "these", "those", "because", "while",
+        "before", "after", "between", "through", "during", "without", "within", "cannot", "does",
+    )
+    private val BARE_SEED_WORD_RUN_REGEX = Regex(
+        """(?<![A-Za-z0-9_])([a-z]{3,10}(?:[ \t,;]+(?:\d{1,2}[.)][ \t]*)?[a-z]{3,10}){11,23})(?![A-Za-z0-9_])""",
+    )
+    private val TX_HASH_CONTEXT_REGEX = Regex(
+        """\b(?:tx|txhash|tx_hash|transaction|hash|sha256|sha-256|digest|checksum|commit|block|root|commitment|userop)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun scan(text: String): List<TripwireHit> {
         if (text.isBlank()) return emptyList()
         val hits = mutableListOf<TripwireHit>()
         val seenRules = mutableSetOf<String>()
         for ((rule, regex) in rulePatterns) {
+            if (rule.id in seenRules) continue
             val match = regex.find(text) ?: continue
+            // Avoid false-positive tripwire on legitimate tx hashes / SHA-256 checksums explicitly labeled as such
+            if (rule == SecretRule.HEX_PRIVATE_KEY && !match.value.contains("key", ignoreCase = true)) {
+                val contextStart = (match.range.first - 40).coerceAtLeast(0)
+                val prefix = text.substring(contextStart, match.range.first)
+                if (TX_HASH_CONTEXT_REGEX.containsMatchIn(prefix)) continue
+            }
             if (seenRules.add(rule.id)) {
                 hits += TripwireHit(
                     ruleId = rule.id,
@@ -80,7 +119,32 @@ object SecretTripwire {
                 )
             }
         }
+        if (SecretRule.SEED_PHRASE.id !in seenRules) {
+            findBareSeedPhrase(text)?.let { matchValue ->
+                seenRules.add(SecretRule.SEED_PHRASE.id)
+                hits += TripwireHit(
+                    ruleId = SecretRule.SEED_PHRASE.id,
+                    label = SecretRule.SEED_PHRASE.label,
+                    preview = maskPreview(matchValue),
+                )
+            }
+        }
         return hits
+    }
+
+    private fun findBareSeedPhrase(text: String): String? {
+        for (match in BARE_SEED_WORD_RUN_REGEX.findAll(text)) {
+            val candidate = match.groupValues[1]
+            val words = candidate
+                .replace(Regex("""\d{1,2}[.)]"""), " ")
+                .split(Regex("""[\s,;]+"""))
+                .filter { it.isNotEmpty() }
+            if (words.size !in setOf(12, 15, 18, 21, 24)) continue
+            if (words.any { it in PROSE_STOP_WORDS }) continue
+            if (words.toSet().size < (words.size * 2) / 3) continue
+            return candidate
+        }
+        return null
     }
 
     fun hasSecrets(text: String): Boolean = scan(text).isNotEmpty()
@@ -99,10 +163,19 @@ object SecretTripwire {
         var current = text
         var count = 0
         for ((rule, regex) in rulePatterns) {
-            current = regex.replace(current) {
+            current = regex.replace(current) { match ->
+                if (rule == SecretRule.HEX_PRIVATE_KEY && !match.value.contains("key", ignoreCase = true)) {
+                    val contextStart = (match.range.first - 40).coerceAtLeast(0)
+                    val prefix = current.substring(contextStart, match.range.first)
+                    if (TX_HASH_CONTEXT_REGEX.containsMatchIn(prefix)) return@replace match.value
+                }
                 count += 1
                 "[REDACTED_${rule.id.uppercase()}]"
             }
+        }
+        findBareSeedPhrase(current)?.let { bare ->
+            count += 1
+            current = current.replace(bare, "[REDACTED_${SecretRule.SEED_PHRASE.id.uppercase()}]")
         }
         return ScrubResult(scrubbedText = current, scrubbedCount = count)
     }

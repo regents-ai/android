@@ -179,7 +179,7 @@ data class RegentsUiState(
     val agents: List<AgentRecord> = emptyList(),
     val generatedPairingCode: PairingCodeIssued? = null,
     val pairingCodeStatus: PairingCodeStatus? = null,
-    val globalSpendPolicy: RegentSpendPolicy = RegentSpendPolicy(),
+    val globalSpendPolicy: RegentSpendPolicy? = null,
     val agentPolicies: Map<String, RegentSpendPolicy> = emptyMap(),
     val paymentRequests: List<PaymentRequestRecord> = emptyList(),
     val writingOrders: List<WritingModelOrder> = emptyList(),
@@ -227,7 +227,7 @@ data class RegentsUiState(
         get() = authStatus is RegentsAuthStatus.Authenticated
 
     val isPreviewSession: Boolean
-        get() = (authStatus as? RegentsAuthStatus.Authenticated)?.isPreviewSession ?: true
+        get() = (authStatus as? RegentsAuthStatus.Authenticated)?.isPreviewSession == true
 
     val activeGuarantees: List<ActiveGuarantee>
         get() = ActiveGuarantee.evaluate(

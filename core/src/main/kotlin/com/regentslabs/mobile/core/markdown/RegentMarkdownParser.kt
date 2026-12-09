@@ -193,8 +193,9 @@ object RegentMarkdownParser {
             .map { it.trim() }
 
     private val INLINE_TOKEN_REGEX = Regex(
-        """(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\]]+\]\(https?://[^)\s]+\))|(\\\([^)\n]+?\\\))|(\$(?!\s)[^$\n]+?(?<!\s)\$)"""
+        """(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\]]+\]\(https?://[^)\s]+\))|(\\\((?:(?!\\\))[^\n])+?\\\))|((?<!\d)\$(?!\s)[^$\n]+?(?<!\s)\$(?!\d))"""
     )
+    private val PRICE_RANGE_INNER_REGEX = Regex("""^\d[\d.,]*\s*(?:[-–—]|to|or)\s*$""", RegexOption.IGNORE_CASE)
 
     fun parseInline(text: String): List<InlineSpan> {
         if (text.isEmpty()) return emptyList()
@@ -234,8 +235,10 @@ object RegentMarkdownParser {
 
                 token.startsWith("$") && token.endsWith("$") -> {
                     val inner = token.removeSurrounding("$")
-                    // Do not turn simple prices like "$5" or "$12.50" into math spans.
-                    if (inner.all { it.isDigit() || it == '.' || it == ',' }) {
+                    // Do not turn prices or price ranges like "$5", "$12.50", or "$5 - $10" into math spans.
+                    val looksLikePrice = inner.all { it.isDigit() || it == '.' || it == ',' } ||
+                        PRICE_RANGE_INNER_REGEX.matches(inner)
+                    if (looksLikePrice) {
                         InlineSpan.Text(token)
                     } else {
                         InlineSpan.Math(inner)

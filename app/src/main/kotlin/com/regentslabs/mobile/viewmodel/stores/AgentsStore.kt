@@ -182,14 +182,24 @@ class AgentsStore(
 
     fun toggleAgentPause(agent: AgentRecord) {
         val current = host.state.agentPolicies[agent.id]
-            ?: host.state.globalSpendPolicy.copy(subjectId = agent.id, subjectName = agent.name)
-        onSaveSpendPolicy(current.copy(isPaused = !current.isPaused))
+            ?: (host.state.globalSpendPolicy ?: RegentSpendPolicy()).copy(subjectId = agent.id, subjectName = agent.name)
+        // T21: Reconcile UI label (`policy.isPaused || agent.status == "paused"`) so "Resume Agent" always resumes.
+        val currentlyPaused = current.isPaused || agent.status.equals("paused", ignoreCase = true)
+        onSaveSpendPolicy(current.copy(isPaused = !currentlyPaused))
     }
 
     fun deleteAgent(agent: AgentRecord) {
         host.scope.launch {
+            if (!host.state.isSignedIn) {
+                host.postSnackbar("Sign in to remove paired agents.")
+                return@launch
+            }
             if (!host.state.isPreviewSession) {
-                runCatching { host.container.apiClient.removeAgent(agent.id) }
+                // T20: Fail visibly if the server refuses removal instead of pretending it worked.
+                runCatching { host.container.apiClient.removeAgent(agent.id) }.onFailure { err ->
+                    host.postSnackbar("Could not remove ${agent.name}: ${err.message ?: "Server rejected request"}")
+                    return@launch
+                }
             }
             host.updateState { state -> state.copy(agents = state.agents.filterNot { it.id == agent.id }) }
             host.postSnackbar("Removed ${agent.name}")

@@ -35,6 +35,16 @@ fun publicConfig(propName: String, envName: String, default: String): String {
     return raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
 }
 
+val releaseStorePath = signingValue("storeFile", "REGENTS_UPLOAD_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "REGENTS_UPLOAD_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "REGENTS_UPLOAD_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "REGENTS_UPLOAD_KEY_PASSWORD")
+val hasReleaseSigning = releaseStorePath != null &&
+    file(releaseStorePath).isFile &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
 android {
     namespace = "com.regentslabs.mobile"
     compileSdk {
@@ -48,8 +58,8 @@ android {
 
     defaultConfig {
         applicationId = "com.regentslabs.mobile"
-        // API 28 (Android 9+) aligns with Privy Android SDK and hardware-backed Android Keystore.
-        minSdk = 28
+        // T7: API 30 (Android 11+) guarantees BIOMETRIC_STRONG | DEVICE_CREDENTIAL support across all devices.
+        minSdk = 30
         targetSdk = 36
         versionCode = 4
         versionName = "3.0.0-beta.4"
@@ -82,16 +92,6 @@ android {
             "\"${publicConfig("regents.writingOrderHost", "REGENTS_WRITING_ORDER_HOST", "regents.sh")}\""
         )
     }
-
-    val releaseStorePath = signingValue("storeFile", "REGENTS_UPLOAD_STORE_FILE")
-    val releaseStorePassword = signingValue("storePassword", "REGENTS_UPLOAD_STORE_PASSWORD")
-    val releaseKeyAlias = signingValue("keyAlias", "REGENTS_UPLOAD_KEY_ALIAS")
-    val releaseKeyPassword = signingValue("keyPassword", "REGENTS_UPLOAD_KEY_PASSWORD")
-    val hasReleaseSigning = releaseStorePath != null &&
-        file(releaseStorePath).isFile &&
-        releaseStorePassword != null &&
-        releaseKeyAlias != null &&
-        releaseKeyPassword != null
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -154,14 +154,21 @@ composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
-// Fail release builds fast if Privy production credentials are missing so demo fallback never ships.
+// S6: Fail release builds fast if Privy credentials or Play upload signing config are missing.
 tasks.configureEach {
     if (name.contains("Release") && !name.contains("Test")) {
         doFirst {
             val resolvedPrivyAppId = publicConfig("regents.privyAppId", "REGENTS_PRIVY_APP_ID", "")
-            if (resolvedPrivyAppId.isBlank()) {
+            val resolvedPrivyClientId = publicConfig("regents.privyClientId", "REGENTS_PRIVY_CLIENT_ID", "")
+            if (resolvedPrivyAppId.isBlank() || resolvedPrivyClientId.isBlank()) {
                 throw org.gradle.api.GradleException(
-                    "Release builds require a non-empty REGENTS_PRIVY_APP_ID (or regents.privyAppId in local.properties)."
+                    "Release builds require non-empty REGENTS_PRIVY_APP_ID and REGENTS_PRIVY_CLIENT_ID."
+                )
+            }
+            val allowUnsigned = providers.gradleProperty("regents.allowUnsignedRelease").orNull == "true"
+            if (!hasReleaseSigning && !allowUnsigned && (name.startsWith("bundleRelease") || name.startsWith("assembleRelease"))) {
+                throw org.gradle.api.GradleException(
+                    "Release builds require Play upload signing credentials (keystore.properties or REGENTS_UPLOAD_* env vars). Pass -Pregents.allowUnsignedRelease=true only for local unsigned checks."
                 )
             }
         }

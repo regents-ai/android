@@ -186,5 +186,8 @@ object RegentsHttpFactory {
         .writeTimeout(30_000L, TimeUnit.MILLISECONDS)
         .addInterceptor(PrivacyTransportInterceptor(policyProvider))
         .addInterceptor(StrictTransportInterceptor(allowLanCleartext = allowLanCleartext))
+        // Enforce HTTPS and LOCAL_ONLY on every redirect hop too (network interceptors run post-redirect).
+        .addNetworkInterceptor(PrivacyTransportInterceptor(policyProvider))
+        .addNetworkInterceptor(StrictTransportInterceptor(allowLanCleartext = allowLanCleartext))
         .build()
 }

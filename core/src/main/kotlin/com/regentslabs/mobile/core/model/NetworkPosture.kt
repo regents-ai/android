@@ -90,7 +90,10 @@ enum class NetworkPosture(val label: String) {
             isDataSaverActive: Boolean = false,
             downstreamKbps: Int = 0,
         ): NetworkPosture {
-            if (!hasInternet || !isValidated) return OFFLINE
+            if (!hasInternet) return OFFLINE
+            // Networks where Android's connectivity probe hasn't validated yet (VPNs, corporate DNS, proxies)
+            // degrade to CONSTRAINED rather than blocking all requests as OFFLINE.
+            if (!isValidated) return CONSTRAINED
             val slowDownstream = downstreamKbps in 1..LOW_BANDWIDTH_THRESHOLD_KBPS
             if (isBandwidthConstrained || isCongested || isDataSaverActive || slowDownstream) {
                 return CONSTRAINED
@@ -151,4 +154,5 @@ data class QueuedOfflinePrompt(
     val route: InferenceRoute,
     val modelId: String,
     val queuedAtEpochMs: Long,
+    val attachments: List<ChatAttachment> = emptyList(),
 )

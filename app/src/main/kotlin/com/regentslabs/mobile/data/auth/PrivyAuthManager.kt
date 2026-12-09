@@ -136,6 +136,12 @@ class PrivyAuthManager(
 
     suspend fun getIdentityToken(): String? = privy?.getUser()?.identityToken
 
+    /** Returns the actual Base EVM signer address controlled by this Android device's Privy embedded wallet. */
+    suspend fun embeddedWalletAddress(): EvmAddress? {
+        val raw = privy?.getUser()?.embeddedEthereumWallets?.firstOrNull()?.address ?: return null
+        return EvmAddress.parse(raw)
+    }
+
     suspend fun loginWithPasskey(activity: Activity?): Result<Unit> {
         val sdk = privy ?: return Result.failure(
             IllegalStateException("Wallet sign-in is unavailable in this build.")

@@ -202,7 +202,9 @@ object ParallelRangePlanner {
     private fun validatorsCompatible(saved: String?, fresh: String?): Boolean {
         val s = saved?.trim()?.takeIf { it.isNotEmpty() }
         val f = fresh?.trim()?.takeIf { it.isNotEmpty() }
-        if (s == null || f == null) return true
+        // If only one side has a validator, refuse to splice; if both are absent, allow only when URL + totalBytes match.
+        if (s == null && f == null) return true
+        if (s == null || f == null) return false
         return s == f
     }
 }
@@ -456,6 +458,9 @@ class ParallelRangeDownloader(
         val call = clientFactory().newCall(reqBuilder.build())
         registerCall(call)
         activeStreams.incrementAndGet()
+        val cancelHandle = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { call.cancel() }
+        }
         try {
             call.execute().use { response ->
                 ParallelRangePlanner.validateSegmentResponse(
@@ -507,6 +512,7 @@ class ParallelRangeDownloader(
             call.cancel()
             throw ce
         } finally {
+            cancelHandle?.dispose()
             activeStreams.decrementAndGet()
             unregisterCall(call)
         }
