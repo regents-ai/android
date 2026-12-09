@@ -17,6 +17,7 @@ import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.PairingCodeIssued
+import com.regentslabs.mobile.core.model.PairingCodeStatus
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.core.model.PreparedCloudRequest
 import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
@@ -111,7 +112,9 @@ sealed interface ActiveModalSheet {
     data object ReceiveUsdc : ActiveModalSheet
     data object ConnectedVaults : ActiveModalSheet
     data object TrioSetup : ActiveModalSheet
+    data object AccountDetail : ActiveModalSheet
     data class PairAgent(val initialCode: String = "") : ActiveModalSheet
+    data object AddAgentAddress : ActiveModalSheet
     data class AgentSpendPolicy(val agent: AgentRecord?) : ActiveModalSheet
     data class HelpAndFeedback(
         val topic: RegentHelpTopic,
@@ -175,6 +178,7 @@ data class RegentsUiState(
     // Agents, Policies, Payment Requests & Techtree Writing Orders
     val agents: List<AgentRecord> = emptyList(),
     val generatedPairingCode: PairingCodeIssued? = null,
+    val pairingCodeStatus: PairingCodeStatus? = null,
     val globalSpendPolicy: RegentSpendPolicy = RegentSpendPolicy(),
     val agentPolicies: Map<String, RegentSpendPolicy> = emptyMap(),
     val paymentRequests: List<PaymentRequestRecord> = emptyList(),

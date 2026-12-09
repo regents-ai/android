@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
@@ -1224,6 +1225,7 @@ fun CloakControlDeckSheet(
     canPushActiveThread: Boolean,
     onStartScanLan: () -> Unit,
     onPairViaQr: () -> Unit,
+    onPastePairingLink: (String) -> Unit = {},
     onOpenTrioSetup: () -> Unit = {},
     onSyncWallets: () -> Unit,
     onSyncGuardian: () -> Unit,
@@ -1459,8 +1461,11 @@ fun CloakControlDeckSheet(
                     }
                 } else {
                     RegentCard {
+                        @Suppress("DEPRECATION")
+                        val clipboard = LocalClipboardManager.current
+                        var pasteNote by remember { mutableStateOf<String?>(null) }
                         Text(
-                            text = "Pair Cloak Desktop to run local models, push/pull chat threads, search desktop screenshots, and monitor local wallets.",
+                            text = "Connect both devices to Wi-Fi or Tailscale. Scan or paste the pairing invitation from Cloak Desktop (macOS, Windows, or Linux).",
                             style = RegentType.Body14,
                             color = RegentColors.TextMuted,
                         )
@@ -1479,12 +1484,33 @@ fun CloakControlDeckSheet(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        RegentSecondaryButton(
-                            text = "3-Step Desktop & Web Guide",
-                            icon = Icons.Rounded.Devices,
-                            onClick = { onDismiss(); onOpenTrioSetup() },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            RegentSecondaryButton(
+                                text = "3-Step Guide",
+                                icon = Icons.Rounded.Devices,
+                                onClick = { onDismiss(); onOpenTrioSetup() },
+                                modifier = Modifier.weight(1f),
+                            )
+                            RegentSecondaryButton(
+                                text = "Paste Link",
+                                icon = Icons.Rounded.ContentPaste,
+                                onClick = {
+                                    val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                    if (clip.isEmpty()) {
+                                        pasteNote = "Clipboard is empty — copy a pairing link from Cloak Desktop first."
+                                    } else {
+                                        pasteNote = null
+                                        onDismiss()
+                                        onPastePairingLink(clip)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        pasteNote?.let { note ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(text = note, style = RegentType.Caption, color = RegentColors.Warning)
+                        }
                     }
                 }
             }

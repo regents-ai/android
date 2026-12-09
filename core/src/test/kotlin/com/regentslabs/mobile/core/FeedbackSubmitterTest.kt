@@ -234,6 +234,7 @@ class FeedbackSubmitterTest {
             assertTrue(topic.activeViewTag.length <= FeedbackSubmitter.MAX_ACTIVE_VIEW_CHARACTERS)
             assertTrue(topic.summary.isNotBlank())
             assertTrue(topic.privacyNote.isNotBlank())
+            assertTrue(topic.offlineNote.isNotBlank())
             assertTrue("Expected >= 2 help tips for ${topic.name}", topic.tips.size >= 2)
         }
     }

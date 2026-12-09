@@ -11,6 +11,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.PixelCopy
+import android.view.View
+import android.view.Window
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,14 +43,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -76,6 +83,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.graphics.scale
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.RegentHelpTopic
@@ -150,6 +158,8 @@ fun RegentHelpButton(
 /**
  * Consistent modal sheet top toolbar matching iOS Build 24:
  * Leading `Close` + compact `?` help button, centered nav title, optional trailing action.
+ * Automatically resolves the active Compose Dialog [Window] so screenshots capture the
+ * sheet itself rather than the dimmed screen behind it.
  */
 @Composable
 fun RegentSheetToolbar(
@@ -160,6 +170,7 @@ fun RegentSheetToolbar(
     dismissEnabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val localView = LocalView.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -176,7 +187,12 @@ fun RegentSheetToolbar(
                     color = RegentColors.Chrome,
                 )
             }
-            RegentHelpButton(onClick = onOpenHelp)
+            RegentHelpButton(
+                onClick = {
+                    ActiveHelpWindowCapture.overrideWindow = resolveDialogWindow(localView)
+                    onOpenHelp()
+                },
+            )
         }
         Text(
             text = title,
@@ -193,20 +209,32 @@ fun RegentSheetToolbar(
     }
 }
 
+internal object ActiveHelpWindowCapture {
+    @Volatile
+    var overrideWindow: Window? = null
+}
+
+private fun resolveDialogWindow(view: View?): Window? {
+    var parent = view?.parent
+    while (parent != null) {
+        if (parent is DialogWindowProvider) return parent.window
+        parent = (parent as? View)?.parent
+    }
+    return null
+}
+
 /**
- * Captures the active Android window before opening [HelpAndFeedbackSheet] so the user can
- * optionally attach a screenshot of the exact view they tapped `?` from.
- * Never uploads or persists the image unless the user explicitly attaches and taps Send.
+ * Captures the active Android window (or active modal sheet dialog window) before opening
+ * [HelpAndFeedbackSheet] so the user can optionally attach a screenshot of the exact view
+ * they tapped `?` from. Never uploads or persists the image unless the user explicitly attaches and sends.
  */
 fun captureWindowScreenshot(
     activity: Activity?,
     onCaptured: (ByteArray?) -> Unit,
 ) {
-    if (activity == null) {
-        onCaptured(null)
-        return
-    }
-    val window = activity.window
+    val overrideWin = ActiveHelpWindowCapture.overrideWindow
+    ActiveHelpWindowCapture.overrideWindow = null
+    val window = overrideWin ?: activity?.window
     val decorView = window?.decorView
     if (window == null || decorView == null || decorView.width <= 0 || decorView.height <= 0) {
         onCaptured(null)
@@ -366,6 +394,9 @@ private data class LocalAttachment(
 fun HelpAndFeedbackSheet(
     topic: RegentHelpTopic,
     initialScreenPng: ByteArray?,
+    isOnline: Boolean = true,
+    isLocalOnly: Boolean = false,
+    hideBalances: Boolean = false,
     onSubmitFeedback: suspend (FeedbackSubmissionRequest) -> Result<FeedbackSubmissionReceipt>,
     onOpenUrl: (String) -> Unit,
     onOpenTrioSetup: () -> Unit = {},
@@ -573,6 +604,28 @@ fun HelpAndFeedbackSheet(
                         }
                     }
 
+                    // Airplane Mode / Offline posture note (1:1 parity with iOS Build 24)
+                    RegentCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AirplanemodeActive,
+                                contentDescription = null,
+                                tint = RegentColors.Success,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(17.dp),
+                            )
+                            Text(
+                                text = topic.offlineNote,
+                                style = RegentType.Caption,
+                                color = RegentColors.TextMuted,
+                            )
+                        }
+                    }
+
                     RegentDivider(tone = RegentDividerTone.RULE)
 
                     // --- Section 2: Direct Feedback & Optional Screenshot (Cloak-inspired) ---
@@ -583,6 +636,42 @@ fun HelpAndFeedbackSheet(
                             style = RegentType.Caption,
                             color = RegentColors.TextMuted,
                         )
+                    }
+
+                    if (!isOnline) {
+                        RegentCard(
+                            borderColor = RegentColors.Warning.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.WifiOff, null, tint = RegentColors.Warning, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "You’re offline. Copy your message or reconnect to send directly.",
+                                    style = RegentType.Caption,
+                                    color = RegentColors.Warning,
+                                )
+                            }
+                        }
+                    } else if (isLocalOnly) {
+                        RegentCard(
+                            borderColor = RegentColors.Warning.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Lock, null, tint = RegentColors.Warning, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Direct send is paused in Local-Only mode. Copy your message or allow connections in Settings.",
+                                    style = RegentType.Caption,
+                                    color = RegentColors.Warning,
+                                )
+                            }
+                        }
                     }
 
                     RegentPillPicker(
@@ -665,6 +754,25 @@ fun HelpAndFeedbackSheet(
                         }
 
                         if (initialScreenPng != null) {
+                            if (!hideBalances && topic.exposesFinancialBalances) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = null,
+                                        tint = RegentColors.Warning,
+                                        modifier = Modifier.padding(top = 1.dp).size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Balances are currently visible. Enable Balance Shield before attaching screenshots if you prefer to hide totals.",
+                                        style = RegentType.Caption,
+                                        color = RegentColors.Warning,
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier
@@ -892,7 +1000,7 @@ fun HelpAndFeedbackSheet(
                     }
 
                     // Primary Send CTA
-                    val canSend = !isSending && (message.isNotBlank() || activeAttachments.isNotEmpty())
+                    val canSend = !isSending && isOnline && !isLocalOnly && (message.isNotBlank() || activeAttachments.isNotEmpty())
                     RegentPrimaryButton(
                         text = when {
                             isSending -> "Sending…"
@@ -902,6 +1010,7 @@ fun HelpAndFeedbackSheet(
                         },
                         loading = isSending,
                         enabled = canSend,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             scope.launch {
                                 isSending = true

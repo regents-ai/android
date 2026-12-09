@@ -335,7 +335,11 @@ class RegentsAppViewModel(
         routerStore.submitQrAuthDecision(activity, challengeId, approved)
 
     fun generateAgentPairingCode(name: String, kind: AgentKind) = agentsStore.generateAgentPairingCode(name, kind)
+    fun discardActivePairingCode() = agentsStore.discardActivePairingCode()
     fun confirmAgentPairingCode(code: String) = agentsStore.confirmAgentPairingCode(code)
+    fun addAgentAddress(name: String, kind: AgentKind, walletAddress: EvmAddress) =
+        agentsStore.addAgentAddress(name, kind, walletAddress)
+    fun renameAgent(agent: AgentRecord, newName: String) = agentsStore.renameAgent(agent, newName)
     fun toggleAgentPause(agent: AgentRecord) = agentsStore.toggleAgentPause(agent)
     fun deleteAgent(agent: AgentRecord) = agentsStore.deleteAgent(agent)
     fun refreshWritingOrders() = agentsStore.refreshWritingOrders()

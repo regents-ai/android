@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,9 +23,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -60,12 +63,14 @@ import com.regentslabs.mobile.ui.components.RegentCopyLabel
 import com.regentslabs.mobile.ui.components.RegentDivider
 import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmblem
+import com.regentslabs.mobile.ui.components.RegentMetricRow
 import com.regentslabs.mobile.ui.components.RegentPillPicker
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
+import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
@@ -483,12 +488,16 @@ fun RegentsAccountCard(
     isSignedIn: Boolean,
     isPreviewSession: Boolean,
     onOpenSignIn: () -> Unit = {},
+    onOpenDetail: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val chapter = LocalRegentChapter.current
     val address = EvmAddress.parse(account.primarySmartAccount)
 
-    RegentCard(modifier = modifier.fillMaxWidth()) {
+    RegentCard(
+        onClick = if (isSignedIn) onOpenDetail else null,
+        modifier = modifier.fillMaxWidth(),
+    ) {
         if (!isSignedIn) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -568,6 +577,152 @@ fun RegentsAccountCard(
                 text = "${account.linkedWallets.size} linked wallet(s) · ${account.pairedDevices.size} paired device(s)",
                 style = RegentType.Caption,
             )
+        }
+    }
+}
+
+/**
+ * Full Regents Account inspection sheet (1:1 parity with iOS Build 24 `RegentsAccountDetailSheet`).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RegentsAccountDetailSheet(
+    account: RegentsAccountSummary,
+    onScanQr: () -> Unit,
+    onOpenHelp: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RegentColors.Bg,
+        scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+        ) {
+            RegentSheetToolbar(
+                title = "Regents Account",
+                dismissLabel = "Done",
+                onDismiss = onDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
+                item {
+                    RegentCard {
+                        RegentSectionEyebrow("Identity", accent = chapter.key)
+                        Spacer(Modifier.height(6.dp))
+                        RegentMetricRow("Handle", account.formattedHandle)
+                        account.displayName?.takeIf { it.isNotBlank() }?.let {
+                            RegentMetricRow("Name", it)
+                        }
+                        val key = account.keyfleetKey
+                        if (key != null) {
+                            RegentMetricRow(
+                                "Keyfleet Key",
+                                if (key.verified) "${key.label} · Verified" else key.label,
+                                valueColor = if (key.verified) RegentColors.Success else RegentColors.TextMuted,
+                            )
+                            key.shortFingerprint?.let { fp ->
+                                RegentMetricRow("Fingerprint", fp, mono = true)
+                            }
+                        } else {
+                            RegentMetricRow("Keyfleet Key", "Not linked", valueColor = RegentColors.TextMuted)
+                        }
+                        RegentMetricRow("Directory", if (account.source == "regents_bridge") "regents.sh Live" else "Mobile Profile")
+                    }
+                }
+
+                item {
+                    RegentCard {
+                        RegentSectionEyebrow("Linked Wallets (${account.linkedWallets.size})", accent = chapter.key)
+                        Spacer(Modifier.height(8.dp))
+                        if (account.linkedWallets.isEmpty()) {
+                            Text("No linked wallets reported yet.", style = RegentType.Body14, color = RegentColors.TextMuted)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                account.linkedWallets.forEach { w ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AccountBalanceWallet,
+                                            contentDescription = null,
+                                            tint = if (w.isPrimary) chapter.key else RegentColors.Chrome,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(w.label, style = RegentType.SemiBold)
+                                                if (w.isPrimary) Text("Primary", style = RegentType.MonoSmall, color = RegentColors.Success)
+                                            }
+                                            Text(
+                                                text = "${w.kind} · ${EvmAddress.parse(w.address)?.shortened ?: w.address}",
+                                                style = RegentType.MonoSmall,
+                                                color = RegentColors.TextMuted,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    RegentCard {
+                        RegentSectionEyebrow("Paired Devices (${account.pairedDevices.size})", accent = chapter.key)
+                        Spacer(Modifier.height(8.dp))
+                        if (account.pairedDevices.isEmpty()) {
+                            Text("No paired desktop or web sessions yet.", style = RegentType.Body14, color = RegentColors.TextMuted)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                account.pairedDevices.forEach { device ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Devices,
+                                            contentDescription = null,
+                                            tint = chapter.key,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(device.name, style = RegentType.SemiBold)
+                                            Text(device.kind, style = RegentType.Caption, color = RegentColors.TextMuted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    RegentPrimaryButton(
+                        text = "Sign in on regents.sh or Cloak Desktop",
+                        icon = Icons.Rounded.QrCodeScanner,
+                        onClick = {
+                            onDismiss()
+                            onScanQr()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
     }
 }

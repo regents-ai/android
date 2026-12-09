@@ -104,6 +104,7 @@ fun SettingsScreen(
     onClearDiagnostics: () -> Unit,
     onOpenGuardian: () -> Unit,
     onOpenTrioSetup: () -> Unit = {},
+    onOpenAccountDetail: () -> Unit = {},
     onOpenSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onOpenHelp: () -> Unit = {},
@@ -221,6 +222,7 @@ fun SettingsScreen(
                     isSignedIn = isSignedIn,
                     isPreviewSession = isPreviewSession,
                     onOpenSignIn = onOpenSignIn,
+                    onOpenDetail = onOpenAccountDetail,
                 )
             }
 

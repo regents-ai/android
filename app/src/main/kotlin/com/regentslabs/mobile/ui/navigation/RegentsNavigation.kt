@@ -73,6 +73,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
+import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
@@ -82,11 +83,13 @@ import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCommandPaletteSheet
 import com.regentslabs.mobile.ui.components.RegentPrivacyCurtain
+import com.regentslabs.mobile.ui.features.agents.AddAgentAddressSheet
 import com.regentslabs.mobile.ui.features.agents.AgentSpendPolicySheet
 import com.regentslabs.mobile.ui.features.agents.AgentsTabScreen
 import com.regentslabs.mobile.ui.features.agents.PairAgentSheet
 import com.regentslabs.mobile.ui.features.agents.ScreenshotSearchScreen
 import com.regentslabs.mobile.ui.features.agents.WritingModelTrainingScreen
+import com.regentslabs.mobile.ui.features.auth.RegentsAccountDetailSheet
 import com.regentslabs.mobile.ui.features.auth.SignInSheet
 import com.regentslabs.mobile.ui.features.chat.ChatTabScreen
 import com.regentslabs.mobile.ui.features.chat.CloakControlDeckSheet
@@ -291,6 +294,7 @@ fun RegentsRootApp(
                                 )
                             },
                             onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
+                            onOpenAddAgentAddress = { viewModel.openModal(ActiveModalSheet.AddAgentAddress) },
                             onOpenGlobalGuardrails = { viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(null)) },
                             onRefreshRequests = viewModel::refreshAllLiveData,
                             onOpenSettings = { backStack.add(RegentsNavKey.Settings) },
@@ -429,6 +433,7 @@ fun RegentsRootApp(
                                             )
                                         },
                                         onOpenSpendPolicy = { agent -> viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(agent)) },
+                                        onRenameAgent = viewModel::renameAgent,
                                         onToggleAgentPause = viewModel::toggleAgentPause,
                                         onDeleteAgent = viewModel::deleteAgent,
                                         onOpenScreenshotSearch = {
@@ -503,6 +508,7 @@ fun RegentsRootApp(
                                     onClearDiagnostics = viewModel::clearExitDiagnostics,
                                     onOpenGuardian = { backStack.add(RegentsNavKey.GuardianVault) },
                                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
+                                    onOpenAccountDetail = { viewModel.openModal(ActiveModalSheet.AccountDetail) },
                                     onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
                                     onSignOut = {
                                         while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
@@ -694,6 +700,7 @@ fun RegentsRootApp(
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onStartScanLan = viewModel::startLanDiscovery,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onPastePairingLink = viewModel::handleQrOrDeepLink,
                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = { viewModel.syncCloakGuardianVault(activity) },
@@ -829,12 +836,29 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
+                ActiveModalSheet.AccountDetail -> RegentsAccountDetailSheet(
+                    account = state.currentAccount,
+                    onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.ACCOUNT_CARD) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
                 is ActiveModalSheet.PairAgent -> PairAgentSheet(
                     initialCode = modal.initialCode,
                     generatedCode = state.generatedPairingCode,
+                    pairingStatus = state.pairingCodeStatus,
                     isBusy = state.isSubmittingAction,
                     onConfirmCode = viewModel::confirmAgentPairingCode,
                     onGenerateCode = viewModel::generateAgentPairingCode,
+                    onDiscardCode = viewModel::discardActivePairingCode,
+                    onOpenUrl = viewModel::openExternalUrl,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.AGENTS) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                ActiveModalSheet.AddAgentAddress -> AddAgentAddressSheet(
+                    isBusy = state.isSubmittingAction,
+                    onAddAgent = viewModel::addAgentAddress,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.AGENTS) },
                     onDismiss = viewModel::dismissModal,
                 )
@@ -854,6 +878,9 @@ fun RegentsRootApp(
                 is ActiveModalSheet.HelpAndFeedback -> HelpAndFeedbackSheet(
                     topic = modal.topic,
                     initialScreenPng = modal.initialScreenPng,
+                    isOnline = state.networkStatus.isOnline,
+                    isLocalOnly = state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY,
+                    hideBalances = state.preferences.privacyState.hideBalances,
                     onSubmitFeedback = viewModel::submitFeedback,
                     onOpenUrl = viewModel::openExternalUrl,
                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
@@ -869,6 +896,9 @@ fun RegentsRootApp(
                 HelpAndFeedbackSheet(
                     topic = help.topic,
                     initialScreenPng = help.initialScreenPng,
+                    isOnline = state.networkStatus.isOnline,
+                    isLocalOnly = state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY,
+                    hideBalances = state.preferences.privacyState.hideBalances,
                     onSubmitFeedback = viewModel::submitFeedback,
                     onOpenUrl = viewModel::openExternalUrl,
                     onOpenTrioSetup = {
@@ -909,6 +939,7 @@ private fun RegentsMainTopBar(
     onOpenScanner: () -> Unit,
     onToggleHideBalances: () -> Unit,
     onOpenPairAgent: () -> Unit,
+    onOpenAddAgentAddress: () -> Unit,
     onOpenGlobalGuardrails: () -> Unit,
     onRefreshRequests: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1045,6 +1076,11 @@ private fun RegentsMainTopBar(
                                 text = { Text("Pair Agent (SIWA Code)", style = RegentType.Body14, color = RegentColors.Chrome) },
                                 leadingIcon = { Icon(Icons.Rounded.QrCodeScanner, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
                                 onClick = { agentMenuExpanded = false; onOpenPairAgent() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Address Only", style = RegentType.Body14, color = RegentColors.Chrome) },
+                                leadingIcon = { Icon(Icons.Rounded.Add, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                                onClick = { agentMenuExpanded = false; onOpenAddAgentAddress() },
                             )
                             DropdownMenuItem(
                                 text = { Text("Scan QR", style = RegentType.Body14, color = RegentColors.Chrome) },

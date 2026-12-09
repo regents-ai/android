@@ -23,10 +23,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -35,7 +37,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -76,6 +82,7 @@ import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PairingCodeIssued
+import com.regentslabs.mobile.core.model.PairingCodeStatus
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
@@ -121,6 +128,7 @@ fun AgentsTabScreen(
     onOpenScanner: () -> Unit,
     onSendUsdcToAgent: (AgentRecord) -> Unit,
     onOpenSpendPolicy: (AgentRecord?) -> Unit,
+    onRenameAgent: (AgentRecord, String) -> Unit = { _, _ -> },
     onToggleAgentPause: (AgentRecord) -> Unit,
     onDeleteAgent: (AgentRecord) -> Unit,
     onOpenScreenshotSearch: () -> Unit,
@@ -128,6 +136,41 @@ fun AgentsTabScreen(
     onOpenCloakOrTrio: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
+    var agentToRename by remember { mutableStateOf<AgentRecord?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+
+    agentToRename?.let { target ->
+        AlertDialog(
+            onDismissRequest = { agentToRename = null },
+            containerColor = RegentColors.Surface,
+            titleContentColor = RegentColors.Chrome,
+            textContentColor = RegentColors.Prose,
+            title = { Text("Rename Agent", style = RegentType.Title) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Agent name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(RegentDimens.CardRadius),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameDraft.trim().isNotEmpty(),
+                    onClick = {
+                        val trimmed = renameDraft.trim()
+                        agentToRename = null
+                        onRenameAgent(target, trimmed)
+                    },
+                ) { Text("Save", color = chapter.key) }
+            },
+            dismissButton = {
+                TextButton(onClick = { agentToRename = null }) { Text("Cancel", color = RegentColors.TextMuted) }
+            },
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
@@ -222,6 +265,7 @@ fun AgentsTabScreen(
                             hideBalances = hideBalances,
                             onSendUsdc = { onSendUsdcToAgent(agent) },
                             onSpendGuardrails = { onOpenSpendPolicy(agent) },
+                            onRename = { renameDraft = agent.name; agentToRename = agent },
                             onTogglePause = { onToggleAgentPause(agent) },
                             onRemove = { onDeleteAgent(agent) },
                         )
@@ -349,6 +393,7 @@ private fun AgentRankedHairlineRow(
     hideBalances: Boolean,
     onSendUsdc: () -> Unit,
     onSpendGuardrails: () -> Unit,
+    onRename: () -> Unit = {},
     onTogglePause: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -457,6 +502,11 @@ private fun AgentRankedHairlineRow(
                     onClick = { menuExpanded = false; onSpendGuardrails() },
                 )
                 DropdownMenuItem(
+                    text = { Text("Rename Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
+                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                    onClick = { menuExpanded = false; onRename() },
+                )
+                DropdownMenuItem(
                     text = { Text(if (isPaused) "Resume Agent" else "Pause Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
                     leadingIcon = { Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
                     onClick = { menuExpanded = false; onTogglePause() },
@@ -483,16 +533,195 @@ private fun AgentRankedHairlineRow(
 fun PairAgentSheet(
     initialCode: String = "",
     generatedCode: PairingCodeIssued?,
+    pairingStatus: PairingCodeStatus? = null,
     isBusy: Boolean,
     onConfirmCode: (String) -> Unit,
     onGenerateCode: (name: String, kind: AgentKind) -> Unit,
+    onDiscardCode: () -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var codeInput by remember(initialCode) { mutableStateOf(initialCode) }
     var nameInput by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf(AgentKind.MUSE) }
+    var copiedCode by remember(generatedCode?.code) { mutableStateOf(false) }
+
+    val handleDismiss: () -> Unit = {
+        if (generatedCode != null) onDiscardCode()
+        onDismiss()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = handleDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = RegentColors.Bg,
+        scrimColor = RegentColors.SheetDim,
+        dragHandle = null,
+        shape = RoundedCornerShape(topStart = RegentDimens.SheetTopRadius, topEnd = RegentDimens.SheetTopRadius),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            RegentSheetToolbar(
+                title = "Pair Agent",
+                dismissLabel = "Cancel",
+                dismissEnabled = !isBusy,
+                onDismiss = handleDismiss,
+                onOpenHelp = onOpenHelp,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                RegentSectionEyebrow(text = "Pair Agent", accent = chapter.key)
+                Text(text = "Connect an agent with a one-time SIWA code", style = RegentType.Display, color = chapter.key)
+
+                if (generatedCode != null) {
+                    RegentCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            QrCodeImage(payload = "regentsmobile://pair-agent?code=${generatedCode.code}", size = 168.dp)
+                            Text(text = generatedCode.code, style = RegentType.Display, color = chapter.key)
+                            Text(
+                                text = "Share this code with ${generatedCode.name.ifBlank { "your agent" }}.",
+                                style = RegentType.Caption,
+                                color = RegentColors.TextMuted,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RegentSecondaryButton(
+                                    text = if (copiedCode) "Copied!" else "Copy Code",
+                                    icon = Icons.Rounded.ContentCopy,
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(generatedCode.code))
+                                        copiedCode = true
+                                    },
+                                )
+                                TextButton(onClick = { onOpenUrl("https://siwa.regents.sh/skill.md") }) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("SIWA Key Setup", style = RegentType.Caption, color = chapter.key)
+                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = chapter.key, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    RegentCard {
+                        RegentSectionEyebrow(text = "Verification", accent = chapter.key)
+                        Spacer(Modifier.height(8.dp))
+                        when {
+                            pairingStatus?.isReadyToConfirm == true -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Rounded.CheckCircle, null, tint = RegentColors.Success, modifier = Modifier.size(18.dp))
+                                        Text("Agent signature verified", style = RegentType.SemiBold, color = RegentColors.Success)
+                                    }
+                                    pairingStatus.walletAddress?.let { w ->
+                                        Text("Wallet: $w", style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                                    }
+                                    RegentPrimaryButton(
+                                        text = "Confirm Pairing",
+                                        loading = isBusy,
+                                        onClick = { onConfirmCode(generatedCode.code) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                            pairingStatus?.isExpired == true -> {
+                                Text(
+                                    text = "This pairing code expired. Close and generate a new code.",
+                                    style = RegentType.Body14,
+                                    color = RegentColors.Error,
+                                )
+                            }
+                            else -> {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = chapter.key)
+                                    Text("Waiting for the agent to sign…", style = RegentType.Body14, color = RegentColors.TextMuted)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                RegentSecondaryButton(
+                                    text = "Confirm Manually",
+                                    enabled = !isBusy,
+                                    onClick = { onConfirmCode(generatedCode.code) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = { codeInput = it.uppercase() },
+                        label = { Text("Enter 8-char code (e.g. ABCD-EFGH)") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(RegentDimens.CardRadius),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    RegentPrimaryButton(
+                        text = "Confirm Agent Code",
+                        loading = isBusy,
+                        enabled = codeInput.trim().length >= 8,
+                        onClick = { onConfirmCode(codeInput.trim()) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    RegentCard {
+                        RegentSectionEyebrow(text = "Or generate a pairing code", accent = chapter.key)
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Agent name (e.g. Muse Alpha)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(RegentDimens.CardRadius),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AgentKind.entries.forEach { kind ->
+                                RegentStatusPill(
+                                    label = kind.displayName,
+                                    color = if (selectedKind == kind) chapter.key else RegentColors.TextMuted,
+                                    onClick = { selectedKind = kind },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        RegentSecondaryButton(
+                            text = "Generate 10-Minute Pairing Code",
+                            enabled = !isBusy,
+                            onClick = { onGenerateCode(nameInput.trim(), selectedKind) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddAgentAddressSheet(
+    isBusy: Boolean,
+    onAddAgent: (name: String, kind: AgentKind, address: EvmAddress) -> Unit,
+    onOpenHelp: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    var nameInput by remember { mutableStateOf("") }
+    var selectedKind by remember { mutableStateOf(AgentKind.OTHER) }
+    var addressInput by remember { mutableStateOf("") }
+    val parsedAddress = remember(addressInput) { EvmAddress.parse(addressInput) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -504,7 +733,9 @@ fun PairAgentSheet(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             RegentSheetToolbar(
-                title = "Pair Agent",
+                title = "Add Base Address",
+                dismissLabel = "Cancel",
+                dismissEnabled = !isBusy,
                 onDismiss = onDismiss,
                 onOpenHelp = onOpenHelp,
             )
@@ -513,68 +744,48 @@ fun PairAgentSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
                     .padding(top = 6.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                RegentSectionEyebrow(text = "Pair Agent", accent = chapter.key)
-            Text(text = "Connect an agent with a one-time SIWA code", style = RegentType.Display, color = chapter.key)
-
-            OutlinedTextField(
-                value = codeInput,
-                onValueChange = { codeInput = it.uppercase() },
-                label = { Text("Enter 8-char code (e.g. ABCD-EFGH)") },
-                singleLine = true,
-                shape = RoundedCornerShape(RegentDimens.CardRadius),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            RegentPrimaryButton(
-                text = "Confirm Agent Code",
-                loading = isBusy,
-                enabled = codeInput.trim().length >= 8,
-                onClick = { onConfirmCode(codeInput.trim()) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            RegentCard {
-                RegentSectionEyebrow(text = "Or generate a pairing code", accent = chapter.key)
-                Spacer(Modifier.height(8.dp))
-                if (generatedCode != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        QrCodeImage(payload = "regentsmobile://pair-agent?code=${generatedCode.code}", size = 180.dp)
-                        Text(text = generatedCode.code, style = RegentType.Display, color = chapter.key)
-                        Text(text = "Share this code with ${generatedCode.name.ifBlank { "your agent" }}.", style = RegentType.Caption)
+                RegentSectionEyebrow(text = "Address-Only Agent", accent = chapter.key)
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(RegentDimens.CardRadius),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AgentKind.entries.forEach { kind ->
+                        RegentStatusPill(
+                            label = kind.displayName,
+                            color = if (selectedKind == kind) chapter.key else RegentColors.TextMuted,
+                            onClick = { selectedKind = kind },
+                        )
                     }
-                } else {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Agent name (e.g. Muse Alpha)") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(RegentDimens.CardRadius),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AgentKind.entries.forEach { kind ->
-                            RegentStatusPill(
-                                label = kind.displayName,
-                                color = if (selectedKind == kind) chapter.key else RegentColors.TextMuted,
-                                onClick = { selectedKind = kind },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    RegentSecondaryButton(
-                        text = "Generate 10-Minute Pairing Code",
-                        enabled = !isBusy,
-                        onClick = { onGenerateCode(nameInput.trim(), selectedKind) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
-            }
+                OutlinedTextField(
+                    value = addressInput,
+                    onValueChange = { addressInput = it.trim() },
+                    label = { Text("0x… Base Wallet Address") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(RegentDimens.CardRadius),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (addressInput.isNotBlank() && parsedAddress == null) {
+                    Text("Enter a valid 42-character 0x Base address.", style = RegentType.Caption, color = RegentColors.Warning)
+                }
+                RegentPrimaryButton(
+                    text = "Add Agent",
+                    loading = isBusy,
+                    enabled = !isBusy && nameInput.trim().isNotEmpty() && parsedAddress != null,
+                    onClick = {
+                        if (parsedAddress != null) {
+                            onAddAgent(nameInput.trim(), selectedKind, parsedAddress)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
