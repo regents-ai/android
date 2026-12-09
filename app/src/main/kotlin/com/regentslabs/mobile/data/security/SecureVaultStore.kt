@@ -61,6 +61,31 @@ class SecureVaultStore(private val context: Context) {
         vaultPrefs.edit().remove(key).apply()
     }
 
+    /**
+     * Stores a Cloak Desktop bearer token scoped to a specific paired [deviceId] (supporting up to
+     * 8 paired desktops cleanly without token cross-contamination).
+     */
+    suspend fun putCloakBearerToken(deviceId: String, token: String) {
+        putSecret(cloakBearerTokenKey(deviceId), token)
+    }
+
+    /**
+     * Loads the bearer token for [deviceId], transparently migrating any legacy single-desktop
+     * [KEY_CLOAK_BEARER_TOKEN] secret on first read so existing pairings never break.
+     */
+    suspend fun getCloakBearerToken(deviceId: String): String? {
+        val scopedKey = cloakBearerTokenKey(deviceId)
+        getSecret(scopedKey)?.let { return it }
+        val legacy = getSecret(KEY_CLOAK_BEARER_TOKEN) ?: return null
+        putSecret(scopedKey, legacy)
+        removeSecret(KEY_CLOAK_BEARER_TOKEN)
+        return legacy
+    }
+
+    suspend fun removeCloakBearerToken(deviceId: String) {
+        removeSecret(cloakBearerTokenKey(deviceId))
+    }
+
     suspend fun encryptBlob(plaintext: String, associatedData: String): String = withContext(Dispatchers.IO) {
         val encrypted = aead.encrypt(
             plaintext.toByteArray(Charsets.UTF_8),
@@ -198,6 +223,20 @@ class SecureVaultStore(private val context: Context) {
     }.getOrNull()
 
     /**
+     * Returns the base64-encoded SubjectPublicKeyInfo (X.509 PKIX) public key for this device's
+     * Android Keystore ECDSA P-256 approval-signing keypair, creating the keypair on first use.
+     * Sent in `POST /v1/pair` as `publicKey` so Cloak Desktop verifies `SHA256withECDSA` signatures
+     * on `POST /v1/approvals/:id/decision`.
+     */
+    suspend fun getOrCreateCloakApprovalPublicKeyBase64(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val keyPair = ensureCloakApprovalEcKeyPair() ?: return@withContext null
+            val encoded = keyPair.public.encoded ?: return@withContext null
+            Base64.encodeToString(encoded, Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    /**
      * Signs a Cloak Desktop remote approval decision (`approvalId|challengeNonce|decision`) using a
      * device-bound ECDSA P-256 key stored in Android Keystore (matching iOS Build 22 Secure Enclave P-256 signing).
      */
@@ -207,7 +246,7 @@ class SecureVaultStore(private val context: Context) {
         decision: String,
     ): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val privateKey = ensureCloakApprovalEcPrivateKey() ?: return@withContext null
+            val privateKey = ensureCloakApprovalEcKeyPair()?.private ?: return@withContext null
             val payload = com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
                 approvalId = approvalId,
                 challengeNonce = challengeNonce,
@@ -222,9 +261,13 @@ class SecureVaultStore(private val context: Context) {
         }.getOrNull()
     }
 
-    private fun ensureCloakApprovalEcPrivateKey(): java.security.PrivateKey? = runCatching {
+    private fun ensureCloakApprovalEcKeyPair(): java.security.KeyPair? = runCatching {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (keyStore.getKey(CLOAK_APPROVAL_EC_ALIAS, null) as? java.security.PrivateKey)?.let { return it }
+        val existingPrivate = keyStore.getKey(CLOAK_APPROVAL_EC_ALIAS, null) as? java.security.PrivateKey
+        val existingPublic = keyStore.getCertificate(CLOAK_APPROVAL_EC_ALIAS)?.publicKey
+        if (existingPrivate != null && existingPublic != null) {
+            return java.security.KeyPair(existingPublic, existingPrivate)
+        }
 
         val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
@@ -235,7 +278,7 @@ class SecureVaultStore(private val context: Context) {
             .setDigests(KeyProperties.DIGEST_SHA256)
             .build()
         kpg.initialize(spec)
-        kpg.generateKeyPair().private
+        kpg.generateKeyPair()
     }.getOrNull()
 
     private fun guardianFile(): File = File(context.noBackupFilesDir, GUARDIAN_FILE_NAME)
@@ -259,5 +302,8 @@ class SecureVaultStore(private val context: Context) {
         const val KEY_DEMO_SESSION_USER = "demo_session_user"
         const val KEY_OFFLINE_WALLET_SNAPSHOT = "offline_wallet_snapshot_v1"
         const val KEY_OFFLINE_CHAT_OUTBOX = "offline_chat_outbox_v1"
+
+        fun cloakBearerTokenKey(deviceId: String): String =
+            "cloak_bearer_token_${deviceId.trim()}"
     }
 }

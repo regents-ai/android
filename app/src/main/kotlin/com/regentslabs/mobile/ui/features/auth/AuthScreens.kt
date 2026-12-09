@@ -696,6 +696,8 @@ fun RegentsAccountDetailSheet(
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 account.linkedWallets.forEach { w ->
+                                    val isActiveSigner = w.isSameAddress(account.activeSignerAddress)
+                                    val resolvedLabel = w.displayRoleLabel(account.activeSignerAddress)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -703,13 +705,17 @@ fun RegentsAccountDetailSheet(
                                         Icon(
                                             imageVector = Icons.Rounded.AccountBalanceWallet,
                                             contentDescription = null,
-                                            tint = if (w.isPrimary) chapter.key else RegentColors.Chrome,
+                                            tint = if (isActiveSigner || w.isPrimary) chapter.key else RegentColors.Chrome,
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                Text(w.label, style = RegentType.SemiBold)
-                                                if (w.isPrimary) Text("Primary", style = RegentType.MonoSmall, color = RegentColors.Success)
+                                                Text(resolvedLabel, style = RegentType.SemiBold)
+                                                if (isActiveSigner) {
+                                                    RegentStatusPill(label = "Android Signer", color = chapter.key)
+                                                } else if (w.isPrimary) {
+                                                    Text("Primary", style = RegentType.MonoSmall, color = RegentColors.Success)
+                                                }
                                             }
                                             Text(
                                                 text = "${w.kind} · ${EvmAddress.parse(w.address)?.shortened ?: w.address}",

@@ -210,7 +210,9 @@ fun RegentsRootApp(
             if (state.activeThread?.messages.isNullOrEmpty()) RegentBackdropStyle.FIELD else RegentBackdropStyle.PLAIN
         }
         selectedTabIndex == 3 -> {
-            if (!state.isSignedIn || (state.paymentRequests.isEmpty() && state.cloakApprovals.isEmpty())) {
+            if ((!state.isSignedIn && state.cloakApprovals.isEmpty()) ||
+                (state.paymentRequests.isEmpty() && state.cloakApprovals.isEmpty() && state.dedupedUnifiedInbox.isEmpty())
+            ) {
                 RegentBackdropStyle.FIELD
             } else {
                 RegentBackdropStyle.GLOWS
@@ -377,6 +379,7 @@ fun RegentsRootApp(
 
                                     1 -> WalletTabScreen(
                                         isSignedIn = state.isSignedIn,
+                                        account = state.currentAccount,
                                         smartAccountAddress = state.smartAccountAddress,
                                         smartAccountUsdc = state.smartAccountUsdc,
                                         connectedVaults = state.connectedVaults,
@@ -461,6 +464,8 @@ fun RegentsRootApp(
                                         isSignedIn = state.isSignedIn,
                                         paymentRequests = state.paymentRequests,
                                         cloakApprovals = state.cloakApprovals,
+                                        unifiedInbox = state.dedupedUnifiedInbox,
+                                        desktopActiveAtKeyboard = state.isDesktopActiveAtKeyboard,
                                         hideBalances = state.preferences.privacyState.hideBalances,
                                         networkStatus = state.networkStatus,
                                         walletSnapshotCachedAtMs = state.walletSnapshotCachedAtMs,
@@ -473,6 +478,7 @@ fun RegentsRootApp(
                                         onSelectCloakApproval = { app ->
                                             viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
                                         },
+                                        onAckInboxItem = viewModel::ackInboxItem,
                                     )
                                 }
                             }
@@ -613,6 +619,7 @@ fun RegentsRootApp(
                 )
 
                 ActiveModalSheet.UniversalScanner -> UniversalQrScannerSheet(
+                    targetDeviceHint = state.pendingPairDesktopHint,
                     onPayloadScanned = viewModel::handleQrOrDeepLink,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
                     onDismiss = viewModel::dismissModal,
@@ -692,16 +699,23 @@ fun RegentsRootApp(
 
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
                     pairedDevice = state.preferences.pairedCloakDevice,
+                    pairedDevices = state.preferences.pairedCloakDevices,
                     controlStatus = state.cloakControlStatus,
                     meshModels = state.cloakMeshModels,
                     activeRoute = state.preferences.activeRoute,
                     activeModelId = state.preferences.activeModelId,
                     discoveredServices = state.discoveredCloakServices,
+                    machineDirectory = state.machineDirectory,
+                    wakingMachineId = state.wakingMachineId,
                     isScanningLan = state.isScanningLan,
                     isBusy = state.isSubmittingAction,
                     incomingTranscripts = state.incomingCloakTranscripts,
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onStartScanLan = viewModel::startLanDiscovery,
+                    onSelectPairedDevice = viewModel::switchActiveCloakDesktop,
+                    onSelectDiscoveredService = viewModel::tapDiscoveredCloakService,
+                    onRefreshDirectory = viewModel::refreshMachineDirectory,
+                    onOpenCloudSprite = viewModel::openCloudSprite,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onPastePairingLink = viewModel::handleQrOrDeepLink,
                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
@@ -718,7 +732,7 @@ fun RegentsRootApp(
                         viewModel.refreshScreenshotFolders()
                         backStack.add(RegentsNavKey.ScreenshotSearch)
                     },
-                    onUnpair = viewModel::unpairCloakDesktop,
+                    onUnpair = { viewModel.unpairCloakDesktop() },
                     onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
                     onDismiss = viewModel::dismissModal,
                 )
@@ -802,6 +816,7 @@ fun RegentsRootApp(
                 }
 
                 ActiveModalSheet.ConnectedVaults -> ConnectedVaultsSheet(
+                    account = state.currentAccount,
                     smartAccountAddress = state.smartAccountAddress,
                     smartAccountUsdc = state.smartAccountUsdc,
                     connectedVaults = state.connectedVaults,
@@ -820,10 +835,12 @@ fun RegentsRootApp(
                     smartAccountAddress = state.smartAccountAddress,
                     hasLocalModelInstalled = hasLocalModelInstalled,
                     pairedCloak = state.preferences.pairedCloakDevice,
+                    pairedCloakDevices = state.preferences.pairedCloakDevices,
                     account = state.currentAccount,
                     discoveredCloakServices = state.discoveredCloakServices,
                     dismissedCard = state.preferences.dismissedTrioSetupGuide,
                     onStartLanDiscovery = viewModel::startLanDiscovery,
+                    onSelectDiscoveredService = viewModel::tapDiscoveredCloakService,
                     onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onOpenControlDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
                     onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },

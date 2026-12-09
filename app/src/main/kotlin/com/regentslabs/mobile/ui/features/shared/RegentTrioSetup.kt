@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
@@ -296,10 +297,12 @@ fun RegentTrioConnectSheet(
     smartAccountAddress: String?,
     hasLocalModelInstalled: Boolean,
     pairedCloak: CloakPairedDevice?,
+    pairedCloakDevices: List<CloakPairedDevice> = listOfNotNull(pairedCloak),
     account: RegentsAccountSummary,
     discoveredCloakServices: List<DiscoveredCloakService>,
     dismissedCard: Boolean,
     onStartLanDiscovery: () -> Unit,
+    onSelectDiscoveredService: (DiscoveredCloakService) -> Unit = {},
     onOpenScanner: () -> Unit,
     onOpenControlDeck: () -> Unit,
     onOpenSignIn: () -> Unit,
@@ -374,17 +377,27 @@ fun RegentTrioConnectSheet(
                                 connected = confirmedCloak != null,
                             )
 
+                            val pairedFps = pairedCloakDevices.mapNotNull { it.fingerprint?.trim()?.lowercase() }.toSet()
+                            val nearbyUnpaired = discoveredCloakServices.filter { peer ->
+                                val fp = peer.txt?.fingerprint?.trim()?.lowercase()
+                                fp == null || fp !in pairedFps
+                            }
+
                             if (!desktopPaired) {
                                 if (discoveredCloakServices.isNotEmpty()) {
                                     Spacer(Modifier.height(10.dp))
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        discoveredCloakServices.take(3).forEach { peer ->
+                                        discoveredCloakServices.take(4).forEach { peer ->
                                             val peerLabel = peer.txt?.deviceName?.takeIf(String::isNotBlank) ?: peer.serviceName
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                                                    .clickable {
+                                                        onDismiss()
+                                                        onSelectDiscoveredService(peer)
+                                                    }
                                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -395,10 +408,23 @@ fun RegentTrioConnectSheet(
                                                     tint = RegentColors.Success,
                                                     modifier = Modifier.size(16.dp),
                                                 )
-                                                Text(
-                                                    text = "Found on Wi-Fi: $peerLabel",
-                                                    style = RegentType.Medium.copy(fontSize = 13.sp),
-                                                    color = RegentColors.Chrome,
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Found on Wi-Fi: $peerLabel",
+                                                        style = RegentType.Medium.copy(fontSize = 13.sp),
+                                                        color = RegentColors.Chrome,
+                                                    )
+                                                    Text(
+                                                        text = "Tap to pair · ${peer.endpointUrl}",
+                                                        style = RegentType.MonoSmall,
+                                                        color = RegentColors.TextMuted,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = RegentColors.Success,
+                                                    modifier = Modifier.size(16.dp),
                                                 )
                                             }
                                         }
@@ -444,6 +470,52 @@ fun RegentTrioConnectSheet(
                                     }
                                 }
                             } else {
+                                if (nearbyUnpaired.isNotEmpty() && pairedCloakDevices.size < CloakPairedDevice.MAX_PAIRED_DEVICES) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        nearbyUnpaired.take(3).forEach { peer ->
+                                            val peerLabel = peer.txt?.deviceName?.takeIf(String::isNotBlank) ?: peer.serviceName
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                                                    .clickable {
+                                                        onDismiss()
+                                                        onSelectDiscoveredService(peer)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Wifi,
+                                                    contentDescription = null,
+                                                    tint = RegentColors.Success,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Add nearby desktop: $peerLabel",
+                                                        style = RegentType.Medium.copy(fontSize = 13.sp),
+                                                        color = RegentColors.Chrome,
+                                                    )
+                                                    Text(
+                                                        text = "Tap to pair (${pairedCloakDevices.size}/${CloakPairedDevice.MAX_PAIRED_DEVICES} paired)",
+                                                        style = RegentType.MonoSmall,
+                                                        color = RegentColors.TextMuted,
+                                                    )
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ChevronRight,
+                                                    contentDescription = null,
+                                                    tint = RegentColors.Success,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 Spacer(Modifier.height(12.dp))
                                 RegentSecondaryButton(
                                     text = "Open Control Deck",

@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Computer
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NorthEast
@@ -62,6 +65,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -98,12 +102,14 @@ import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
+import com.regentslabs.mobile.core.model.CloudSpriteMachine
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.RegentsMachineDirectory
 import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.security.RedactionMap
@@ -1291,16 +1297,23 @@ fun ModelPickerSheet(
 @Composable
 fun CloakControlDeckSheet(
     pairedDevice: CloakPairedDevice?,
+    pairedDevices: List<CloakPairedDevice> = listOfNotNull(pairedDevice),
     controlStatus: CloakRemoteControlStatus?,
     meshModels: List<CloakMeshModel> = emptyList(),
     activeRoute: InferenceRoute = InferenceRoute.ON_DEVICE,
     activeModelId: String = "",
     discoveredServices: List<DiscoveredCloakService>,
+    machineDirectory: RegentsMachineDirectory? = null,
+    wakingMachineId: String? = null,
     isScanningLan: Boolean,
     isBusy: Boolean,
     incomingTranscripts: List<CloakTranscript>,
     canPushActiveThread: Boolean,
     onStartScanLan: () -> Unit,
+    onSelectPairedDevice: (String) -> Unit = {},
+    onSelectDiscoveredService: (DiscoveredCloakService) -> Unit = {},
+    onRefreshDirectory: () -> Unit = {},
+    onOpenCloudSprite: (CloudSpriteMachine) -> Unit = {},
     onPairViaQr: () -> Unit,
     onPastePairingLink: (String) -> Unit = {},
     onOpenTrioSetup: () -> Unit = {},
@@ -1319,6 +1332,11 @@ fun CloakControlDeckSheet(
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+
+    LaunchedEffect(Unit) {
+        onStartScanLan()
+        onRefreshDirectory()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1372,6 +1390,81 @@ fun CloakControlDeckSheet(
                             .fillMaxWidth()
                             .height(34.dp),
                     )
+                }
+            }
+
+            // Multi-Desktop Switcher (up to 8 paired Cloak Desktops)
+            if (pairedDevices.isNotEmpty()) {
+                item {
+                    RegentCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RegentSectionEyebrow(
+                                text = "Paired desktops (${pairedDevices.size}/${CloakPairedDevice.MAX_PAIRED_DEVICES})",
+                                accent = chapter.key,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (pairedDevices.size < CloakPairedDevice.MAX_PAIRED_DEVICES) {
+                                RegentStatusPill(
+                                    label = "+ Add",
+                                    color = chapter.key,
+                                    onClick = { onDismiss(); onPairViaQr() },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pairedDevices.forEach { desktop ->
+                                val isActive = desktop.deviceId == pairedDevice?.deviceId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isActive) chapter.keyTintFill else RegentColors.Bg)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (isActive) chapter.key.copy(alpha = 0.45f) else RegentColors.Border,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { onSelectPairedDevice(desktop.deviceId) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isActive) Icons.Rounded.CheckCircle else Icons.Rounded.Computer,
+                                        contentDescription = null,
+                                        tint = if (isActive) chapter.key else RegentColors.TextMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = desktop.deviceName,
+                                            style = RegentType.SemiBold,
+                                            color = RegentColors.Chrome,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${desktop.resolvedPlatform.shortLabel} · ${desktop.activeTransport} · ${desktop.endpointUrl}",
+                                            style = RegentType.MonoSmall,
+                                            color = RegentColors.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isActive && controlStatus?.activeAtKeyboard == true) {
+                                        RegentStatusPill(label = "At keyboard", color = RegentColors.Success)
+                                    } else if (isActive) {
+                                        RegentStatusPill(label = "Active", color = chapter.key)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1620,14 +1713,212 @@ fun CloakControlDeckSheet(
                 }
             }
 
+            if (controlStatus?.activeAtKeyboard == true) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = null,
+                            tint = RegentColors.Success,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "Active on Cloak Desktop · phone alerts paused",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.Chrome,
+                        )
+                    }
+                }
+            }
+
+            // Privy Machine Directory: Cloud Sprites & Account-Linked Desktops (Strict Never-Wake Read)
+            if (machineDirectory != null && (machineDirectory.cloakDesktops.isNotEmpty() || machineDirectory.cloudSprites.isNotEmpty())) {
+                item {
+                    RegentCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RegentSectionEyebrow(
+                                text = "Privy Machines",
+                                accent = chapter.key,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onRefreshDirectory) {
+                                Text("Refresh", color = chapter.key)
+                            }
+                        }
+
+                        if (machineDirectory.cloakDesktops.isNotEmpty()) {
+                            val pairedFps = pairedDevices.mapNotNull { it.fingerprint?.trim()?.lowercase(Locale.US) }.toSet()
+                            val pairedIds = pairedDevices.map { it.deviceId }.toSet()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                machineDirectory.cloakDesktops.forEach { desk ->
+                                    val isLocallyPaired = (desk.fingerprint?.trim()?.lowercase(Locale.US) in pairedFps) ||
+                                        (desk.deviceId in pairedIds)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(RegentColors.Bg)
+                                            .clickable {
+                                                if (!isLocallyPaired) {
+                                                    onDismiss()
+                                                    onPairViaQr()
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Computer,
+                                            contentDescription = null,
+                                            tint = if (desk.activeAtKeyboard) RegentColors.Success else chapter.key,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = desk.label,
+                                                style = RegentType.SemiBold,
+                                                color = RegentColors.Chrome,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    desk.resolvedPlatform.shortLabel,
+                                                    desk.tailscaleOrigin?.removePrefix("https://"),
+                                                    if (desk.activeAtKeyboard) "At keyboard" else null,
+                                                ).joinToString(" · "),
+                                                style = RegentType.MonoSmall,
+                                                color = RegentColors.TextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        RegentStatusPill(
+                                            label = if (isLocallyPaired) "Paired" else "Pair QR",
+                                            color = if (isLocallyPaired) RegentColors.Success else chapter.key,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (machineDirectory.cloudSprites.isNotEmpty()) {
+                            if (machineDirectory.cloakDesktops.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                            }
+                            Text(
+                                text = "Cloud Sprites · sleeping runtimes wake only on tap",
+                                style = RegentType.Caption,
+                                color = RegentColors.TextMuted,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                machineDirectory.cloudSprites.forEach { sprite ->
+                                    val isWaking = wakingMachineId == sprite.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(RegentColors.Bg)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Cloud,
+                                            contentDescription = null,
+                                            tint = if (sprite.isRunning) RegentColors.Success else RegentColors.TextMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = sprite.displayName,
+                                                style = RegentType.SemiBold,
+                                                color = RegentColors.Chrome,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (isWaking) "Waking cloud sprite…" else sprite.statusLabel,
+                                                style = RegentType.MonoSmall,
+                                                color = if (sprite.isRunning) RegentColors.Success else RegentColors.TextMuted,
+                                            )
+                                        }
+                                        RegentStatusPill(
+                                            label = when {
+                                                isWaking -> "Waking…"
+                                                sprite.isRunning -> "Open"
+                                                else -> "Wake & Open"
+                                            },
+                                            color = when {
+                                                isWaking -> RegentColors.Warning
+                                                sprite.isRunning -> RegentColors.Success
+                                                else -> chapter.key
+                                            },
+                                            onClick = if (!isWaking && wakingMachineId == null) {
+                                                { onOpenCloudSprite(sprite) }
+                                            } else null,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (discoveredServices.isNotEmpty()) {
                 item {
                     RegentSectionEyebrow(text = "Discovered on local Wi-Fi", accent = RegentColors.Success)
                 }
+                val pairedFps = pairedDevices.mapNotNull { it.fingerprint?.trim()?.lowercase(Locale.US) }.toSet()
                 items(discoveredServices, key = { it.endpointUrl }) { svc ->
-                    RegentCard {
-                        Text(text = svc.txt?.deviceName ?: svc.serviceName, style = RegentType.SemiBold)
-                        Text(text = svc.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                    val peerName = svc.txt?.deviceName?.takeIf { it.isNotBlank() } ?: svc.serviceName
+                    val isAlreadyPaired = svc.txt?.fingerprint?.trim()?.lowercase(Locale.US) in pairedFps
+                    RegentCard(
+                        onClick = { onSelectDiscoveredService(svc) },
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = RegentColors.Success,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = peerName, style = RegentType.SemiBold)
+                                Text(
+                                    text = "${svc.endpointUrl} · ${if (isAlreadyPaired) "Paired · tap to switch" else "Tap to pair"}",
+                                    style = RegentType.MonoSmall,
+                                    color = RegentColors.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = RegentColors.TextMuted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
             }

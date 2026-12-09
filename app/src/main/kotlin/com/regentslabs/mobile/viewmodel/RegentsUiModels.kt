@@ -28,9 +28,11 @@ import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.RegentsMachineDirectory
 import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.ToolCallTrace
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
 import com.regentslabs.mobile.core.model.WritingModelOrder
@@ -197,9 +199,10 @@ data class RegentsUiState(
     val userMdContent: String = "",
     val memoryMdContent: String = "",
 
-    // Cloak Desktop Companion v3
+    // Cloak Desktop Companion v3 + Trio Machine Directory & Unified Inbox
     val discoveredCloakServices: List<DiscoveredCloakService> = emptyList(),
     val isScanningLan: Boolean = false,
+    val pendingPairDesktopHint: String? = null,
     val cloakWallets: CloakWalletsSummaryResponse? = null,
     val cloakControlStatus: CloakRemoteControlStatus? = null,
     val cloakMeshModels: List<CloakMeshModel> = emptyList(),
@@ -211,12 +214,39 @@ data class RegentsUiState(
     val screenshotFolders: List<CloakScreenshotFolder> = emptyList(),
     val screenshotSearchSession: CloakScreenshotSearchSession? = null,
     val screenshotPreviews: Map<String, ByteArray> = emptyMap(),
+    val machineDirectory: RegentsMachineDirectory? = null,
+    val wakingMachineId: String? = null,
+    val unifiedInbox: List<UnifiedInboxItem> = emptyList(),
+    val inboxDesktopActiveAtKeyboard: Boolean = false,
 ) {
     val activeThread: ChatThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
+    /**
+     * Server `/mobile/inbox` items deduplicated against live LAN `cloakApprovals` and
+     * `paymentRequests` so no item is shown or counted twice in the Unified Inbox.
+     */
+    val dedupedUnifiedInbox: List<UnifiedInboxItem>
+        get() {
+            val localPaymentIds = paymentRequests.map { it.id.lowercase() }.toSet()
+            val localApprovalIds = cloakApprovals.map { it.id.lowercase() }.toSet()
+            return unifiedInbox.filterNot { item ->
+                val ext = item.externalId?.trim()?.lowercase()
+                val idLower = item.id.trim().lowercase()
+                (item.isSiwaPaymentRequest && (ext in localPaymentIds || idLower in localPaymentIds)) ||
+                    (item.isCloakApproval && (ext in localApprovalIds || idLower in localApprovalIds))
+            }
+        }
+
+    val isDesktopActiveAtKeyboard: Boolean
+        get() = inboxDesktopActiveAtKeyboard ||
+            cloakControlStatus?.activeAtKeyboard == true ||
+            machineDirectory?.desktopActiveAtKeyboard == true
+
     val pendingApprovalsCount: Int
-        get() = paymentRequests.count { it.isWaiting } + cloakApprovals.size
+        get() = paymentRequests.count { it.isWaiting } +
+            cloakApprovals.size +
+            dedupedUnifiedInbox.count { it.isPending() }
 
     val currentAccount: RegentsAccountSummary
         get() = serverAccount

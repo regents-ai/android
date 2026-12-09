@@ -161,9 +161,20 @@ fun RegentApprovalSheet(
                         val expired = approval.isExpired(nowMs) || isExpiredByClock
                         val safetyBlock = approval.safetyBlockReason
                         val canApprove = !expired && safetyBlock == null
+                        val eyebrowLabel = when {
+                            approval.resolvedKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> "Secret Tripwire Override"
+                            approval.resolvedKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> "Permission Center Request"
+                            approval.isPrivateMoneyRail -> "Private Money Co-Sign"
+                            else -> "Cloak Desktop Remote Approval"
+                        }
+                        val eyebrowAccent = when {
+                            safetyBlock != null || approval.resolvedKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> RegentColors.Error
+                            approval.isPrivateMoneyRail || approval.resolvedKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> chapter.key
+                            else -> RegentColors.Warning
+                        }
                         ApprovalHeaderRow(
-                            eyebrow = if (approval.isPrivateMoneyRail) "Private Money Co-Sign" else "Cloak Desktop Remote Approval",
-                            accent = if (safetyBlock != null) RegentColors.Error else if (approval.isPrivateMoneyRail) chapter.key else RegentColors.Warning,
+                            eyebrow = eyebrowLabel,
+                            accent = eyebrowAccent,
                             remainingSeconds = remainingSeconds,
                             expired = expired,
                         )
@@ -265,6 +276,16 @@ fun RegentApprovalSheet(
                                 text = "Hardware biometrics co-sign only this single-use private-money intent. Shielded notes and spending keys never leave Cloak Desktop.",
                                 style = RegentType.Caption,
                                 color = RegentColors.Success,
+                            )
+                        } else if (approval.resolvedKind.isSecurityPrompt) {
+                            Text(
+                                text = if (approval.resolvedKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE) {
+                                    "Confirm only if you intentionally approved this redacted Secret Tripwire release on ${approval.deviceName}."
+                                } else {
+                                    "Biometric confirmation authorizes this single Permission Center prompt on ${approval.deviceName}."
+                                },
+                                style = RegentType.Caption,
+                                color = RegentColors.Warning,
                             )
                         }
 

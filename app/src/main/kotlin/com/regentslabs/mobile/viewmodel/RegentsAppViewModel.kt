@@ -15,6 +15,7 @@ import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
+import com.regentslabs.mobile.core.model.CloudSpriteMachine
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.EvmAddress
@@ -25,10 +26,12 @@ import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.core.network.FeedbackSubmissionReceipt
 import com.regentslabs.mobile.core.network.FeedbackSubmissionRequest
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
+import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.stores.AgentsStore
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
@@ -123,7 +126,7 @@ class RegentsAppViewModel(
                     val acct = (status as? RegentsAuthStatus.Authenticated)?.account
                     state.copy(
                         authStatus = status,
-                        smartAccountAddress = acct?.primarySmartAccount ?: state.smartAccountAddress,
+                        smartAccountAddress = acct?.resolvedSigningAddress ?: state.smartAccountAddress,
                         authBusy = false,
                         authError = null,
                         activeModal = if (status is RegentsAuthStatus.Authenticated && state.activeModal == ActiveModalSheet.SignIn) {
@@ -197,10 +200,12 @@ class RegentsAppViewModel(
             container.speechController.speakingMessageId.collect { id -> _uiState.update { it.copy(speakingMessageId = id) } }
         }
         viewModelScope.launch {
-            // Security: mDNS LAN advertisements are unauthenticated and strictly display-only.
-            // Never auto-overwrite paired endpointUrl/tailscaleUrl from mDNS broadcasts.
+            // Security: mDNS LAN advertisements are unauthenticated on their own.
+            // Endpoint adoption ONLY occurs after cryptographic HMAC + challenge-nonce + fingerprint
+            // verification via GET /v1/probe (without ever sending the bearer token).
             container.cloakNsdDiscovery.services.collect { svcs ->
                 _uiState.update { it.copy(discoveredCloakServices = svcs) }
+                cloakStore.reconcileDiscoveredServices(svcs)
             }
         }
         viewModelScope.launch {
@@ -317,6 +322,7 @@ class RegentsAppViewModel(
     fun approvePaymentRequest(activity: FragmentActivity?, request: PaymentRequestRecord) =
         walletStore.approvePaymentRequest(activity, request)
     fun declinePaymentRequest(request: PaymentRequestRecord) = walletStore.declinePaymentRequest(request)
+    fun ackInboxItem(item: UnifiedInboxItem, status: String = "acknowledged") = walletStore.ackInboxItem(item, status)
 
     fun openModal(modal: ActiveModalSheet) = routerStore.openModal(modal)
     fun dismissModal() = routerStore.dismissModal()
@@ -373,6 +379,13 @@ class RegentsAppViewModel(
         }
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
+    fun tapDiscoveredCloakService(service: DiscoveredCloakService) = cloakStore.tapDiscoveredCloakService(service)
+    fun clearScannerHint() = cloakStore.clearScannerHint()
+    fun switchActiveCloakDesktop(deviceId: String) = cloakStore.switchActiveCloakDesktop(deviceId)
+    fun refreshMachineDirectory() = cloakStore.refreshMachineDirectory()
+    fun openCloudSprite(sprite: CloudSpriteMachine) = cloakStore.openCloudSprite(sprite)
+    fun requestMachinePass(machineId: String, targetKind: String, machineLabel: String) =
+        cloakStore.requestMachinePass(machineId, targetKind, machineLabel)
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
     fun refreshCloakModels() = cloakStore.refreshCloakModels()
     fun selectCloakMeshModel(modelId: String?) = cloakStore.selectCloakMeshModel(modelId)
@@ -386,7 +399,7 @@ class RegentsAppViewModel(
     fun pullCloakTranscript(transcript: CloakTranscript) = cloakStore.pullCloakTranscript(transcript)
     fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) =
         cloakStore.submitCloakApprovalDecision(activity, approval, approved)
-    fun unpairCloakDesktop() = cloakStore.unpairCloakDesktop()
+    fun unpairCloakDesktop(deviceId: String? = null) = cloakStore.unpairCloakDesktop(deviceId)
     fun refreshScreenshotFolders() = cloakStore.refreshScreenshotFolders()
     fun searchScreenshots(query: String, folderId: String?) = cloakStore.searchScreenshots(query, folderId)
     fun loadScreenshotPreview(searchId: String, resultId: String) = cloakStore.loadScreenshotPreview(searchId, resultId)

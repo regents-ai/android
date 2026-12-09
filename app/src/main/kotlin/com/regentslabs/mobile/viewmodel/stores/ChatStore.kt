@@ -919,7 +919,7 @@ class ChatStore(
                     -> {
                         val device = prefs.pairedCloakDevice
                         val cloakToken = device?.let {
-                            host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+                            host.container.secureVaultStore.getCloakBearerToken(it.deviceId)
                         }
                         val onDeviceModel = state.availableModels.firstOrNull {
                             it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId

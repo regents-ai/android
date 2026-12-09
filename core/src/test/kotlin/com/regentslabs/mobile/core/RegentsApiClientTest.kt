@@ -6,6 +6,9 @@ import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.InferenceParameters
+import com.regentslabs.mobile.core.model.MachineDirectoryPolicy
+import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.RegentsLinkedWallet
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.RegentsApiClient
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
@@ -336,6 +339,291 @@ class RegentsApiClientTest {
             val decoded = RegentsJson.default.decodeFromString<AgentRecord>(encoded)
             assertEquals(list.agents[0], decoded)
             assertTrue(decoded.isPaired)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `reconciles Android Privy EOA with iOS CDP Smart Account and Web wallets without clobbering`() = runTest {
+        val androidEoa = EvmAddress.require("0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        val iosSmartAcct = EvmAddress.require("0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+        val webWallet = EvmAddress.require("0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse.Builder().code(200).body("""{"ok":true}""").build())
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "account": {
+                            "handle": "@sean",
+                            "displayName": "Sean",
+                            "privyUserId": "did:privy:user123",
+                            "primarySmartAccount": "${iosSmartAcct.value}",
+                            "linkedWallets": [
+                              {"address": "${iosSmartAcct.value}", "label": "Primary Smart Account", "kind": "smart_account", "chainId": 8453, "isPrimary": true},
+                              {"address": "${webWallet.value}", "label": "Web Wallet", "kind": "external", "chainId": 8453, "isPrimary": false}
+                            ],
+                            "pairedDevices": [],
+                            "source": "regents_bridge"
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+
+            val client = RegentsApiClient(
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                client = RegentsHttpFactory.createEphemeralClient(allowLanCleartext = true),
+                accessTokenProvider = { "privy_access_token" },
+                idTokenProvider = { "privy_id_token" },
+            )
+
+            client.registerMobileWallet(
+                address = androidEoa,
+                kind = "embedded",
+                label = "Android Embedded Wallet",
+                platform = "android",
+            )
+            val regReq = server.takeRequest()
+            assertEquals("/mobile/account/wallet", regReq.target)
+            assertEquals("privy_id_token", regReq.headers["Privy-Id-Token"])
+            assertTrue(regReq.body!!.utf8().contains("\"kind\":\"embedded\""))
+
+            val serverSummary = client.fetchAccountSummary(walletAddress = androidEoa, walletKind = "embedded")
+            val acctReq = server.takeRequest()
+            assertTrue(acctReq.target.contains("walletAddress=${androidEoa.value}"))
+            assertTrue(acctReq.target.contains("walletKind=embedded"))
+            assertEquals(androidEoa.value, acctReq.headers["x-smart-account-address"])
+            assertEquals("privy_id_token", acctReq.headers["Privy-Id-Token"])
+
+            val localFallback = RegentsAccountSummary(
+                handle = "sean",
+                privyUserId = "did:privy:user123",
+                email = "sean@regents.sh",
+                primarySmartAccount = androidEoa.value,
+                activeSignerAddress = androidEoa.value,
+                linkedWallets = listOf(
+                    RegentsLinkedWallet(androidEoa.value, "Android Embedded Wallet", "embedded", 8453, true, "android")
+                ),
+            )
+            val reconciled = serverSummary.reconcileWithAndroidSigner(
+                androidEmbeddedAddress = androidEoa.value,
+                localFallback = localFallback,
+            )
+
+            // Android's Privy EOA stays active signing wallet; iOS CDP Smart Account stays primarySmartAccount
+            assertEquals(androidEoa.value, reconciled.activeSignerAddress)
+            assertEquals(androidEoa.value, reconciled.resolvedSigningAddress)
+            assertEquals(iosSmartAcct.value, reconciled.primarySmartAccount)
+            assertEquals("sean@regents.sh", reconciled.email)
+            assertEquals(3, reconciled.linkedWallets.size)
+
+            val iosEntry = reconciled.linkedWallets.first { it.isSameAddress(iosSmartAcct.value) }
+            val androidEntry = reconciled.linkedWallets.first { it.isSameAddress(androidEoa.value) }
+            val webEntry = reconciled.linkedWallets.first { it.isSameAddress(webWallet.value) }
+            assertEquals("iOS Smart Account (CDP)", iosEntry.label)
+            assertTrue(iosEntry.isPrimary)
+            assertEquals("Android Embedded Wallet", androidEntry.label)
+            assertEquals("embedded", androidEntry.kind)
+            assertFalse(androidEntry.isPrimary)
+            assertEquals("Web Wallet", webEntry.label)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `decodes mobile directory and unified inbox and enforces never-wake background poll policy`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "privyUserId": "did:privy:user123",
+                          "desktopActiveAtKeyboard": true,
+                          "cloakDesktops": [
+                            {
+                              "deviceId": "dev_mac_1",
+                              "platform": "macos",
+                              "label": "Mac Studio",
+                              "tailscaleOrigin": "https://mac.tail9a.ts.net",
+                              "fingerprint": "a1b2c3d4e5f60718",
+                              "lastSeenAtUnix": 1765290000,
+                              "activeAtKeyboard": true
+                            }
+                          ],
+                          "cloudSprites": [
+                            {
+                              "id": 42,
+                              "spriteName": "hermes-cloud-1",
+                              "url": "https://hermes-cloud-1.sprites.dev",
+                              "status": "stopped",
+                              "observedAt": "2026-12-09T14:00:00Z",
+                              "wakeOnOpenOnly": true
+                            }
+                          ],
+                          "siwaAgents": [
+                            {
+                              "id": 7,
+                              "name": "Hermes",
+                              "harness": "hermes",
+                              "wallet": "0x1111111111111111111111111111111111111111"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "passToken": "pass_hmac_token_abc",
+                          "machineId": "42",
+                          "targetKind": "cloud_sprite",
+                          "endpointUrl": "https://hermes-cloud-1.sprites.dev",
+                          "status": "running",
+                          "expiresAtUnix": 1765290300,
+                          "ttlSeconds": 300
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "desktopActiveAtKeyboard": true,
+                          "items": [
+                            {
+                              "id": "inbox-1",
+                              "kind": "cloak_approval",
+                              "approvalKind": "secret_tripwire",
+                              "machineId": "dev_mac_1",
+                              "machineName": "Mac Studio",
+                              "title": "Secret Tripwire Override",
+                              "summary": "Outbound prompt contained API key",
+                              "status": "pending",
+                              "pushSuppressedReason": "desktop_keyboard_active",
+                              "createdAt": "2026-12-09T14:00:00Z"
+                            },
+                            {
+                              "id": "inbox-2",
+                              "kind": "keyfleet_routine",
+                              "machineName": "Keyfleet",
+                              "title": "Daily Research Digest Ready",
+                              "summary": "3 updates summarized in Room #research",
+                              "status": "pending",
+                              "createdAt": "2026-12-09T14:01:00Z"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(
+                        """
+                        {
+                          "item": {
+                            "id": "inbox-2",
+                            "kind": "keyfleet_routine",
+                            "title": "Daily Research Digest Ready",
+                            "summary": "3 updates summarized in Room #research",
+                            "status": "acknowledged",
+                            "createdAt": "2026-12-09T14:01:00Z"
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    .build(),
+            )
+
+            val client = RegentsApiClient(
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                client = RegentsHttpFactory.createEphemeralClient(allowLanCleartext = true),
+                accessTokenProvider = { "privy_token" },
+                idTokenProvider = { "privy_id_token" },
+            )
+
+            val dir = client.fetchMachineDirectory()
+            assertTrue(dir.desktopActiveAtKeyboard)
+            assertEquals(1, dir.cloakDesktops.size)
+            assertEquals("Mac Studio", dir.cloakDesktops[0].label)
+            assertEquals(1, dir.cloudSprites.size)
+            assertEquals("42", dir.cloudSprites[0].id)
+            assertFalse(dir.cloudSprites[0].isRunning)
+            assertEquals("7", dir.siwaAgents[0].id)
+            val dirReq = server.takeRequest()
+            assertEquals("/mobile/directory", dirReq.target)
+            assertEquals("privy_id_token", dirReq.headers["Privy-Id-Token"])
+
+            // Strict never-wake policy: backgroundPoll = true MUST be refused for sleeping sprite (0 HTTP calls)
+            assertFalse(MachineDirectoryPolicy.canRequestPass("cloud_sprite", "stopped", backgroundPoll = true))
+            assertTrue(MachineDirectoryPolicy.canRequestPass("cloud_sprite", "running", backgroundPoll = true))
+            assertTrue(MachineDirectoryPolicy.canRequestPass("cloud_sprite", "stopped", backgroundPoll = false))
+
+            var blockedWake = false
+            try {
+                client.mintMachinePass(
+                    machineId = "42",
+                    targetKind = MachineDirectoryPolicy.TARGET_CLOUD_SPRITE,
+                    backgroundPoll = true,
+                    knownStatus = "stopped",
+                )
+            } catch (_: IllegalStateException) {
+                blockedWake = true
+            }
+            assertTrue(blockedWake)
+
+            // Explicit user tap (backgroundPoll = false) issues the pass cleanly
+            val pass = client.mintMachinePass(
+                machineId = "42",
+                targetKind = MachineDirectoryPolicy.TARGET_CLOUD_SPRITE,
+                backgroundPoll = false,
+                knownStatus = "stopped",
+            )
+            assertEquals("pass_hmac_token_abc", pass.passToken)
+            assertEquals(300, pass.ttlSeconds)
+            val passReq = server.takeRequest()
+            assertEquals("/mobile/directory/machines/42/pass", passReq.target)
+            assertTrue(passReq.body!!.utf8().contains("\"backgroundPoll\":false"))
+
+            val inbox = client.fetchUnifiedInbox()
+            assertTrue(inbox.desktopActiveAtKeyboard)
+            assertEquals(2, inbox.items.size)
+            assertTrue(inbox.items[0].isCloakApproval)
+            assertEquals("desktop_keyboard_active", inbox.items[0].pushSuppressedReason)
+            assertTrue(inbox.items[1].isKeyfleetRoutine)
+            assertTrue(inbox.items[1].isRoutine)
+            server.takeRequest()
+
+            val acked = client.ackInboxItem("inbox-2", "acknowledged")
+            assertEquals("acknowledged", acked.status)
+            assertFalse(acked.isPending())
+            val ackReq = server.takeRequest()
+            assertEquals("/mobile/inbox/inbox-2/ack", ackReq.target)
+            assertTrue(ackReq.body!!.utf8().contains("\"status\":\"acknowledged\""))
         } finally {
             server.close()
         }

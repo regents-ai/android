@@ -88,6 +88,92 @@ data class CloakPairedDevice(
 ) {
     val resolvedPlatform: CloakDesktopPlatform
         get() = CloakDesktopPlatform.parse(platform) ?: CloakDesktopPlatform.UNKNOWN
+
+    companion object {
+        const val MAX_PAIRED_DEVICES: Int = 8
+    }
+}
+
+/**
+ * Pure, deterministic multi-desktop roster manager supporting up to [CloakPairedDevice.MAX_PAIRED_DEVICES] (8)
+ * paired Cloak Desktops with active selection, deduplication by `deviceId` or `fingerprint`, and
+ * backward-compatible migration from legacy single-desktop storage.
+ */
+@Serializable
+data class CloakPairedDesktopRoster(
+    val devices: List<CloakPairedDevice> = emptyList(),
+    val activeDeviceId: String? = null,
+) {
+    val activeDevice: CloakPairedDevice?
+        get() = devices.firstOrNull { it.deviceId == activeDeviceId } ?: devices.firstOrNull()
+
+    val isFull: Boolean
+        get() = devices.size >= CloakPairedDevice.MAX_PAIRED_DEVICES
+
+    fun upsert(device: CloakPairedDevice, setActive: Boolean = true): CloakPairedDesktopRoster {
+        val normFp = device.fingerprint?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+        val existingIndex = devices.indexOfFirst { existing ->
+            existing.deviceId == device.deviceId ||
+                (normFp != null && existing.fingerprint?.trim()?.lowercase(Locale.US) == normFp)
+        }
+        val nextDevices = if (existingIndex >= 0) {
+            val previous = devices[existingIndex]
+            val merged = device.copy(deviceId = previous.deviceId)
+            devices.mapIndexed { idx, item -> if (idx == existingIndex) merged else item }
+        } else {
+            require(devices.size < CloakPairedDevice.MAX_PAIRED_DEVICES) {
+                "Maximum of ${CloakPairedDevice.MAX_PAIRED_DEVICES} paired Cloak Desktops reached. Unpair one first."
+            }
+            devices + device
+        }
+        val effectiveId = if (existingIndex >= 0) devices[existingIndex].deviceId else device.deviceId
+        val nextActiveId = when {
+            setActive -> effectiveId
+            activeDeviceId != null && nextDevices.any { it.deviceId == activeDeviceId } -> activeDeviceId
+            else -> nextDevices.firstOrNull()?.deviceId
+        }
+        return CloakPairedDesktopRoster(devices = nextDevices, activeDeviceId = nextActiveId)
+    }
+
+    fun selectActive(deviceId: String?): CloakPairedDesktopRoster {
+        if (deviceId == null) return copy(activeDeviceId = devices.firstOrNull()?.deviceId)
+        val matched = devices.firstOrNull { it.deviceId == deviceId } ?: return this
+        return copy(activeDeviceId = matched.deviceId)
+    }
+
+    fun remove(deviceId: String): CloakPairedDesktopRoster {
+        val remaining = devices.filterNot { it.deviceId == deviceId }
+        val nextActive = if (activeDeviceId == deviceId || remaining.none { it.deviceId == activeDeviceId }) {
+            remaining.firstOrNull()?.deviceId
+        } else {
+            activeDeviceId
+        }
+        return CloakPairedDesktopRoster(devices = remaining, activeDeviceId = nextActive)
+    }
+
+    companion object {
+        fun fromLegacySingle(device: CloakPairedDevice?): CloakPairedDesktopRoster =
+            if (device == null) {
+                CloakPairedDesktopRoster()
+            } else {
+                CloakPairedDesktopRoster(devices = listOf(device), activeDeviceId = device.deviceId)
+            }
+    }
+}
+
+/**
+ * Verified `GET /v1/probe` response returned by Cloak Desktop for authenticated LAN / Tailscale
+ * roaming without transmitting the paired bearer token to unverified mDNS responders.
+ */
+@Serializable
+data class CloakProbeResult(
+    val nonce: String = "",
+    val fingerprint: String = "",
+    val deviceName: String = "",
+    val platform: String = "unknown",
+) {
+    val resolvedPlatform: CloakDesktopPlatform
+        get() = CloakDesktopPlatform.parse(platform) ?: CloakDesktopPlatform.UNKNOWN
 }
 
 // MARK: - Cloak Local Wallets Summary (`GET /v1/wallets/summary`, HMAC-SHA256 Verified)
@@ -276,7 +362,12 @@ enum class CloakRemoteApprovalKind(
     RAILGUN_SHIELDED("railgun_shielded", "RAILGUN Shielded", true),
     PRIVACY_POOLS_V2("privacy_pools_v2", "Privacy Pools v2", true),
     ZKAPI_CREDENTIAL("zkapi_credential", "zkAPI Anon Credential", true),
-    PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true);
+    PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true),
+    SECRET_TRIPWIRE("secret_tripwire", "Secret Tripwire Override", false),
+    PERMISSION_CENTER("permission_center", "Permission Center Request", false);
+
+    val isSecurityPrompt: Boolean
+        get() = this == SECRET_TRIPWIRE || this == PERMISSION_CENTER
 
     companion object {
         fun parse(raw: String?): CloakRemoteApprovalKind =
@@ -337,6 +428,7 @@ data class CloakPendingApproval(
     val expiresAt: String? = null,
     val challengeNonce: String = "",
     val privacyMetadata: CloakApprovalPrivacyMetadata? = null,
+    val deviceId: String? = null,
 ) {
     val resolvedKind: CloakRemoteApprovalKind
         get() = CloakRemoteApprovalKind.parse(kind)
@@ -836,6 +928,8 @@ data class CloakRemoteControlStatus(
     val securityProfile: String = "localOnly",
     val appsPaused: Boolean = false,
     val connectedAppCount: Int = 0,
+    val activeAtKeyboard: Boolean = false,
+    val idleSeconds: Int? = null,
     val earn: CloakEarnStatus = CloakEarnStatus(),
     val updatedAt: String = "",
 ) {

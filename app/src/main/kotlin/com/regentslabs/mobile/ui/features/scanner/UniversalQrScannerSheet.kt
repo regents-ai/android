@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +83,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UniversalQrScannerSheet(
+    targetDeviceHint: String? = null,
     onPayloadScanned: (String) -> Unit,
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -187,6 +189,31 @@ fun UniversalQrScannerSheet(
                         text = "Sign in, pair Cloak or agents, or pay Base USDC",
                         style = RegentType.Caption,
                     )
+                }
+
+                if (!targetDeviceHint.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                            .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Wifi,
+                            contentDescription = null,
+                            tint = RegentColors.Success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = targetDeviceHint,
+                            style = RegentType.Caption,
+                            color = RegentColors.Chrome,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
 
             if (hasCameraPermission) {

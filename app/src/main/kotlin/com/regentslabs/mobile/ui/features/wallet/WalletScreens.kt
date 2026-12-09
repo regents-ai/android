@@ -77,6 +77,7 @@ import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
+import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
@@ -117,6 +118,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun WalletTabScreen(
     isSignedIn: Boolean,
+    account: RegentsAccountSummary = RegentsAccountSummary(),
     smartAccountAddress: String?,
     smartAccountUsdc: BaseUSDC,
     connectedVaults: List<WalletSummaryItem>,
@@ -297,6 +299,8 @@ fun WalletTabScreen(
         // 3. Inline Collapsible ConnectedVaultsDrawer Card
         item {
             ConnectedVaultsDrawerCard(
+                account = account,
+                connectedVaults = connectedVaults,
                 pairedCloak = pairedCloak,
                 cloakWallets = cloakWallets,
                 cloakControlStatus = cloakControlStatus,
@@ -314,20 +318,32 @@ fun WalletTabScreen(
             )
         }
 
-        // 4. Crisp White Wallet Facts Card (Network, Address, Total with Agents)
+        // 4. Crisp White Wallet Facts Card (Network, Address, Cross-Surface Privy Wallet, Total with Agents)
         item {
+            val parsedAddr = EvmAddress.parse(smartAccountAddress)
+            val crossSurfacePrimary = account.primarySmartAccount
+                ?.let { EvmAddress.parse(it) }
+                ?.takeIf { parsedAddr == null || !it.equalsIgnoreCase(parsedAddr) }
             RegentCard(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 RegentFactRow(label = "Network", value = "Base Mainnet")
-                val parsedAddr = EvmAddress.parse(smartAccountAddress)
                 if (parsedAddr != null) {
                     RegentDivider(tone = RegentDividerTone.BORDER)
-                    RegentFactRow(label = "Address") {
+                    RegentFactRow(label = if (crossSurfacePrimary != null) "Android Signer" else "Address") {
                         RegentCopyLabel(
                             valueToCopy = parsedAddr.value,
                             displayLabel = parsedAddr.shortened,
+                        )
+                    }
+                }
+                if (crossSurfacePrimary != null) {
+                    RegentDivider(tone = RegentDividerTone.BORDER)
+                    RegentFactRow(label = "iOS Smart Account") {
+                        RegentCopyLabel(
+                            valueToCopy = crossSurfacePrimary.value,
+                            displayLabel = crossSurfacePrimary.shortened,
                         )
                     }
                 }
@@ -496,6 +512,8 @@ private fun WalletDiscAction(
 
 @Composable
 private fun ConnectedVaultsDrawerCard(
+    account: RegentsAccountSummary = RegentsAccountSummary(),
+    connectedVaults: List<WalletSummaryItem> = emptyList(),
     pairedCloak: CloakPairedDevice?,
     cloakWallets: CloakWalletsSummaryResponse?,
     cloakControlStatus: CloakRemoteControlStatus?,
@@ -515,8 +533,29 @@ private fun ConnectedVaultsDrawerCard(
     var expanded by remember { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, label = "vaultsChevron")
 
-    val summarySubtitle = remember(pairedCloak, cloakWallets, agents, veniceBalance, hideBalances) {
+    val crossSurfaceWallets = remember(account, connectedVaults) {
+        val fromPortfolio = connectedVaults
+        val seen = fromPortfolio.map { it.address.lowercase() }.toMutableSet()
+        account.activeSignerAddress?.lowercase()?.let { seen.add(it) }
+        val extra = account.linkedWallets.filterNot { it.address.lowercase() in seen }.map { lw ->
+            WalletSummaryItem(
+                address = lw.address,
+                label = lw.displayRoleLabel(account.activeSignerAddress),
+                kind = lw.kind,
+                usdcMicroUnits = 0L,
+                isPrimary = lw.isPrimary,
+                isConnectedVault = true,
+                source = lw.surface ?: "privy",
+            )
+        }
+        fromPortfolio + extra
+    }
+
+    val summarySubtitle = remember(crossSurfaceWallets, pairedCloak, cloakWallets, agents, veniceBalance, hideBalances) {
         val parts = mutableListOf<String>()
+        if (crossSurfaceWallets.isNotEmpty()) {
+            parts += if (crossSurfaceWallets.size == 1) "1 linked wallet" else "${crossSurfaceWallets.size} linked wallets"
+        }
         if (cloakWallets != null) {
             val shortOs = pairedCloak?.resolvedPlatform?.shortLabel ?: "Desktop"
             parts += if (hideBalances) "$shortOs ••••" else "$shortOs ${cloakWallets.formattedTotalUSD}"
@@ -529,7 +568,7 @@ private fun ConnectedVaultsDrawerCard(
         veniceBalance?.usd?.let {
             parts += if (hideBalances) "Venice ••••" else "Venice ${veniceBalance.usdUsdc.formattedDollars()}"
         }
-        if (parts.isEmpty()) "Cloak Desktop, Agents & Venice" else parts.joinToString(" · ")
+        if (parts.isEmpty()) "Privy Wallets, Cloak Desktop & Venice" else parts.joinToString(" · ")
     }
 
     RegentCard(modifier = Modifier.fillMaxWidth()) {
@@ -608,6 +647,28 @@ private fun ConnectedVaultsDrawerCard(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 RegentDivider(tone = RegentDividerTone.BORDER)
+
+                // Unified Privy Cross-Surface Wallets (iOS CDP Smart Account, Web Wallet, etc.)
+                if (crossSurfaceWallets.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = chapter.key, modifier = Modifier.size(15.dp))
+                            Text("Unified Privy Wallets", style = RegentType.EyebrowSmall, color = chapter.key)
+                        }
+                        crossSurfaceWallets.forEach { wallet ->
+                            DrawerRailRow(
+                                title = wallet.label,
+                                subtitle = "${wallet.kind} · ${EvmAddress.parse(wallet.address)?.shortened ?: wallet.address}",
+                                amount = if (hideBalances) "••••" else wallet.usdc.formattedDollars(),
+                                healthy = true,
+                            )
+                        }
+                    }
+                    RegentDivider(tone = RegentDividerTone.BORDER)
+                }
 
                 // Cloak Desktop section
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1012,6 +1073,7 @@ fun ReceiveUsdcSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectedVaultsSheet(
+    account: RegentsAccountSummary = RegentsAccountSummary(),
     smartAccountAddress: String?,
     smartAccountUsdc: BaseUSDC,
     connectedVaults: List<WalletSummaryItem>,
@@ -1025,6 +1087,25 @@ fun ConnectedVaultsSheet(
     onDismiss: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    val allLinkedVaults = remember(account, connectedVaults, smartAccountAddress) {
+        val seen = connectedVaults.map { it.address.lowercase() }.toMutableSet()
+        smartAccountAddress?.lowercase()?.let { seen.add(it) }
+        val extras = account.linkedWallets.filterNot { it.address.lowercase() in seen }.map { lw ->
+            WalletSummaryItem(
+                address = lw.address,
+                label = lw.displayRoleLabel(account.activeSignerAddress ?: smartAccountAddress),
+                kind = lw.kind,
+                usdcMicroUnits = 0L,
+                isPrimary = lw.isPrimary,
+                isConnectedVault = true,
+                source = lw.surface ?: "privy",
+            )
+        }
+        connectedVaults + extras
+    }
+    val hasDistinctSmartAccount = account.primarySmartAccount != null &&
+        smartAccountAddress != null &&
+        !account.primarySmartAccount.equals(smartAccountAddress, ignoreCase = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1046,24 +1127,34 @@ fun ConnectedVaultsSheet(
                     .fillMaxWidth()
                     .padding(bottom = 28.dp),
             ) {
-            item { RegentSectionEyebrow(text = "Connected vaults", accent = chapter.key) }
+            item { RegentSectionEyebrow(text = "Unified Privy Wallets", accent = chapter.key) }
             item {
                 RegentCard(borderColor = chapter.key.copy(alpha = 0.35f)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
-                            Text("Primary Smart Account", style = RegentType.SemiBold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = if (hasDistinctSmartAccount) "Android Embedded Wallet" else "Primary Smart Account",
+                                    style = RegentType.SemiBold,
+                                )
+                                RegentStatusPill(label = "Active Signer", color = chapter.key)
+                            }
                             Text(EvmAddress.parse(smartAccountAddress)?.shortened ?: "Not set", style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                         }
                         Text(if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(), style = RegentType.SemiBold, color = chapter.key)
                     }
                 }
             }
-            items(connectedVaults, key = { it.address }) { vault ->
+            items(allLinkedVaults, key = { it.address.lowercase() }) { vault ->
                 RegentCard {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(vault.label, style = RegentType.SemiBold)
-                            Text(EvmAddress.parse(vault.address)?.shortened ?: vault.address, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                            Text(
+                                text = "${vault.kind} · ${EvmAddress.parse(vault.address)?.shortened ?: vault.address}",
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.TextMuted,
+                            )
                         }
                         Text(if (hideBalances) "••••" else vault.usdc.formattedDollars(), style = RegentType.SemiBold)
                     }

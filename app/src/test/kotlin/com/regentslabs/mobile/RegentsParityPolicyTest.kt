@@ -3,20 +3,29 @@ package com.regentslabs.mobile
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.CloakMeshModel
+import com.regentslabs.mobile.core.model.CloakPairedDevice
+import com.regentslabs.mobile.core.model.CloakPendingApproval
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
 import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
+import com.regentslabs.mobile.core.model.RegentsMachineDirectory
 import com.regentslabs.mobile.core.model.SystemPromptPreset
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.core.network.ParallelRangePlanner
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.data.local.RegentsPreferences
+import com.regentslabs.mobile.data.security.SecureVaultStore
+import com.regentslabs.mobile.viewmodel.RegentsUiState
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -257,5 +266,63 @@ class RegentsParityPolicyTest {
         assertEquals(64L * 1024L * 1024L, ParallelRangePlanner.DEFAULT_MIN_PARALLEL_BYTES)
         val meshDesc = CloakMeshModel(id = "qwen3-32b", name = "Qwen 3 32B", quant = "Q4_K_M", loaded = true).toModelDescriptor()
         assertEquals(InferenceRoute.CLOAK_DESKTOP, meshDesc.route)
+    }
+
+    @Test
+    fun `multi-desktop preferences resolve active device and scoped bearer keys cleanly`() {
+        val mac = CloakPairedDevice(
+            deviceId = "mac-1",
+            deviceName = "Mac Studio",
+            endpointUrl = "http://192.168.1.10:17654",
+            platform = "macos",
+            pairedAtEpochMs = 1L,
+        )
+        val linux = CloakPairedDevice(
+            deviceId = "linux-2",
+            deviceName = "GPU Rig",
+            endpointUrl = "http://192.168.1.20:17654",
+            platform = "linux",
+            pairedAtEpochMs = 2L,
+        )
+        val prefs = RegentsPreferences(
+            pairedCloakDevices = listOf(mac, linux),
+            activeCloakDeviceId = "linux-2",
+        )
+        assertEquals("linux-2", prefs.pairedCloakDevice?.deviceId)
+        assertEquals("mac-1", prefs.copy(activeCloakDeviceId = "missing").pairedCloakDevice?.deviceId)
+        assertEquals("cloak_bearer_token_mac-1", SecureVaultStore.cloakBearerTokenKey("mac-1"))
+        assertEquals("cloak_bearer_token_linux-2", SecureVaultStore.cloakBearerTokenKey("linux-2"))
+    }
+
+    @Test
+    fun `unified inbox deduplicates local requests and reflects desktop keyboard presence`() {
+        val state = RegentsUiState(
+            paymentRequests = listOf(
+                PaymentRequestRecord(id = "pay_1", agentName = "Hermes", amount = "5.00", status = "waiting"),
+            ),
+            cloakApprovals = listOf(
+                CloakPendingApproval(id = "app_1", kind = "secret_tripwire", title = "Tripwire", challengeNonce = "n1"),
+            ),
+            unifiedInbox = listOf(
+                // Duplicate of local payment request -> must not double-count
+                UnifiedInboxItem(id = "inb_dup_pay", kind = "siwa_payment_request", externalId = "pay_1", title = "Dup Pay", status = "pending"),
+                // Duplicate of local LAN approval -> must not double-count
+                UnifiedInboxItem(id = "inb_dup_app", kind = "cloak_approval", externalId = "app_1", title = "Dup App", status = "pending"),
+                // Distinct routine item -> included & counted
+                UnifiedInboxItem(id = "inb_routine_1", kind = "techtree_routine", title = "Eval Complete", summary = "All tests passed", status = "pending"),
+            ),
+            cloakControlStatus = CloakRemoteControlStatus(activeAtKeyboard = false),
+            machineDirectory = RegentsMachineDirectory(desktopActiveAtKeyboard = false),
+            inboxDesktopActiveAtKeyboard = false,
+        )
+
+        assertEquals(1, state.dedupedUnifiedInbox.size)
+        assertEquals("inb_routine_1", state.dedupedUnifiedInbox.first().id)
+        assertEquals(3, state.pendingApprovalsCount)
+        assertFalse(state.isDesktopActiveAtKeyboard)
+
+        assertTrue(state.copy(inboxDesktopActiveAtKeyboard = true).isDesktopActiveAtKeyboard)
+        assertTrue(state.copy(cloakControlStatus = CloakRemoteControlStatus(activeAtKeyboard = true)).isDesktopActiveAtKeyboard)
+        assertTrue(state.copy(machineDirectory = RegentsMachineDirectory(desktopActiveAtKeyboard = true)).isDesktopActiveAtKeyboard)
     }
 }

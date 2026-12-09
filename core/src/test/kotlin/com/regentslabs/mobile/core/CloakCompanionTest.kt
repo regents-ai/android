@@ -4,6 +4,7 @@ import com.regentslabs.mobile.core.model.CloakBonjourTxtRecord
 import com.regentslabs.mobile.core.model.CloakDesktopPlatform
 import com.regentslabs.mobile.core.model.CloakEarnProviderStatus
 import com.regentslabs.mobile.core.model.CloakEarnStatus
+import com.regentslabs.mobile.core.model.CloakPairedDesktopRoster
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
@@ -27,10 +28,13 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 
 class CloakCompanionTest {
 
@@ -512,5 +516,256 @@ class CloakCompanionTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun `pairDevice includes hardware ECDSA P-256 SPKI publicKey in POST v1 pair body`() = runTest {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"))
+        val kp = kpg.generateKeyPair()
+        val spkiBase64 = Base64.getEncoder().encodeToString(kp.public.encoded)
+
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse.Builder().code(202).body("""{"name":"Studio Mac","platform":"macos"}""").build())
+            server.enqueue(MockResponse.Builder().code(200).body("""{"name":"Studio Mac","platform":"macos"}""").build())
+
+            val client = CloakCompanionClient()
+            val endpoint = server.url("/").toString().trimEnd('/')
+            val pairResult = client.pairDevice(
+                endpointUrl = endpoint,
+                tailscaleUrl = null,
+                inviteToken = "invite_p256_xyz",
+                publicKey = spkiBase64,
+            )
+            assertTrue(pairResult.device.confirmed)
+
+            val pairReq = server.takeRequest()
+            val bodyText = pairReq.body!!.utf8()
+            assertEquals("Bearer invite_p256_xyz", pairReq.headers["Authorization"])
+            assertTrue("Expected publicKey in POST /v1/pair body: $bodyText", bodyText.contains("\"publicKey\":\"$spkiBase64\""))
+            assertTrue(bodyText.contains("\"token\":\"${pairResult.bearerToken}\""))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `probeCandidateEndpoint verifies HMAC, nonce, and fingerprint without sending Authorization header`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val bearer = "cloak-bearer-probe-secret-token-1234567890"
+            val expectedKeyId = MessageDigest.getInstance("SHA-256")
+                .digest(bearer.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(Locale.US, it) }
+                .take(16)
+            val expectedFp = "a1b2c3d4e5f60718"
+            val endpoint = server.url("/").toString().trimEnd('/')
+            val client = CloakCompanionClient()
+
+            // Helper dispatcher to inspect challenge & respond with valid HMAC
+            server.dispatcher = object : mockwebserver3.Dispatcher() {
+                private var callIndex = 0
+                override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                    callIndex++
+                    // Security invariant: probe MUST NEVER transmit Authorization header!
+                    assertNull("Probe must not leak Authorization header", request.headers["Authorization"])
+                    val challenge = request.headers["X-Cloak-Challenge"]!!
+                    val keyId = request.headers["X-Cloak-Key-Id"]!!
+                    assertEquals(32, challenge.length)
+                    assertEquals(expectedKeyId, keyId)
+                    assertTrue(request.target.startsWith("/v1/probe?nonce=$challenge"))
+
+                    return when (callIndex) {
+                        // 1. Valid signed probe matching nonce & fingerprint (case-insensitive)
+                        1 -> {
+                            val body = """{"nonce":"$challenge","fingerprint":"A1B2C3D4E5F60718","deviceName":"Studio Mac","platform":"macos"}"""
+                            val sig = CloakCompanionClient.computeSignatureHeader(bearer, body.toByteArray(Charsets.UTF_8))
+                            MockResponse.Builder().code(200).addHeader("X-Cloak-Signature", sig).body(body).build()
+                        }
+                        // 2. Tampered HMAC signature
+                        2 -> {
+                            val body = """{"nonce":"$challenge","fingerprint":"$expectedFp","deviceName":"Studio Mac","platform":"macos"}"""
+                            MockResponse.Builder().code(200).addHeader("X-Cloak-Signature", "hmac-sha256=${"0".repeat(64)}").body(body).build()
+                        }
+                        // 3. Mismatched nonce in response
+                        3 -> {
+                            val body = """{"nonce":"${"f".repeat(32)}","fingerprint":"$expectedFp","deviceName":"Studio Mac","platform":"macos"}"""
+                            val sig = CloakCompanionClient.computeSignatureHeader(bearer, body.toByteArray(Charsets.UTF_8))
+                            MockResponse.Builder().code(200).addHeader("X-Cloak-Signature", sig).body(body).build()
+                        }
+                        // 4. Wrong fingerprint
+                        4 -> {
+                            val body = """{"nonce":"$challenge","fingerprint":"deadbeefcafebabe","deviceName":"Evil Box","platform":"linux"}"""
+                            val sig = CloakCompanionClient.computeSignatureHeader(bearer, body.toByteArray(Charsets.UTF_8))
+                            MockResponse.Builder().code(200).addHeader("X-Cloak-Signature", sig).body(body).build()
+                        }
+                        // 5. Redirect (302) must be rejected without following
+                        else -> MockResponse.Builder().code(302).addHeader("Location", "https://evil.example.com").build()
+                    }
+                }
+            }
+
+            val ok = client.probeCandidateEndpoint(endpoint, expectedFp, bearer)
+            assertNotNull(ok)
+            assertEquals("Studio Mac", ok!!.deviceName)
+            assertEquals(CloakDesktopPlatform.MACOS, ok.resolvedPlatform)
+
+            // Rejects tampered signature, mismatched nonce, wrong fingerprint, and 302 redirect
+            assertNull(client.probeCandidateEndpoint(endpoint, expectedFp, bearer))
+            assertNull(client.probeCandidateEndpoint(endpoint, expectedFp, bearer))
+            assertNull(client.probeCandidateEndpoint(endpoint, expectedFp, bearer))
+            assertNull(client.probeCandidateEndpoint(endpoint, expectedFp, bearer))
+
+            // Fail-closed LOCAL_ONLY blocks Tailscale probe without sending network request
+            assertNull(
+                client.probeCandidateEndpoint(
+                    origin = "https://mac.tail9a.ts.net",
+                    expectedFingerprint = expectedFp,
+                    bearerToken = bearer,
+                    isTailscale = true,
+                    allowTailscale = false,
+                )
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `decodes secret_tripwire and permission_center approvals plus activeAtKeyboard control status`() {
+        val approvalsJson = """
+            {
+              "approvals": [
+                {
+                  "id": "55555555-5555-5555-5555-555555555555",
+                  "kind": "secret_tripwire",
+                  "title": "Secret Tripwire Detected",
+                  "summary": "Agent attempted to send an API key to a cloud provider",
+                  "amountMicroUSD": 0,
+                  "sourceRail": "cloak_door",
+                  "deviceName": "Mac Studio",
+                  "status": "pending",
+                  "challengeNonce": "nonce-st-1"
+                },
+                {
+                  "id": "66666666-6666-6666-6666-666666666666",
+                  "kind": "permission_center",
+                  "title": "Permission Center Request",
+                  "summary": "Hermes requested read access to ~/Projects/docs",
+                  "amountMicroUSD": 0,
+                  "sourceRail": "permission_center",
+                  "deviceName": "Linux Rig",
+                  "status": "pending",
+                  "challengeNonce": "nonce-pc-2"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = RegentsJson.default.decodeFromString<CloakPendingApprovalsResponse>(approvalsJson)
+        assertEquals(2, decoded.approvals.size)
+        assertEquals(CloakRemoteApprovalKind.SECRET_TRIPWIRE, decoded.approvals[0].resolvedKind)
+        assertTrue(decoded.approvals[0].resolvedKind.isSecurityPrompt)
+        assertEquals("Secret Tripwire Override", decoded.approvals[0].resolvedKind.label)
+
+        assertEquals(CloakRemoteApprovalKind.PERMISSION_CENTER, decoded.approvals[1].resolvedKind)
+        assertTrue(decoded.approvals[1].resolvedKind.isSecurityPrompt)
+        assertEquals("Permission Center Request", decoded.approvals[1].resolvedKind.label)
+
+        val controlJson = """
+            {
+              "version": 1,
+              "platform": "macos",
+              "deviceName": "Mac Studio",
+              "securityProfile": "privateCloud",
+              "appsPaused": false,
+              "connectedAppCount": 2,
+              "activeAtKeyboard": true,
+              "idleSeconds": 7,
+              "earn": { "providers": [] },
+              "updatedAt": "2026-12-09T14:00:00Z"
+            }
+        """.trimIndent()
+        val control = RegentsJson.default.decodeFromString<CloakRemoteControlStatus>(controlJson)
+        assertTrue(control.activeAtKeyboard)
+        assertEquals(7, control.idleSeconds)
+
+        // Legacy payload without activeAtKeyboard / idleSeconds decodes with safe defaults
+        val legacyControl = RegentsJson.default.decodeFromString<CloakRemoteControlStatus>("""{"deviceName":"Legacy Mac"}""")
+        assertFalse(legacyControl.activeAtKeyboard)
+        assertNull(legacyControl.idleSeconds)
+    }
+
+    @Test
+    fun `CloakPairedDesktopRoster manages up to 8 desktops, active switching, deduplication, and legacy migration`() {
+        val legacy = CloakPairedDevice(
+            deviceId = "dev-legacy-1",
+            deviceName = "Legacy Mac",
+            endpointUrl = "http://192.168.1.10:17654",
+            fingerprint = "0000000000000001",
+            pairedAtEpochMs = 1L,
+        )
+        var roster = CloakPairedDesktopRoster.fromLegacySingle(legacy)
+        assertEquals(1, roster.devices.size)
+        assertEquals("dev-legacy-1", roster.activeDevice?.deviceId)
+
+        // Add 7 more desktops up to cap of 8
+        for (i in 2..8) {
+            roster = roster.upsert(
+                CloakPairedDevice(
+                    deviceId = "dev-$i",
+                    deviceName = "Desktop $i",
+                    endpointUrl = "http://192.168.1.${10 + i}:17654",
+                    fingerprint = "%016x".format(Locale.US, i),
+                    pairedAtEpochMs = i.toLong(),
+                )
+            )
+        }
+        assertEquals(8, roster.devices.size)
+        assertTrue(roster.isFull)
+        assertEquals("dev-8", roster.activeDevice?.deviceId)
+
+        // Re-pairing an existing fingerprint updates in place (preserving original deviceId) even at cap 8
+        roster = roster.upsert(
+            CloakPairedDevice(
+                deviceId = "new-random-id",
+                deviceName = "Legacy Mac Updated",
+                endpointUrl = "http://192.168.1.99:17654",
+                fingerprint = "0000000000000001",
+                pairedAtEpochMs = 99L,
+            ),
+            setActive = false,
+        )
+        assertEquals(8, roster.devices.size)
+        assertEquals("dev-8", roster.activeDevice?.deviceId)
+        val updatedLegacy = roster.devices.first { it.deviceId == "dev-legacy-1" }
+        assertEquals("http://192.168.1.99:17654", updatedLegacy.endpointUrl)
+
+        // Adding a 9th distinct desktop fails closed
+        var rejectedNinth = false
+        try {
+            roster.upsert(
+                CloakPairedDevice(
+                    deviceId = "dev-9",
+                    deviceName = "Desktop 9",
+                    endpointUrl = "http://192.168.1.90:17654",
+                    fingerprint = "0000000000000009",
+                    pairedAtEpochMs = 100L,
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            rejectedNinth = true
+        }
+        assertTrue(rejectedNinth)
+
+        // Active switching and removal fallback
+        roster = roster.selectActive("dev-3")
+        assertEquals("dev-3", roster.activeDevice?.deviceId)
+        roster = roster.remove("dev-3")
+        assertEquals(7, roster.devices.size)
+        assertEquals("dev-legacy-1", roster.activeDevice?.deviceId)
     }
 }

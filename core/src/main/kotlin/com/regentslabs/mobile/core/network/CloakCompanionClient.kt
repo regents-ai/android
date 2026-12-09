@@ -12,6 +12,7 @@ import com.regentslabs.mobile.core.model.CloakMeshModelsResponse
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakPendingApprovalsResponse
+import com.regentslabs.mobile.core.model.CloakProbeResult
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionResponse
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
@@ -101,11 +102,19 @@ class CloakCompanionClient(
         bonjourServiceName: String? = null,
         platform: String? = null,
         mobileDeviceName: String = "Regents Android",
+        publicKey: String? = null,
     ): PairResult {
         val generatedToken = generateDeviceBearerToken()
         @Serializable
-        data class PairBody(val name: String, val token: String)
-        val pairBody = json.encodeToString(PairBody(name = mobileDeviceName, token = generatedToken))
+        data class PairBody(
+            val name: String,
+            val token: String,
+            val publicKey: String? = null,
+        )
+        val cleanPubKey = publicKey?.trim()?.takeIf { it.isNotEmpty() }
+        val pairBody = RegentsJson.omitNulls.encodeToString(
+            PairBody(name = mobileDeviceName, token = generatedToken, publicKey = cleanPubKey)
+        )
 
         executeWithFailover(
             lanEndpoint = endpointUrl,
@@ -148,6 +157,74 @@ class CloakCompanionClient(
             activeTransport = transport,
         )
         return PairResult(device = device, bearerToken = generatedToken)
+    }
+
+    /**
+     * Cryptographically verifies a candidate LAN or Tailscale endpoint discovered via NSD/mDNS
+     * before adopting a roamed IP/origin into a paired Cloak Desktop record:
+     * - Sends `GET <origin>/v1/probe?nonce=<32-hex>` with `X-Cloak-Challenge` and `X-Cloak-Key-Id`
+     *   (16-char SHA-256 hex prefix of the bearer token) and **NO `Authorization` header**, so the
+     *   bearer token is never leaked to spoofed mDNS responders.
+     * - Verifies HTTP 200..299 (redirects disabled), valid `X-Cloak-Signature` HMAC-SHA256,
+     *   matching challenge `nonce`, and matching `fingerprint` (case-insensitive).
+     */
+    suspend fun probeCandidateEndpoint(
+        origin: String,
+        expectedFingerprint: String,
+        bearerToken: String,
+        isTailscale: Boolean = false,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): CloakProbeResult? = withContext(Dispatchers.IO) {
+        val cleanOrigin = origin.trim().trimEnd('/')
+        val cleanExpectedFp = expectedFingerprint.trim().lowercase(Locale.US)
+        if (cleanOrigin.isEmpty() || cleanExpectedFp.isEmpty() || bearerToken.isBlank()) {
+            return@withContext null
+        }
+        val endpointAllowed = if (isTailscale) {
+            allowTailscale && LanHostValidator.isTailscaleHttpsUrl(cleanOrigin)
+        } else {
+            LanHostValidator.isAllowedCloakEndpoint(cleanOrigin) &&
+                (!LanHostValidator.isTailscaleHttpsUrl(cleanOrigin) || allowTailscale)
+        }
+        if (!endpointAllowed) return@withContext null
+
+        val nonceBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val nonce = nonceBytes.joinToString("") { "%02x".format(Locale.US, it) }
+        val keyId = sha256Hex(bearerToken.toByteArray(Charsets.UTF_8)).take(16)
+
+        val request = Request.Builder()
+            .url("$cleanOrigin/v1/probe?nonce=$nonce")
+            .get()
+            .header("Accept", "application/json")
+            .header("X-Regents-Client", "android/3.0.0")
+            .header("X-Cloak-Challenge", nonce)
+            .header("X-Cloak-Key-Id", keyId)
+            .build()
+
+        val httpClient = if (isTailscale) tailscaleClient else lanClient
+        runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code !in 200..299) return@withContext null
+                val rawBytes = readBoundedBytes(
+                    body = response.body,
+                    maxBytes = MAX_JSON_RESPONSE_BYTES,
+                    label = "Cloak probe response",
+                )
+                val sigHeader = response.header("X-Cloak-Signature") ?: return@withContext null
+                if (!verifyHmacSignature(bearerToken, rawBytes, sigHeader)) {
+                    return@withContext null
+                }
+                val parsed = json.decodeFromString<CloakProbeResult>(rawBytes.toString(Charsets.UTF_8))
+                if (!CloakVaultGuardianBundle.constantTimeEquals(parsed.nonce.trim(), nonce)) {
+                    return@withContext null
+                }
+                val actualFp = parsed.fingerprint.trim().lowercase(Locale.US)
+                if (!CloakVaultGuardianBundle.constantTimeEquals(actualFp, cleanExpectedFp)) {
+                    return@withContext null
+                }
+                parsed
+            }
+        }.getOrNull()
     }
 
     suspend fun confirmDeviceStatus(device: CloakPairedDevice, bearerToken: String): CloakPairedDevice {
