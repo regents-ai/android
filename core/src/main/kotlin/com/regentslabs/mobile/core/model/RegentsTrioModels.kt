@@ -86,12 +86,15 @@ data class CloudSpriteMachine(
 @Serializable
 data class DirectorySiwaAgent(
     @Serializable(with = FlexibleIdAsStringSerializer::class)
-    val id: String,
+    val id: String = "",
     val name: String = "Agent",
     val harness: String = "other",
     val wallet: String = "",
     val lastContactAt: String? = null,
-)
+) {
+    val stableId: String
+        get() = id.trim().ifBlank { wallet.trim().lowercase(Locale.US) }
+}
 
 @Serializable
 data class RegentsMachineDirectory(
