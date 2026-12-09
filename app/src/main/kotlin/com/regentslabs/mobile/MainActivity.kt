@@ -36,8 +36,8 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
 
@@ -141,8 +141,8 @@ class MainActivity : FragmentActivity() {
 
     private fun launchCustomTab(url: String) {
         val colorParams = CustomTabColorSchemeParams.Builder()
-            .setToolbarColor(0xFF1C1C1C.toInt())
-            .setNavigationBarColor(0xFF1C1C1C.toInt())
+            .setToolbarColor(0xFFF3F0ED.toInt())
+            .setNavigationBarColor(0xFFF3F0ED.toInt())
             .build()
         val tabsIntent = CustomTabsIntent.Builder()
             .setDefaultColorSchemeParams(colorParams)

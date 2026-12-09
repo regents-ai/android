@@ -59,6 +59,10 @@ import com.regentslabs.mobile.system.RegentsPrivacyTileService
 import com.regentslabs.mobile.system.RegentsQuickChatTileService
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentMetricRow
+import com.regentslabs.mobile.ui.components.RegentPillPicker
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.theme.RegentAppearance
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -89,6 +93,7 @@ fun SettingsScreen(
     exitDiagnostics: List<ExitDiagnosticEntity>,
     onMasterPrivacyChange: (Boolean) -> Unit,
     onPrivacySubsystemChange: (RegentPrivacySubsystem, Boolean) -> Unit,
+    onAppearanceChange: (RegentAppearance) -> Unit = {},
     onPrivacyShieldChange: (Boolean) -> Unit,
     onReviewCloudChange: (Boolean) -> Unit,
     onBiometricLockChange: (Boolean) -> Unit,
@@ -226,31 +231,75 @@ fun SettingsScreen(
                 )
             }
 
-            // Exact 4-Subsystem Universal Privacy Mode State Machine (1:1 with iOS)
+            // Yukon Appearance Selector (Yukon Paper default, Obsidian, System)
             item {
-                RegentCard(
-                    borderColor = if (privacyState.isMasterEnabled) RegentColors.Success.copy(alpha = 0.5f) else RegentColors.Border,
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        RegentSectionEyebrow("Universal Privacy Mode", accent = RegentColors.Success, modifier = Modifier.weight(1f))
-                        RegentStatusPill(privacyState.statusSummary, color = if (privacyState.activeCount > 0) RegentColors.Success else RegentColors.TextMuted)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    SettingToggleRow(
-                        title = "Master Privacy Mode",
-                        subtitle = "Engages all 4 shields at once while preserving your previous baseline when turned off",
-                        checked = privacyState.isMasterEnabled,
-                        onCheckedChange = onMasterPrivacyChange,
+                RegentCard {
+                    RegentSectionEyebrow("Appearance", accent = chapter.key)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Choose warm Yukon stone paper, high-contrast Obsidian dark mode, or follow Android system settings.",
+                        style = RegentType.Caption,
+                        color = RegentColors.TextMuted,
                     )
                     Spacer(Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RegentPrivacySubsystem.entries.forEach { subsystem ->
-                            SettingToggleRow(
-                                title = subsystem.title,
-                                subtitle = subsystem.subtitle,
-                                checked = privacyState.isEnabled(subsystem),
-                                onCheckedChange = { onPrivacySubsystemChange(subsystem, it) },
-                            )
+                    RegentPillPicker(
+                        options = RegentAppearance.entries,
+                        selected = preferences.appearance,
+                        onSelect = onAppearanceChange,
+                        label = { it.label },
+                    )
+                }
+            }
+
+            // Exact 4-Subsystem Universal Privacy Mode State Machine (1:1 with iOS)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (privacyState.isMasterEnabled) {
+                        YukonMineralCard(
+                            tone = YukonTileTone.DEEP_AMETHYST,
+                            contentPadding = PaddingValues(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Privacy Shield · Active", style = RegentType.EyebrowSmall, color = RegentColors.MineralInkSecondary)
+                                    Text("All 4 privacy shields engaged", style = RegentType.SemiBold, color = RegentColors.MineralInkPrimary)
+                                }
+                                Text(
+                                    text = privacyState.statusSummary,
+                                    style = RegentType.MonoSmall,
+                                    color = RegentColors.MineralInkPrimary,
+                                )
+                            }
+                        }
+                    }
+                    RegentCard(
+                        borderColor = if (privacyState.isMasterEnabled) RegentColors.Success.copy(alpha = 0.45f) else RegentColors.CardBorder,
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            RegentSectionEyebrow("Universal Privacy Mode", accent = RegentColors.Success, modifier = Modifier.weight(1f))
+                            RegentStatusPill(privacyState.statusSummary, color = if (privacyState.activeCount > 0) RegentColors.Success else RegentColors.TextMuted)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SettingToggleRow(
+                            title = "Master Privacy Mode",
+                            subtitle = "Engages all 4 shields at once while preserving your previous baseline when turned off",
+                            checked = privacyState.isMasterEnabled,
+                            onCheckedChange = onMasterPrivacyChange,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RegentPrivacySubsystem.entries.forEach { subsystem ->
+                                SettingToggleRow(
+                                    title = subsystem.title,
+                                    subtitle = subsystem.subtitle,
+                                    checked = privacyState.isEnabled(subsystem),
+                                    onCheckedChange = { onPrivacySubsystemChange(subsystem, it) },
+                                )
+                            }
                         }
                     }
                 }

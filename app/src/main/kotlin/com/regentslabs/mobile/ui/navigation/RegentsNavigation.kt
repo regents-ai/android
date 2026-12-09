@@ -1,6 +1,7 @@
 package com.regentslabs.mobile.ui.navigation
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -249,6 +250,7 @@ fun RegentsRootApp(
 
     RegentTheme(
         chapter = activeChapter,
+        appearance = state.preferences.appearance,
         reduceMotionOverride = state.preferences.reducedMotionOverride,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -493,6 +495,7 @@ fun RegentsRootApp(
                                     exitDiagnostics = state.exitDiagnostics,
                                     onMasterPrivacyChange = viewModel::setMasterPrivacyEnabled,
                                     onPrivacySubsystemChange = viewModel::setPrivacySubsystem,
+                                    onAppearanceChange = viewModel::setAppearance,
                                     onPrivacyShieldChange = viewModel::setPrivacyShieldEnabled,
                                     onReviewCloudChange = viewModel::setReviewBeforeCloudSend,
                                     onBiometricLockChange = viewModel::setBiometricAppLock,
@@ -976,9 +979,10 @@ private fun RegentsMainTopBar(
             when (selectedTabIndex) {
                 0 -> Row(
                     modifier = Modifier
-                        .widthIn(max = 188.dp)
+                        .widthIn(max = 196.dp)
                         .clip(CircleShape)
-                        .background(RegentColors.Scrim)
+                        .background(RegentColors.Surface)
+                        .border(1.dp, RegentColors.CardBorder, CircleShape)
                         .clickable(onClick = onOpenModelPicker)
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1119,10 +1123,10 @@ private fun RegentsBottomTabBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(RegentColors.Bg.copy(alpha = 0.96f))
+            .background(RegentColors.Surface.copy(alpha = 0.97f))
             .navigationBarsPadding(),
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = RegentColors.Border)
+        HorizontalDivider(thickness = 1.dp, color = RegentColors.Border)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

@@ -49,6 +49,9 @@ fun RegentSettlementBurst(
     val p = progress.value
     if (p <= 0f || p >= 1f) return
 
+    val ringColor = chapter.key
+    val sparkColor = RegentColors.FrontierSpark
+
     Canvas(modifier = modifier.size(size)) {
         val center = Offset(this.size.width / 2f, this.size.height / 2f)
         val maxRadius = this.size.minDimension * 0.46f
@@ -56,7 +59,7 @@ fun RegentSettlementBurst(
 
         // Expanding primary ring
         drawCircle(
-            color = chapter.key.copy(alpha = fade * 0.85f),
+            color = ringColor.copy(alpha = fade * 0.85f),
             radius = maxRadius * (0.25f + p * 0.75f),
             center = center,
             style = Stroke(width = (3.5.dp.toPx() * (1f - p * 0.6f)).coerceAtLeast(1f)),
@@ -71,7 +74,7 @@ fun RegentSettlementBurst(
             val endR = startR + maxRadius * (if (isLong) 0.24f else 0.14f) * fade
             val cosA = cos(angle).toFloat()
             val sinA = sin(angle).toFloat()
-            val color = if (isLong) RegentColors.Success else chapter.key
+            val color = if (isLong) sparkColor else ringColor
 
             drawLine(
                 color = color.copy(alpha = fade * 0.95f),

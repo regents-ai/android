@@ -20,7 +20,7 @@ Every graphic is verified as opaque 24-bit RGB PNG (no alpha channel) within Goo
 | Phone screenshot 3 (Connect Devices) | `play-store-kit/screenshots/03-connect-devices.png` | `1080 × 1920` px |
 | Phone screenshot 4 (SIWA Agents) | `play-store-kit/screenshots/04-pair-ai-agents.png` | `1080 × 1920` px |
 | Phone screenshot 5 (Privacy Mode) | `play-store-kit/screenshots/05-privacy-mode.png` | `1080 × 1920` px |
-| Phone screenshot 6 (Help & Offline) | `play-store-kit/screenshots/06-help-and-offline.png` | `1080 × 1920` px |
+| Phone screenshot 6 (Biometric Approvals) | `play-store-kit/screenshots/06-biometric-approvals.png` | `1080 × 1920` px |
 
 ---
 

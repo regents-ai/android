@@ -69,6 +69,9 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonTriangleNodes
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
@@ -421,6 +424,19 @@ fun SignInSheet(
                             color = RegentColors.Error,
                         )
                     }
+
+                    if (BuildConfig.DEBUG) {
+                        TextButton(
+                            onClick = onContinueLocalSession,
+                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                        ) {
+                            Text(
+                                text = "Open local preview workspace (debug)",
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.TextSubtle,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -494,11 +510,8 @@ fun RegentsAccountCard(
     val chapter = LocalRegentChapter.current
     val address = EvmAddress.parse(account.primarySmartAccount)
 
-    RegentCard(
-        onClick = if (isSignedIn) onOpenDetail else null,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        if (!isSignedIn) {
+    if (!isSignedIn) {
+        RegentCard(modifier = modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -518,64 +531,94 @@ fun RegentsAccountCard(
                     onClick = onOpenSignIn,
                 )
             }
-            return@RegentCard
         }
+        return
+    }
 
+    // Royal Indigo Yukon mineral card for Regents Account / Trio identity
+    YukonMineralCard(
+        tone = YukonTileTone.ROYAL_INDIGO,
+        onClick = onOpenDetail,
+        modifier = modifier.fillMaxWidth(),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                RegentSectionEyebrow(text = "Regents Account", accent = chapter.key)
-                Spacer(Modifier.height(4.dp))
-                Text(text = account.resolvedTitle, style = RegentType.SemiBold)
-                Text(text = account.formattedHandle, style = RegentType.Caption)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Regents Account · Identity",
+                    style = RegentType.EyebrowSmall,
+                    color = RegentColors.MineralInkSecondary,
+                )
+                Text(
+                    text = account.resolvedTitle,
+                    style = RegentType.Title,
+                    color = RegentColors.MineralInkPrimary,
+                )
+                Text(
+                    text = account.formattedHandle,
+                    style = RegentType.MonoSmall,
+                    color = RegentColors.MineralInkSecondary,
+                )
             }
-            RegentStatusPill(
-                label = if (isPreviewSession) "Preview" else "Verified",
-                color = if (isPreviewSession) chapter.key else RegentColors.Success,
-            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                YukonTriangleNodes(size = 26.dp)
+                Text(
+                    text = if (isPreviewSession) "Preview" else "Verified",
+                    style = RegentType.MonoSmall,
+                    color = RegentColors.MineralInkPrimary,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(RegentColors.MineralControlFill)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
         }
 
         account.keyfleetKey?.let { key ->
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(
                     Icons.Rounded.VerifiedUser,
                     contentDescription = null,
-                    tint = if (key.verified) RegentColors.Success else RegentColors.TextMuted,
+                    tint = RegentColors.MineralInkPrimary,
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = "Keyfleet: ${key.label}${key.shortFingerprint?.let { " · $it" } ?: ""}",
                     style = RegentType.Caption,
-                    color = if (key.verified) RegentColors.Success else RegentColors.TextMuted,
+                    color = RegentColors.MineralInkSecondary,
                 )
             }
         }
 
         if (address != null) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(RegentColors.Bg)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .background(RegentColors.MineralControlFill)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(text = "Smart Account", style = RegentType.Caption, color = RegentColors.TextMuted)
-                RegentCopyLabel(valueToCopy = address.value, displayLabel = address.shortened)
+                Text(text = "Smart Account", style = RegentType.MonoSmall, color = RegentColors.MineralInkSecondary)
+                Text(text = address.shortened, style = RegentType.Mono, color = RegentColors.MineralInkPrimary)
             }
         }
 
         if (account.linkedWallets.isNotEmpty() || account.pairedDevices.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Text(
                 text = "${account.linkedWallets.size} linked wallet(s) · ${account.pairedDevices.size} paired device(s)",
-                style = RegentType.Caption,
+                style = RegentType.MonoSmall,
+                color = RegentColors.MineralInkMuted,
             )
         }
     }

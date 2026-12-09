@@ -434,6 +434,10 @@ class RegentsAppViewModel(
         viewModelScope.launch { container.preferencesRepository.setReducedMotionOverride(enabled) }
     }
 
+    fun setAppearance(appearance: com.regentslabs.mobile.ui.theme.RegentAppearance) {
+        viewModelScope.launch { container.preferencesRepository.setAppearance(appearance) }
+    }
+
     fun setActiveRouteAndModel(route: InferenceRoute, modelId: String) {
         viewModelScope.launch { container.preferencesRepository.setActiveRouteAndModel(route, modelId) }
     }

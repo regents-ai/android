@@ -14,6 +14,7 @@ import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
 import com.regentslabs.mobile.core.network.RegentsJson
 import com.regentslabs.mobile.data.security.SecureVaultStore
+import com.regentslabs.mobile.ui.theme.RegentAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -42,6 +43,7 @@ data class RegentsPreferences(
     val readAloudEnabled: Boolean = false,
     val reducedMotionOverride: Boolean = false,
     val selectedTabIndex: Int = 0,
+    val appearance: RegentAppearance = RegentAppearance.YUKON_PAPER,
 )
 
 class PreferencesRepository(
@@ -101,6 +103,9 @@ class PreferencesRepository(
             readAloudEnabled = prefs[KEY_READ_ALOUD] ?: false,
             reducedMotionOverride = prefs[KEY_REDUCED_MOTION_OVERRIDE] ?: false,
             selectedTabIndex = prefs[KEY_SELECTED_TAB]?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
+            appearance = prefs[KEY_APPEARANCE]
+                ?.let { runCatching { RegentAppearance.valueOf(it) }.getOrNull() }
+                ?: RegentAppearance.YUKON_PAPER,
         )
     }.flowOn(Dispatchers.IO)
 
@@ -209,6 +214,10 @@ class PreferencesRepository(
         context.regentsDataStore.edit { it[KEY_SELECTED_TAB] = index.coerceIn(0, 3).toString() }
     }
 
+    suspend fun setAppearance(appearance: RegentAppearance) {
+        context.regentsDataStore.edit { it[KEY_APPEARANCE] = appearance.name }
+    }
+
     companion object {
         private const val AAD_CUSTOM_ENTITIES = "prefs:custom_private_entities_v1"
         private const val AAD_PAIRED_CLOAK = "prefs:paired_cloak_device_v1"
@@ -231,5 +240,6 @@ class PreferencesRepository(
         private val KEY_READ_ALOUD = booleanPreferencesKey("read_aloud_enabled")
         private val KEY_REDUCED_MOTION_OVERRIDE = booleanPreferencesKey("reduced_motion_override")
         private val KEY_SELECTED_TAB = stringPreferencesKey("selected_tab_index")
+        private val KEY_APPEARANCE = stringPreferencesKey("regent_appearance_mode")
     }
 }

@@ -2,18 +2,18 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#1C1C1C"
+    android:background="@drawable/widget_yukon_forest_pine_bg"
     android:orientation="vertical"
     android:padding="14dp">
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:letterSpacing="0.08"
+        android:fontFamily="monospace"
+        android:letterSpacing="0.04"
         android:text="@string/widget_header"
-        android:textColor="#C9F56C"
-        android:textSize="11sp"
-        android:textStyle="bold" />
+        android:textColor="#BDFFFFFF"
+        android:textSize="11sp" />
 
     <TextView
         android:id="@+id/widget_balance"
@@ -31,7 +31,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
         android:text="@string/widget_status_default"
-        android:textColor="#9EFFFFFF"
+        android:textColor="#BDFFFFFF"
         android:textSize="12sp" />
 
     <LinearLayout
@@ -46,10 +46,10 @@
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:background="#2B2B2B"
+            android:background="@drawable/widget_yukon_action_pill"
             android:gravity="center"
             android:text="@string/widget_action_chat"
-            android:textColor="#968EF1"
+            android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -59,7 +59,7 @@
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:background="#2B2B2B"
+            android:background="@drawable/widget_yukon_action_pill"
             android:gravity="center"
             android:text="@string/widget_action_scan"
             android:textColor="#FFFFFF"
@@ -71,10 +71,10 @@
             android:layout_width="0dp"
             android:layout_height="34dp"
             android:layout_weight="1"
-            android:background="#2B2B2B"
+            android:background="@drawable/widget_yukon_action_pill"
             android:gravity="center"
             android:text="@string/widget_action_send"
-            android:textColor="#C9F56C"
+            android:textColor="#FFFFFF"
             android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>

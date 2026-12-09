@@ -48,6 +48,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import com.regentslabs.mobile.ui.theme.LocalRegentPalette
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -116,24 +119,21 @@ enum class RegentDividerTone {
 }
 
 /**
- * Crisp 1dp hairline rule matching iOS `RegentDivider`:
- * - [RegentDividerTone.RULE]: chapter key color (used between hairline rows in Chat, Wallet, Agents, Requests)
- * - [RegentDividerTone.BORDER]: subtle 7% white hairline (used inside cards and dividers)
+ * Crisp 1dp architectural hairline rule (`#141312 @ 9%` on Yukon Paper, `#FFFFFF @ 10%` in Obsidian).
+ * Neutral architectural hairlines — never neon chapter-colored rules.
  */
 @Composable
 fun RegentDivider(
     modifier: Modifier = Modifier,
     tone: RegentDividerTone = RegentDividerTone.RULE,
 ) {
-    val color = when (tone) {
-        RegentDividerTone.RULE -> LocalRegentChapter.current.key
-        RegentDividerTone.BORDER -> RegentColors.Border
-    }
+    @Suppress("UNUSED_EXPRESSION")
+    tone
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(1.dp)
-            .background(color),
+            .background(RegentColors.Border),
     )
 }
 
@@ -298,37 +298,19 @@ fun RegentActionDisc(
 }
 
 /**
- * Soft elliptical balance halo behind the Wallet hero numeral (exact port of iOS `RegentBalanceGlow`).
+ * Deprecated neon halo removed in Regents Yukon Design System (kept as zero-footprint stub for binary compatibility).
  */
 @Composable
 fun RegentBalanceGlow(
     modifier: Modifier = Modifier,
     color: Color = LocalRegentChapter.current.glow,
 ) {
-    Canvas(modifier = modifier.size(width = 360.dp, height = 200.dp)) {
-        val r = size.height * 0.5f
-        drawContext.canvas.save()
-        drawContext.canvas.translate(size.width * 0.5f, size.height * 0.5f)
-        drawContext.canvas.scale(size.width / size.height, 1f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    color.copy(alpha = 0.24f),
-                    color.copy(alpha = 0.08f),
-                    Color.Transparent,
-                ),
-                center = Offset.Zero,
-                radius = r,
-            ),
-            radius = r,
-            center = Offset.Zero,
-        )
-        drawContext.canvas.restore()
-    }
+    @Suppress("UNUSED_EXPRESSION")
+    modifier; color
 }
 
 /**
- * Segmented capsule picker matching iOS `RegentPillPicker` (chapter.key active fill + dark text, Surface inactive fill + white text).
+ * Segmented capsule picker (Yukon architectural style: high-contrast Chrome active fill + OnChrome text, Track inactive fill).
  */
 @Composable
 fun <T> RegentPillPicker(
@@ -340,7 +322,6 @@ fun <T> RegentPillPicker(
     icon: ((T) -> ImageVector?)? = null,
     enabled: Boolean = true,
 ) {
-    val chapter = LocalRegentChapter.current
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -348,8 +329,8 @@ fun <T> RegentPillPicker(
     ) {
         options.forEach { option ->
             val isSelected = option == selected
-            val bg = if (isSelected) chapter.key else RegentColors.Surface
-            val fg = if (isSelected) RegentColors.OnChrome else RegentColors.Chrome
+            val bg = if (isSelected) RegentColors.Chrome else RegentColors.Track
+            val fg = if (isSelected) RegentColors.OnChrome else RegentColors.TextMuted
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -387,13 +368,26 @@ fun <T> RegentPillPicker(
 fun RegentCard(
     modifier: Modifier = Modifier,
     containerColor: Color = RegentColors.Surface,
-    borderColor: Color = RegentColors.Border,
+    borderColor: Color = RegentColors.CardBorder,
     contentPadding: PaddingValues = PaddingValues(RegentDimens.Space16),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val isDark = LocalRegentPalette.current.isDark
     val shape = RoundedCornerShape(RegentDimens.CardRadius)
+    val shadowElevation = if (!isDark && containerColor == RegentColors.Surface) 2.dp else 0.dp
     val base = modifier
+        .let {
+            if (shadowElevation > 0.dp) {
+                it.shadow(
+                    elevation = shadowElevation,
+                    shape = shape,
+                    ambientColor = Color(0x14141312),
+                    spotColor = Color(0x14141312),
+                    clip = false,
+                )
+            } else it
+        }
         .clip(shape)
         .background(containerColor)
         .border(1.dp, borderColor, shape)
@@ -604,9 +598,7 @@ fun RegentMetricRow(
 }
 
 /**
- * Unboxed editorial empty state matching iOS `RegentEmptyState` 1:1:
- * Centered Display 24 title in `chapter.key`, `keyMuted` Body 16 copy (max 300dp wide),
- * and an auto-width solid white capsule primary button. No card box, no generic icon circle.
+ * Crisp Yukon editorial statement empty state card on `#F3F0ED` stone paper.
  */
 @Composable
 fun RegentEmptyState(
@@ -617,33 +609,44 @@ fun RegentEmptyState(
     icon: ImageVector? = null,
     modifier: Modifier = Modifier,
 ) {
+    @Suppress("UNUSED_EXPRESSION")
+    icon
     val chapter = LocalRegentChapter.current
-    Column(
+    RegentCard(
+        contentPadding = PaddingValues(RegentDimens.Space24),
         modifier = modifier
             .fillMaxWidth()
-            .padding(RegentDimens.Space24),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(RegentDimens.Space16),
+            .padding(horizontal = 20.dp),
     ) {
-        Text(
-            text = title,
-            style = RegentType.Display,
-            color = chapter.key,
-            textAlign = TextAlign.Center,
-        )
-        Text(
-            text = message,
-            style = RegentType.Body,
-            color = chapter.keyMuted,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 300.dp),
-        )
-        if (actionLabel != null && onAction != null) {
-            Spacer(Modifier.height(2.dp))
-            RegentPrimaryButton(
-                text = actionLabel,
-                onClick = onAction,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            RegentEmblem(
+                modifier = Modifier.size(width = 34.dp, height = 20.dp),
+                color = chapter.key,
             )
+            Text(
+                text = title,
+                style = RegentType.Display,
+                color = RegentColors.Chrome,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = message,
+                style = RegentType.Body,
+                color = RegentColors.TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 300.dp),
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(4.dp))
+                RegentPrimaryButton(
+                    text = actionLabel,
+                    onClick = onAction,
+                )
+            }
         }
     }
 }
@@ -704,7 +707,7 @@ fun QrCodeImage(
 }
 
 /**
- * Full-screen privacy & biometric unlock curtain displayed when returning to Regents
+ * Full-screen Obsidian Carbon privacy & biometric unlock curtain displayed when returning to Regents
  * past the 30-second background grace window under Biometric Lock or Strict Privacy Mode.
  * Blocks all pointer events (taps, drags, scrolls) from passing through to underlying UI.
  */
@@ -713,11 +716,14 @@ fun RegentPrivacyCurtain(
     onUnlock: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val chapter = LocalRegentChapter.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(RegentColors.Bg)
+            .background(
+                Brush.verticalGradient(
+                    listOf(YukonTileTone.OBSIDIAN_CARBON.top, YukonTileTone.OBSIDIAN_CARBON.bottom),
+                ),
+            )
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -728,26 +734,25 @@ fun RegentPrivacyCurtain(
             },
         contentAlignment = Alignment.Center,
     ) {
-        RegentBackdrop(chapter = chapter, style = RegentBackdropStyle.GLOWS)
         Column(
             modifier = Modifier.padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             RegentEmblem(
-                modifier = Modifier.size(width = 48.dp, height = 28.dp),
-                color = chapter.key,
+                modifier = Modifier.size(width = 44.dp, height = 26.dp),
+                color = Color.White,
             )
             Text(
                 text = "Regents Locked",
                 style = RegentType.Display,
-                color = chapter.key,
+                color = Color.White,
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = "Authenticate with biometrics or your device screen lock to reveal balances and private chats.",
                 style = RegentType.Body,
-                color = chapter.keyMuted,
+                color = RegentColors.MineralInkSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 300.dp),
             )
@@ -755,6 +760,8 @@ fun RegentPrivacyCurtain(
             RegentPrimaryButton(
                 text = "Unlock Regents",
                 onClick = onUnlock,
+                accentColor = Color.White,
+                contentColor = Color(0xFF111113),
             )
         }
     }

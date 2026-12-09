@@ -96,6 +96,9 @@ import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonSteppedFrontierCurve
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
@@ -175,35 +178,66 @@ fun WalletTabScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        // 1. Unboxed Balance Hero over soft elliptical RegentBalanceGlow
+        // 1. Forest Pine Yukon Mineral Hero Card (Base Smart Account)
         item {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                RegentBalanceGlow(color = chapter.glow)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(vertical = 8.dp),
+            Box(modifier = Modifier.fillMaxWidth()) {
+                YukonMineralCard(
+                    tone = YukonTileTone.FOREST_PINE,
+                    contentPadding = PaddingValues(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Smart Account",
-                        style = RegentType.Eyebrow,
-                        color = chapter.key,
-                    )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Base Smart Account",
+                            style = RegentType.Eyebrow,
+                            color = RegentColors.MineralInkSecondary,
+                        )
+                        Text(
+                            text = if (networkStatus.posture.isLowBandwidth) {
+                                when (networkStatus.posture) {
+                                    NetworkPosture.OFFLINE -> {
+                                        val age = walletSnapshotCachedAtMs?.let { ts ->
+                                            OfflineWalletSnapshot(cachedAtEpochMs = ts).freshnessLabel()
+                                        }
+                                        if (age != null) "Offline · $age" else "Offline cache"
+                                    }
+                                    else -> "Compact sync"
+                                }
+                            } else {
+                                "base.org · gasless"
+                            },
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.MineralInkSecondary,
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    YukonSteppedFrontierCurve(
+                        points = listOf(0.32f, 0.32f, 0.48f, 0.48f, 0.64f, 0.72f, 0.86f, 0.86f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp),
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         Text(
-                            text = balanceDigits,
+                            text = if (hideBalances) "••••" else "$$balanceDigits",
                             style = RegentType.NumeralWalletHero.copy(fontSize = heroFontSize),
-                            color = chapter.key,
+                            color = RegentColors.MineralInkPrimary,
                             maxLines = 1,
                             softWrap = false,
                             modifier = Modifier.alignByBaseline(),
@@ -211,46 +245,56 @@ fun WalletTabScreen(
                         Text(
                             text = "USDC",
                             style = RegentType.NumeralUnit,
-                            color = chapter.key,
+                            color = RegentColors.MineralInkSecondary,
                             maxLines = 1,
                             modifier = Modifier.alignByBaseline(),
                         )
                     }
-                    if (networkStatus.posture.isLowBandwidth) {
-                        val badgeText = when (networkStatus.posture) {
-                            NetworkPosture.OFFLINE -> {
-                                val age = walletSnapshotCachedAtMs?.let { ts ->
-                                    OfflineWalletSnapshot(cachedAtEpochMs = ts).freshnessLabel()
-                                }
-                                if (age != null) "Offline · Cached $age" else "Offline · Local snapshot"
-                            }
-                            else -> "Low bandwidth · Compact sync"
-                        }
+
+                    Spacer(Modifier.height(6.dp))
+                    val parsedHeroAddr = EvmAddress.parse(smartAccountAddress)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = badgeText,
+                            text = parsedHeroAddr?.shortened ?: "Base Mainnet",
                             style = RegentType.MonoSmall,
-                            color = RegentColors.TextMuted,
+                            color = RegentColors.MineralInkSecondary,
                         )
+                        if (agentsUsdc.isPositive) {
+                            Text(
+                                text = if (hideBalances) "Total ••••" else "Total ${totalWithAgents.formattedDollars()}",
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.MineralInkSecondary,
+                            )
+                        }
                     }
                 }
                 RegentSettlementBurst(triggerKey = settlementBurstKey)
             }
         }
 
-        // 2. 4-Column Circular Action Discs (Add money, Cash out, Send, Receive)
+        // 2. Crisp White 4-Button Action Bar (Add money, Cash out, Send, Receive)
         item {
-            Row(
+            RegentCard(
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                WalletDiscAction("Add money", Icons.Rounded.Add, onOpenOnramp, Modifier.weight(1f))
-                WalletDiscAction("Cash out", Icons.Rounded.SouthWest, onOpenOfframp, Modifier.weight(1f))
-                WalletDiscAction("Send", Icons.Rounded.NorthEast, onOpenSend, Modifier.weight(1f))
-                WalletDiscAction("Receive", Icons.Rounded.QrCode2, onOpenReceive, Modifier.weight(1f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WalletDiscAction("Add money", Icons.Rounded.Add, onOpenOnramp, Modifier.weight(1f))
+                    WalletDiscAction("Cash out", Icons.Rounded.SouthWest, onOpenOfframp, Modifier.weight(1f))
+                    WalletDiscAction("Send", Icons.Rounded.NorthEast, onOpenSend, Modifier.weight(1f))
+                    WalletDiscAction("Receive", Icons.Rounded.QrCode2, onOpenReceive, Modifier.weight(1f))
+                }
             }
         }
 
-        // 3. Inline Collapsible ConnectedVaultsDrawer Card (1:1 iOS ConnectedVaultsDrawer.swift)
+        // 3. Inline Collapsible ConnectedVaultsDrawer Card
         item {
             ConnectedVaultsDrawerCard(
                 pairedCloak = pairedCloak,
@@ -270,13 +314,16 @@ fun WalletTabScreen(
             )
         }
 
-        // 4. Unboxed Hairline Wallet Facts (Network, Address, Total with Agents)
+        // 4. Crisp White Wallet Facts Card (Network, Address, Total with Agents)
         item {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            RegentCard(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 RegentFactRow(label = "Network", value = "Base Mainnet")
                 val parsedAddr = EvmAddress.parse(smartAccountAddress)
                 if (parsedAddr != null) {
-                    RegentDivider(tone = RegentDividerTone.RULE)
+                    RegentDivider(tone = RegentDividerTone.BORDER)
                     RegentFactRow(label = "Address") {
                         RegentCopyLabel(
                             valueToCopy = parsedAddr.value,
@@ -285,7 +332,7 @@ fun WalletTabScreen(
                     }
                 }
                 if (agentsUsdc.isPositive) {
-                    RegentDivider(tone = RegentDividerTone.RULE)
+                    RegentDivider(tone = RegentDividerTone.BORDER)
                     RegentFactRow(
                         label = "Total (with Agents)",
                         value = if (hideBalances) "••••" else "${totalWithAgents.formattedDollars()} USDC",
@@ -295,26 +342,31 @@ fun WalletTabScreen(
             }
         }
 
-        // 5. Unboxed Wallet Activity Section (1:1 iOS RampActivitySection / Wallet Activity)
+        // 5. Crisp White Wallet Activity Card
         item {
-            Column(
+            RegentCard(
+                contentPadding = PaddingValues(16.dp),
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                RegentSectionEyebrow(text = "Wallet Activity", accent = chapter.key)
-                if (recentActivity.isEmpty()) {
-                    Text(
-                        text = "Your Coinbase purchases and cash outs appear here.",
-                        style = RegentType.Body14,
-                        color = RegentColors.TextMuted,
-                    )
-                } else {
-                    RegentHairlineList(items = recentActivity.take(5)) { _, item ->
-                        WalletActivityHairlineRow(
-                            item = item,
-                            hideBalances = hideBalances,
-                            onOpenBaseScanUrl = onOpenBaseScanUrl,
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RegentSectionEyebrow(text = "Wallet Activity", accent = chapter.key)
+                    if (recentActivity.isEmpty()) {
+                        Text(
+                            text = "Your Coinbase purchases and cash outs appear here.",
+                            style = RegentType.Body14,
+                            color = RegentColors.TextMuted,
                         )
+                    } else {
+                        RegentHairlineList(items = recentActivity.take(5), tone = RegentDividerTone.BORDER) { _, item ->
+                            WalletActivityHairlineRow(
+                                item = item,
+                                hideBalances = hideBalances,
+                                onOpenBaseScanUrl = onOpenBaseScanUrl,
+                            )
+                        }
                     }
                 }
             }
@@ -323,7 +375,7 @@ fun WalletTabScreen(
         // 6. Single Compact Unified Activity & Exports Card Link
         item {
             RegentCard(
-                contentPadding = PaddingValues(12.dp),
+                contentPadding = PaddingValues(14.dp),
                 onClick = onOpenFullActivity,
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -364,29 +416,49 @@ fun WalletTabScreen(
             }
         }
 
-        // 7. Unboxed Venice Credit Section (1:1 iOS WalletTabView.veniceCredit)
+        // 7. Slate Cobalt Yukon Mineral Card for Venice Credit (Private Cloud)
         item {
-            Column(
+            YukonMineralCard(
+                tone = YukonTileTone.SLATE_COBALT,
+                contentPadding = PaddingValues(18.dp),
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                RegentSectionEyebrow(text = "Venice credit", accent = chapter.key)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Venice credit",
+                        style = RegentType.Eyebrow,
+                        color = RegentColors.MineralInkSecondary,
+                    )
+                    Text(
+                        text = "x402 · private cloud",
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.MineralInkSecondary,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
                 if (veniceBalance?.usd != null) {
                     Text(
                         text = if (hideBalances) "••••" else veniceBalance.usdUsdc.formattedDollars(),
                         style = RegentType.NumeralSection,
-                        color = chapter.key,
+                        color = RegentColors.MineralInkPrimary,
                     )
+                    Spacer(Modifier.height(4.dp))
                 }
                 Text(
                     text = "Pay for private cloud inference with Base USDC using x402.",
                     style = RegentType.Body14,
-                    color = RegentColors.TextMuted,
+                    color = RegentColors.MineralInkSecondary,
                 )
-                Spacer(Modifier.height(2.dp))
-                RegentSecondaryButton(
+                Spacer(Modifier.height(14.dp))
+                RegentPrimaryButton(
                     text = "Top Up Credit",
                     onClick = onOpenVeniceTopUp,
+                    accentColor = Color.White,
+                    contentColor = Color(0xFF0E4166),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

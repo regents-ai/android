@@ -50,7 +50,11 @@ import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
+import androidx.compose.ui.graphics.Color
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonTriangleNodes
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -101,54 +105,37 @@ fun RegentTrioSetupCard(
         else -> Icons.Rounded.QrCodeScanner
     }
 
-    RegentCard(
-        contentPadding = PaddingValues(14.dp),
+    // Royal Indigo Yukon mineral card with 3-vertex Trio network motif
+    YukonMineralCard(
+        tone = YukonTileTone.ROYAL_INDIGO,
+        contentPadding = PaddingValues(16.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(chapter.keyTintFill),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Devices,
-                        contentDescription = null,
-                        tint = chapter.key,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Connect Phone, Desktop & Web",
-                            style = RegentType.SemiBold.copy(fontSize = 14.sp),
-                            color = RegentColors.Chrome,
-                        )
-                        Text(
-                            text = "$connectedCount/3",
-                            style = RegentType.MonoSmall.copy(fontSize = 10.sp),
-                            color = chapter.key,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(chapter.keyTintFill)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            text = "Trio Companion · $connectedCount/3",
+                            style = RegentType.EyebrowSmall,
+                            color = RegentColors.MineralInkSecondary,
                         )
                     }
+                    Text(
+                        text = "Connect Phone, Desktop & Web",
+                        style = RegentType.DisplayItem,
+                        color = RegentColors.MineralInkPrimary,
+                    )
                     Text(
                         text = if (compact) {
                             "Pair Cloak Desktop and regents.sh to share local models, chats, and biometric approvals. Optional."
@@ -156,42 +143,41 @@ fun RegentTrioSetupCard(
                             "Pair Cloak Desktop (Mac, Windows, or Linux) and regents.sh so your local models, private chats, and biometric approvals work across all three. Optional — skip anytime."
                         },
                         style = RegentType.Caption,
-                        color = RegentColors.TextMuted,
+                        color = RegentColors.MineralInkSecondary,
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .semantics {
-                            contentDescription = "Dismiss setup guide"
-                            role = Role.Button
-                        }
-                        .clickable(onClick = onDismissCard),
-                    contentAlignment = Alignment.Center,
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
-                            .background(RegentColors.Track),
+                            .background(RegentColors.MineralControlFill)
+                            .semantics {
+                                contentDescription = "Dismiss setup guide"
+                                role = Role.Button
+                            }
+                            .clickable(onClick = onDismissCard),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = null,
-                            tint = RegentColors.TextMuted,
+                            tint = RegentColors.MineralInkSecondary,
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                    YukonTriangleNodes(size = 24.dp)
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TrioStepPill(title = "Android", connected = phoneReady)
-                TrioStepPill(title = "Cloak", connected = desktopPaired)
-                TrioStepPill(title = "Web", connected = webLinked)
+                TrioStepPill(title = "Android", connected = phoneReady, onMineral = true)
+                TrioStepPill(title = "Cloak", connected = desktopPaired, onMineral = true)
+                TrioStepPill(title = "Web", connected = webLinked, onMineral = true)
             }
 
             Row(
@@ -203,7 +189,7 @@ fun RegentTrioSetupCard(
                     modifier = Modifier
                         .weight(1f)
                         .clip(CircleShape)
-                        .background(RegentColors.Chrome)
+                        .background(Color.White)
                         .clickable(onClick = onOpenTrioGuide)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -212,14 +198,14 @@ fun RegentTrioSetupCard(
                     Icon(
                         imageVector = primaryCtaIcon,
                         contentDescription = null,
-                        tint = RegentColors.OnChrome,
+                        tint = Color(0xFF170B60),
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = primaryCtaTitle,
                         style = RegentType.SemiBold.copy(fontSize = 13.sp),
-                        color = RegentColors.OnChrome,
+                        color = Color(0xFF170B60),
                         maxLines = 1,
                     )
                 }
@@ -227,7 +213,7 @@ fun RegentTrioSetupCard(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(RegentColors.Track)
+                        .background(RegentColors.MineralControlFill)
                         .clickable(onClick = onOpenScanner)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -236,14 +222,14 @@ fun RegentTrioSetupCard(
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
                         contentDescription = null,
-                        tint = RegentColors.Chrome,
+                        tint = Color.White,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = "Scan QR",
                         style = RegentType.SemiBold.copy(fontSize = 13.sp),
-                        color = RegentColors.Chrome,
+                        color = Color.White,
                         maxLines = 1,
                     )
                 }
@@ -256,11 +242,30 @@ fun RegentTrioSetupCard(
 private fun TrioStepPill(
     title: String,
     connected: Boolean,
+    onMineral: Boolean = false,
 ) {
+    val bg = when {
+        onMineral && connected -> Color.White.copy(alpha = 0.22f)
+        onMineral -> RegentColors.MineralControlFill
+        connected -> RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha)
+        else -> RegentColors.Track
+    }
+    val iconTint = when {
+        onMineral && connected -> RegentColors.FrontierSparkStatic
+        onMineral -> RegentColors.MineralInkMuted
+        connected -> RegentColors.Success
+        else -> RegentColors.TextMuted
+    }
+    val textTint = when {
+        onMineral && connected -> Color.White
+        onMineral -> RegentColors.MineralInkSecondary
+        connected -> RegentColors.Chrome
+        else -> RegentColors.TextMuted
+    }
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (connected) RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha) else RegentColors.Track)
+            .background(bg)
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -268,13 +273,13 @@ private fun TrioStepPill(
         Icon(
             imageVector = if (connected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             contentDescription = null,
-            tint = if (connected) RegentColors.Success else RegentColors.TextMuted,
+            tint = iconTint,
             modifier = Modifier.size(12.dp),
         )
         Text(
             text = title,
             style = RegentType.MonoSmall.copy(fontSize = 11.sp),
-            color = if (connected) RegentColors.Chrome else RegentColors.TextMuted,
+            color = textTint,
             maxLines = 1,
         )
     }

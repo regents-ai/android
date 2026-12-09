@@ -32,7 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -206,25 +209,30 @@ private fun CodeBlockCard(language: String?, code: String) {
         }
     }
 
+    // Obsidian Carbon Yukon mineral code block (`HashSmash` aesthetic)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(RegentDimens.CardRadius))
-            .background(RegentColors.Bg)
-            .border(1.dp, RegentColors.Border, RoundedCornerShape(RegentDimens.CardRadius)),
+            .background(
+                Brush.verticalGradient(
+                    listOf(YukonTileTone.OBSIDIAN_CARBON.top, YukonTileTone.OBSIDIAN_CARBON.bottom),
+                ),
+            )
+            .border(1.dp, RegentColors.MineralHighlightBorder, RoundedCornerShape(RegentDimens.CardRadius)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(RegentColors.SurfaceElevated)
+                .background(Color.White.copy(alpha = 0.05f))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = (language ?: "code").uppercase(),
-                style = RegentType.Eyebrow.copy(fontSize = 10.sp),
-                color = chapter.key,
+                text = (language ?: "code").lowercase(),
+                style = RegentType.MonoSmall,
+                color = RegentColors.FrontierSparkStatic,
             )
             IconButton(
                 onClick = {
@@ -236,7 +244,7 @@ private fun CodeBlockCard(language: String?, code: String) {
                 Icon(
                     imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                     contentDescription = "Copy code",
-                    tint = if (copied) RegentColors.Success else RegentColors.TextMuted,
+                    tint = if (copied) Color(0xFF5CD6B8) else RegentColors.MineralInkSecondary,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -250,7 +258,7 @@ private fun CodeBlockCard(language: String?, code: String) {
             Text(
                 text = code,
                 style = RegentType.Mono,
-                color = RegentColors.Prose,
+                color = RegentColors.MineralInkPrimary,
             )
         }
     }
@@ -296,44 +304,50 @@ private fun PipeTableCard(headers: List<String>, rows: List<List<String>>) {
     }
 }
 
+@Composable
 private fun buildInlineAnnotated(
     spans: List<InlineSpan>,
     accentColor: androidx.compose.ui.graphics.Color,
-): AnnotatedString = buildAnnotatedString {
-    for (span in spans) {
-        when (span) {
-            is InlineSpan.Text -> append(span.value)
-            is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RegentColors.Chrome)) {
-                append(span.value)
-            }
-            is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                append(span.value)
-            }
-            is InlineSpan.Code -> withStyle(
-                SpanStyle(
-                    fontFamily = RegentFonts.GeistMono,
-                    background = RegentColors.SurfaceElevated,
-                    color = RegentColors.Prose,
-                    fontSize = 13.sp,
-                ),
-            ) {
-                append(" ${span.value} ")
-            }
-            is InlineSpan.Math -> withStyle(
-                SpanStyle(
-                    fontFamily = RegentFonts.GeistMono,
-                    color = RegentColors.Prose,
-                ),
-            ) {
-                append(formatPrettyMath(span.expression))
-            }
-            is InlineSpan.Link -> withStyle(
-                SpanStyle(
-                    color = accentColor,
-                    textDecoration = TextDecoration.Underline,
-                ),
-            ) {
-                append(span.label)
+): AnnotatedString {
+    val chromeColor = RegentColors.Chrome
+    val codeBg = RegentColors.Track
+    val proseColor = RegentColors.Prose
+    return buildAnnotatedString {
+        for (span in spans) {
+            when (span) {
+                is InlineSpan.Text -> append(span.value)
+                is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = chromeColor)) {
+                    append(span.value)
+                }
+                is InlineSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(span.value)
+                }
+                is InlineSpan.Code -> withStyle(
+                    SpanStyle(
+                        fontFamily = RegentFonts.GeistMono,
+                        background = codeBg,
+                        color = proseColor,
+                        fontSize = 13.sp,
+                    ),
+                ) {
+                    append(" ${span.value} ")
+                }
+                is InlineSpan.Math -> withStyle(
+                    SpanStyle(
+                        fontFamily = RegentFonts.GeistMono,
+                        color = proseColor,
+                    ),
+                ) {
+                    append(formatPrettyMath(span.expression))
+                }
+                is InlineSpan.Link -> withStyle(
+                    SpanStyle(
+                        color = accentColor,
+                        textDecoration = TextDecoration.Underline,
+                    ),
+                ) {
+                    append(span.label)
+                }
             }
         }
     }

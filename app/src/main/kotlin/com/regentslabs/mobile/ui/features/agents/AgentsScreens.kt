@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -97,6 +99,10 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.components.YukonMatrixGrid
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonRadarRing
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
@@ -205,35 +211,93 @@ fun AgentsTabScreen(
                 }
             }
         }
-        // 1. Techtree -> Tweet Writer (Coming Soon — 1:1 parity with iOS Build 24)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                RegentSectionEyebrow(text = "Techtree", accent = chapter.key)
-                TweetWriterComingSoonRow()
-            }
-        }
-
-        // 2. Cloak Desktop -> Pair Cloak Desktop & Web + Find screenshots (Unboxed hairline rows)
+        // 1. Top 2-Column Yukon Mineral Bento Row (Cerulean Cloak Desktop + Midnight Steel Find Screenshots)
         item {
             val confirmedCloak = pairedCloak?.takeIf { it.confirmed }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
-                AgentsLinkRow(
-                    title = confirmedCloak?.deviceName ?: "Pair Cloak Desktop & Web",
-                    icon = Icons.Rounded.Devices,
-                    badge = confirmedCloak?.activeTransport ?: "Guide",
-                    badgePositive = confirmedCloak != null,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                YukonMineralCard(
+                    tone = YukonTileTone.CERULEAN_OCEAN,
+                    contentPadding = PaddingValues(16.dp),
                     onClick = onOpenCloakOrTrio,
-                )
-                AgentsLinkRow(
-                    title = "Find screenshots",
-                    icon = Icons.Rounded.ImageSearch,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = confirmedCloak?.activeTransport ?: "cloak · mesh",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.MineralInkSecondary,
+                            maxLines = 1,
+                        )
+                        YukonRadarRing(size = 24.dp)
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = confirmedCloak?.deviceName ?: "Cloak Desktop",
+                        style = RegentType.DisplayItem,
+                        color = RegentColors.MineralInkPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (confirmedCloak != null) "Connected companion" else "Pair Mac, Win or Linux",
+                        style = RegentType.Caption,
+                        color = RegentColors.MineralInkSecondary,
+                        maxLines = 2,
+                    )
+                }
+
+                YukonMineralCard(
+                    tone = YukonTileTone.MIDNIGHT_STEEL,
+                    contentPadding = PaddingValues(16.dp),
                     onClick = onOpenScreenshotSearch,
-                )
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "local · index",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.MineralInkSecondary,
+                            maxLines = 1,
+                        )
+                        YukonMatrixGrid(activeCount = 5, size = 24.dp)
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = "Find Screenshots",
+                        style = RegentType.DisplayItem,
+                        color = RegentColors.MineralInkPrimary,
+                        maxLines = 2,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Search desktop captures",
+                        style = RegentType.Caption,
+                        color = RegentColors.MineralInkSecondary,
+                        maxLines = 2,
+                    )
+                }
             }
         }
 
-        // 3. Base wallets (Signed-out / Empty / Ranked Hairline Rows)
+        // 2. Burnt Terracotta Paired Agents Summary + Crisp White Agent Rows Card
         if (!isSignedIn) {
             item {
                 RegentEmptyState(
@@ -254,39 +318,82 @@ fun AgentsTabScreen(
             }
         } else {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RegentSectionEyebrow(text = "Base wallets", accent = chapter.key)
-                    RegentHairlineList(items = agents) { idx, agent ->
-                        val policy = agentPolicies[agent.id] ?: globalSpendPolicy
-                        AgentRankedHairlineRow(
-                            agent = agent,
-                            rank = idx + 1,
-                            policy = policy,
-                            hideBalances = hideBalances,
-                            onSendUsdc = { onSendUsdcToAgent(agent) },
-                            onSpendGuardrails = { onOpenSpendPolicy(agent) },
-                            onRename = { renameDraft = agent.name; agentToRename = agent },
-                            onTogglePause = { onToggleAgentPause(agent) },
-                            onRemove = { onDeleteAgent(agent) },
+                val agentsTotalUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    YukonMineralCard(
+                        tone = YukonTileTone.BURNT_TERRACOTTA,
+                        contentPadding = PaddingValues(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "SIWA · Base agent wallets",
+                                    style = RegentType.Eyebrow,
+                                    color = RegentColors.MineralInkSecondary,
+                                )
+                                Text(
+                                    text = if (hideBalances) "•••• USDC" else "${agentsTotalUsdc.formattedDollars()} USDC",
+                                    style = RegentType.NumeralSection,
+                                    color = RegentColors.MineralInkPrimary,
+                                )
+                            }
+                            YukonMatrixGrid(activeCount = agents.size.coerceIn(1, 9), size = 28.dp)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "${agents.size} paired agent${if (agents.size == 1) "" else "s"} · Default guardrail ${globalSpendPolicy.dailyAutoApproveLimit.formattedDollars()}/day",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.MineralInkSecondary,
                         )
+                    }
+
+                    RegentCard(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        RegentHairlineList(items = agents, tone = RegentDividerTone.BORDER) { idx, agent ->
+                            val policy = agentPolicies[agent.id] ?: globalSpendPolicy
+                            AgentRankedHairlineRow(
+                                agent = agent,
+                                rank = idx + 1,
+                                policy = policy,
+                                hideBalances = hideBalances,
+                                onSendUsdc = { onSendUsdcToAgent(agent) },
+                                onSpendGuardrails = { onOpenSpendPolicy(agent) },
+                                onRename = { renameDraft = agent.name; agentToRename = agent },
+                                onTogglePause = { onToggleAgentPause(agent) },
+                                onRemove = { onDeleteAgent(agent) },
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        // 3. Muted Frosted Stone Card for Techtree Tweet Writer · Coming Soon
+        item {
+            TweetWriterComingSoonRow()
         }
     }
 }
 
 @Composable
 private fun TweetWriterComingSoonRow() {
-    Column(
+    RegentCard(
+        containerColor = RegentColors.Track.copy(alpha = 0.72f),
+        borderColor = RegentColors.CardBorder,
+        contentPadding = PaddingValues(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(0.72f),
+            .alpha(0.84f),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
@@ -298,10 +405,10 @@ private fun TweetWriterComingSoonRow() {
                     imageVector = Icons.Rounded.EditNote,
                     contentDescription = null,
                     tint = RegentColors.TextMuted,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Tweet Writer",
+                    text = "Techtree · Tweet Writer",
                     style = RegentType.SemiBold.copy(fontSize = 15.sp),
                     color = RegentColors.TextMuted,
                     modifier = Modifier.weight(1f),
@@ -312,7 +419,7 @@ private fun TweetWriterComingSoonRow() {
                     color = RegentColors.TextMuted,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(RegentColors.Track)
+                        .background(RegentColors.Surface)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
@@ -322,7 +429,6 @@ private fun TweetWriterComingSoonRow() {
                 color = RegentColors.TextMuted,
             )
         }
-        RegentDivider(tone = RegentDividerTone.RULE)
     }
 }
 

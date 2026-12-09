@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,17 +31,23 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
+import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonSignalBars
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentType
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 
 /**
  * Exact 1:1 visual port of Regents iOS 3.0 `RequestsTabView.swift` (Lilac chapter `#968EF1`):
@@ -94,12 +102,61 @@ fun RequestsTabScreen(
 
     val waitingPayments = paymentRequests.filter { it.isWaiting }
     val resolvedPayments = paymentRequests.filterNot { it.isWaiting }
+    val pendingTotalCount = waitingPayments.size + cloakApprovals.size
+    val pendingUsdc = waitingPayments.fold(BaseUSDC.ZERO) { acc, r -> acc + r.parsedAmount }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        // Warm Ochre Yukon mineral hero summary card for pending approvals
+        item {
+            YukonMineralCard(
+                tone = YukonTileTone.WARM_OCHRE,
+                contentPadding = PaddingValues(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Biometric approval queue",
+                            style = RegentType.Eyebrow,
+                            color = RegentColors.MineralInkSecondary,
+                        )
+                        Text(
+                            text = if (pendingTotalCount > 0) {
+                                "$pendingTotalCount waiting for signature"
+                            } else {
+                                "All requests resolved"
+                            },
+                            style = RegentType.Title,
+                            color = RegentColors.MineralInkPrimary,
+                        )
+                    }
+                    YukonSignalBars(
+                        activeBars = pendingTotalCount.coerceIn(1, 3),
+                        size = 28.dp,
+                    )
+                }
+                if (waitingPayments.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (hideBalances) {
+                            "Pending amount hidden"
+                        } else {
+                            "${pendingUsdc.formattedDollars()} USDC awaiting your Slide-to-Sign"
+                        },
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.MineralInkSecondary,
+                    )
+                }
+            }
+        }
         if (networkStatus.posture.isLowBandwidth) {
             item {
                 val label = when (networkStatus.posture) {
@@ -130,9 +187,13 @@ fun RequestsTabScreen(
         }
         if (cloakApprovals.isNotEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RegentCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     RegentSectionEyebrow(text = "Cloak Desktop Approvals", accent = RegentColors.Warning)
-                    RegentHairlineList(items = cloakApprovals) { _, approval ->
+                    Spacer(Modifier.height(6.dp))
+                    RegentHairlineList(items = cloakApprovals, tone = RegentDividerTone.BORDER) { _, approval ->
                         CloakApprovalHairlineRow(
                             approval = approval,
                             hideBalances = hideBalances,
@@ -145,9 +206,13 @@ fun RequestsTabScreen(
 
         if (waitingPayments.isNotEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RegentCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     RegentSectionEyebrow(text = "Waiting for Your Signature", accent = chapter.key)
-                    RegentHairlineList(items = waitingPayments) { _, req ->
+                    Spacer(Modifier.height(6.dp))
+                    RegentHairlineList(items = waitingPayments, tone = RegentDividerTone.BORDER) { _, req ->
                         PaymentRequestHairlineRow(
                             request = req,
                             hideBalances = hideBalances,
@@ -160,9 +225,13 @@ fun RequestsTabScreen(
 
         if (resolvedPayments.isNotEmpty()) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                RegentCard(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     RegentSectionEyebrow(text = "History", accent = chapter.key)
-                    RegentHairlineList(items = resolvedPayments.take(20)) { _, req ->
+                    Spacer(Modifier.height(6.dp))
+                    RegentHairlineList(items = resolvedPayments.take(20), tone = RegentDividerTone.BORDER) { _, req ->
                         PaymentRequestHairlineRow(
                             request = req,
                             hideBalances = hideBalances,

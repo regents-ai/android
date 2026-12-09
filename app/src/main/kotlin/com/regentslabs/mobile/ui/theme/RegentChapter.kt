@@ -1,80 +1,65 @@
 package com.regentslabs.mobile.ui.theme
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /**
- * Regents Mobile 3.0 Chapter Key Color palettes.
- * Each primary tab owns a distinct chapter accent while long-form prose stays neutral near-white.
+ * Regents Yukon chapter ink & mineral hero mapping.
+ * High-contrast deep mineral inks on `#F3F0ED` Yukon Stone Paper, paired with crisp lifted mineral
+ * tints in optional Obsidian dark mode — zero neon pastel floods.
  */
 @Immutable
 enum class RegentChapter(
     val displayName: String,
-    val key: Color,
-    val glow: Color,
-    val glowRest: Color,
-    val fieldRamp: List<Color>,
+    val lightKey: Color,
+    val darkKey: Color,
+    val heroTone: YukonTileTone,
 ) {
-    /** Chat & Requests chapter */
+    /** Chat & Requests chapter — Deep Slate Cobalt / Abyssal Teal */
     LILAC(
-        displayName = "Lilac",
-        key = Color(0xFF968EF1),
-        glow = Color(0xFF422E8E),
-        glowRest = Color(0xFF2E2454),
-        fieldRamp = listOf(
-            Color(0xFF2B234B),
-            Color(0xFF5138C7),
-            Color(0xFF6A82DF),
-            Color(0xFF6BA584),
-            Color(0xFF568320),
-            Color(0xFF6F9B41),
-            Color(0xFFBDEFE8),
-            Color(0xFFE3C976),
-        ),
+        displayName = "Slate",
+        lightKey = Color(0xFF19527A),
+        darkKey = Color(0xFF7CB7E2),
+        heroTone = YukonTileTone.ABYSSAL_TEAL,
     ),
 
-    /** Wallet chapter */
+    /** Wallet chapter — Deep Forest Pine */
     LIME(
-        displayName = "Lime",
-        key = Color(0xFFC9F56C),
-        glow = Color(0xFF526527),
-        glowRest = Color(0xFF303621),
-        fieldRamp = listOf(
-            Color(0xFF2C4423),
-            Color(0xFF4E792A),
-            Color(0xFF856A3D),
-            Color(0xFFC34D5F),
-            Color(0xFFA85597),
-            Color(0xFF7E69F0),
-            Color(0xFFA1BCF8),
-            Color(0xFFB5E4FB),
-        ),
+        displayName = "Pine",
+        lightKey = Color(0xFF1F5B3C),
+        darkKey = Color(0xFF6DD1A0),
+        heroTone = YukonTileTone.FOREST_PINE,
     ),
 
-    /** Agents chapter */
+    /** Agents chapter — Burnt Terracotta */
     CORAL(
-        displayName = "Coral",
-        key = Color(0xFFEB7D81),
-        glow = Color(0xFF8F3842),
-        glowRest = Color(0xFF382124),
-        fieldRamp = listOf(
-            Color(0xFF4F262A),
-            Color(0xFFA03936),
-            Color(0xFFB76038),
-            Color(0xFF849B3D),
-            Color(0xFF3AD457),
-            Color(0xFF2EAF9B),
-            Color(0xFF4891EE),
-            Color(0xFFA9FFFA),
-        ),
+        displayName = "Terracotta",
+        lightKey = Color(0xFF8B3E2F),
+        darkKey = Color(0xFFE7957E),
+        heroTone = YukonTileTone.BURNT_TERRACOTTA,
     );
 
+    val key: Color
+        @Composable @ReadOnlyComposable
+        get() = if (LocalRegentPalette.current.isDark) darkKey else lightKey
+
     val keyMuted: Color
-        get() = key.copy(alpha = 0.70f)
+        @Composable @ReadOnlyComposable
+        get() = key.copy(alpha = 0.72f)
 
     val keyTintFill: Color
+        @Composable @ReadOnlyComposable
         get() = key.copy(alpha = RegentColors.TintFillAlpha)
+
+    /** Backward-compatible subtle mineral tint token (never a neon corner blob). */
+    val glow: Color
+        get() = heroTone.top
+
+    val glowRest: Color
+        get() = heroTone.bottom
 
     companion object {
         fun forTabIndex(index: Int): RegentChapter = when (index) {

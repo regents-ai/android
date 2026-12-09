@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Minimal Compose Activity window theme (dark-only #1C1C1C ground, zero XML layouts). -->
-    <style name="Theme.RegentsMobile" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#1C1C1C</item>
+    <!-- Yukon Stone Paper light architectural ground (#F3F0ED) for zero flash on launch. -->
+    <style name="Theme.RegentsMobile" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F3F0ED</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
     <style name="Theme.RegentsMobile.Starting" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#1C1C1C</item>
+        <item name="windowSplashScreenBackground">#F3F0ED</item>
         <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="postSplashScreenTheme">@style/Theme.RegentsMobile</item>
     </style>

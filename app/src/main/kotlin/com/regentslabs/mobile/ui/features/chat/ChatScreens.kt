@@ -4,14 +4,17 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -76,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -119,6 +123,11 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.components.YukonMatrixGrid
+import com.regentslabs.mobile.ui.components.YukonMineralCard
+import com.regentslabs.mobile.ui.components.YukonRadarRing
+import com.regentslabs.mobile.ui.components.YukonSteppedFrontierCurve
+import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.features.shared.RegentTrioSetupCard
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
@@ -637,6 +646,7 @@ private fun ChatComposerRow(
                 .heightIn(min = 44.dp)
                 .clip(RoundedCornerShape(RegentDimens.CardRadius))
                 .background(RegentColors.Surface)
+                .border(1.dp, RegentColors.CardBorder, RoundedCornerShape(RegentDimens.CardRadius))
                 .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -710,14 +720,19 @@ private fun ChatComposerRow(
     }
 }
 
-private data class ChatPromptSuggestion(
-    val icon: ImageVector,
+private data class ChatPromptTileSpec(
+    val eyebrow: String,
+    val title: String,
     val prompt: String,
+    val tone: YukonTileTone,
+    val motifKind: Int,
 )
 
 /**
- * Exact 1:1 port of iOS `EmptyChatWelcomeView`:
- * Centered `RegentEmblem` crown, Lilac `"Regents Chat"`, `keyMuted` subtitle, and hairline-separated prompt rows (NO cards!).
+ * Regents Yukon Empty Chat Welcome:
+ * 1. Crisp pure-white Yukon editorial statement card (`Regents Chat`)
+ * 2. Royal Indigo Trio setup card (`Connect Phone, Desktop & Web`)
+ * 3. 2-column mineral prompt starter bento grid (Abyssal Teal, Cerulean Ocean, Midnight Steel, Burnt Terracotta)
  */
 @Composable
 private fun EmptyChatWelcome(
@@ -735,94 +750,151 @@ private fun EmptyChatWelcome(
     onPickSuggestion: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val chapter = LocalRegentChapter.current
-    val suggestions = remember {
+    val promptTiles = remember {
         listOf(
-            ChatPromptSuggestion(Icons.Rounded.AccountBalanceWallet, "Check my Base wallet balance"),
-            ChatPromptSuggestion(Icons.Rounded.Memory, "List my paired agents"),
-            ChatPromptSuggestion(Icons.Rounded.Notifications, "Show waiting payment requests"),
+            ChatPromptTileSpec(
+                eyebrow = "on-device · $0",
+                title = "Chat offline locally",
+                prompt = "Summarize what you can help me with completely offline.",
+                tone = YukonTileTone.ABYSSAL_TEAL,
+                motifKind = 0,
+            ),
+            ChatPromptTileSpec(
+                eyebrow = "base · usdc",
+                title = "Check Base balance",
+                prompt = "Check my Base wallet balance",
+                tone = YukonTileTone.CERULEAN_OCEAN,
+                motifKind = 1,
+            ),
+            ChatPromptTileSpec(
+                eyebrow = "siwa · agents",
+                title = "List paired agents",
+                prompt = "List my paired agents",
+                tone = YukonTileTone.MIDNIGHT_STEEL,
+                motifKind = 2,
+            ),
+            ChatPromptTileSpec(
+                eyebrow = "approvals",
+                title = "Waiting requests",
+                prompt = "Show waiting payment requests",
+                tone = YukonTileTone.BURNT_TERRACOTTA,
+                motifKind = 3,
+            ),
         )
     }
 
-    Box(
+    Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 20.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Column(
+        // 1. Crisp Pure-White Yukon Editorial Statement Card
+        RegentCard(
+            contentPadding = PaddingValues(20.dp),
             modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 RegentEmblem(
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(width = 40.dp, height = 24.dp),
-                    color = chapter.key,
-                )
-                Text(
-                    text = "Regents Chat",
-                    style = RegentType.Display,
-                    color = chapter.key,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "Explore your wallet, manage agents, and review payment drafts in one conversation.",
-                    style = RegentType.Body,
-                    color = chapter.keyMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 300.dp),
+                    modifier = Modifier.size(width = 32.dp, height = 19.dp),
+                    color = YukonTileTone.ABYSSAL_TEAL.top,
                 )
                 if (hasLocalMemory && !route.isCloud) {
                     RegentStatusPill(label = "Local memory active", color = RegentColors.Success)
+                } else {
+                    Text(
+                        text = if (route.isCloud) "privacy shield · ready" else "0 bytes leave device",
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.TextMuted,
+                    )
                 }
             }
-
-            RegentTrioSetupCard(
-                isSignedIn = isSignedIn,
-                hasLocalModelInstalled = hasLocalModelInstalled,
-                pairedCloak = pairedCloak,
-                account = account,
-                discoveredCloakServices = discoveredCloakServices,
-                dismissed = dismissedTrioSetupGuide,
-                compact = true,
-                onOpenTrioGuide = onOpenTrioSetup,
-                onOpenScanner = onOpenScanner,
-                onDismissCard = onDismissTrioCard,
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Regents Chat",
+                style = RegentType.Display,
+                color = RegentColors.Chrome,
             )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Private on-device intelligence, Base USDC smart account, and biometric agent approvals in one place.",
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+            )
+        }
 
-            RegentHairlineList(items = suggestions) { _, item ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPickSuggestion(item.prompt) }
-                        .padding(vertical = 15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = null,
-                        tint = chapter.key,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = item.prompt,
-                        style = RegentType.Medium,
-                        color = chapter.key,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.NorthEast,
-                        contentDescription = null,
-                        tint = RegentColors.Chrome,
-                        modifier = Modifier.size(16.dp),
-                    )
+        // 2. Royal Indigo Trio Setup Card
+        RegentTrioSetupCard(
+            isSignedIn = isSignedIn,
+            hasLocalModelInstalled = hasLocalModelInstalled,
+            pairedCloak = pairedCloak,
+            account = account,
+            discoveredCloakServices = discoveredCloakServices,
+            dismissed = dismissedTrioSetupGuide,
+            compact = true,
+            onOpenTrioGuide = onOpenTrioSetup,
+            onOpenScanner = onOpenScanner,
+            onDismissCard = onDismissTrioCard,
+        )
+
+        // 3. 2-Column Yukon Mineral Starter Bento Grid (equal-height Swiss architectural rows)
+        promptTiles.chunked(2).forEach { rowItems ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                rowItems.forEach { tile ->
+                    YukonMineralCard(
+                        tone = tile.tone,
+                        contentPadding = PaddingValues(14.dp),
+                        onClick = { onPickSuggestion(tile.prompt) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = tile.eyebrow,
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                            )
+                            when (tile.motifKind) {
+                                0 -> YukonRadarRing(size = 20.dp)
+                                1 -> YukonSteppedFrontierCurve(
+                                    points = listOf(0.75f, 0.75f, 0.45f, 0.30f),
+                                    modifier = Modifier.size(width = 34.dp, height = 20.dp),
+                                )
+                                2 -> YukonMatrixGrid(activeCount = 6, size = 20.dp)
+                                else -> YukonMatrixGrid(activeCount = 4, size = 20.dp)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = tile.title,
+                            style = RegentType.SemiBold,
+                            color = RegentColors.MineralInkPrimary,
+                            maxLines = 2,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = tile.prompt,
+                            style = RegentType.Caption,
+                            color = RegentColors.MineralInkSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -868,16 +940,21 @@ private fun ChatMessageItem(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
                     .clip(RoundedCornerShape(RegentDimens.CardRadius))
-                    .background(RegentColors.Surface)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(YukonTileTone.OBSIDIAN_CARBON.top, YukonTileTone.OBSIDIAN_CARBON.bottom),
+                        ),
+                    )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = message.content, style = RegentType.Body, color = RegentColors.Prose)
+                    Text(text = message.content, style = RegentType.Body, color = RegentColors.MineralInkPrimary)
                     if (message.redactionCount > 0) {
-                        RegentStatusPill(
-                            label = "${message.redactionCount} shielded before cloud",
-                            color = RegentColors.Success,
-                            onClick = onOpenInspector,
+                        Text(
+                            text = "${message.redactionCount} shielded before cloud",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.FrontierSparkStatic,
+                            modifier = Modifier.clickable(onClick = onOpenInspector),
                         )
                     }
                 }
@@ -1265,9 +1342,37 @@ fun CloakControlDeckSheet(
                     .padding(bottom = 28.dp),
             ) {
             item {
-                RegentSectionEyebrow(text = "Cloak Desktop", accent = chapter.key)
-                Spacer(Modifier.height(4.dp))
-                Text(text = "LAN & Tailscale desktop controls", style = RegentType.Display, color = chapter.key)
+                YukonMineralCard(
+                    tone = YukonTileTone.MIDNIGHT_STEEL,
+                    contentPadding = PaddingValues(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Cloak Desktop · Control Deck",
+                            style = RegentType.Eyebrow,
+                            color = RegentColors.MineralInkSecondary,
+                        )
+                        YukonRadarRing(size = 24.dp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = pairedDevice?.deviceName ?: "LAN & Tailscale Mesh",
+                        style = RegentType.Title,
+                        color = RegentColors.MineralInkPrimary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    YukonSteppedFrontierCurve(
+                        points = listOf(0.80f, 0.72f, 0.56f, 0.44f, 0.30f, 0.24f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp),
+                    )
+                }
             }
 
             if (pairedDevice?.confirmed == true) {
@@ -1587,7 +1692,36 @@ fun InferenceInspectorSheet(
                     .fillMaxWidth()
                     .padding(bottom = 28.dp),
             ) {
-            item { RegentSectionEyebrow(text = "Chat privacy & runtime", accent = chapter.key) }
+            item {
+                YukonMineralCard(
+                    tone = YukonTileTone.MIDNIGHT_STEEL,
+                    contentPadding = PaddingValues(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Local Runtime · Telemetry", style = RegentType.Eyebrow, color = RegentColors.MineralInkSecondary)
+                        Text(telemetry.thermalLabel, style = RegentType.MonoSmall, color = RegentColors.MineralInkSecondary)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(route.displayName, style = RegentType.Title, color = RegentColors.MineralInkPrimary)
+                    Text(
+                        text = "${"%.1f".format(Locale.US, telemetry.availableRamGb)} / ${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB RAM · ${telemetry.deviceLabel}",
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.MineralInkSecondary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    YukonSteppedFrontierCurve(
+                        points = listOf(0.76f, 0.76f, 0.58f, 0.48f, 0.32f, 0.26f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp),
+                    )
+                }
+            }
             item {
                 RegentCard {
                     RegentMetricRow("Active Route", route.displayName, valueColor = chapter.key)
