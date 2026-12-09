@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +63,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +101,9 @@ import com.regentslabs.mobile.ui.components.RegentSettlementBurst
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonSteppedFrontierCurve
+import com.regentslabs.mobile.ui.components.formatCount
+import com.regentslabs.mobile.ui.components.normalizeDisplayName
+import com.regentslabs.mobile.ui.components.pluralize
 import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
@@ -171,11 +177,8 @@ fun WalletTabScreen(
     val agentsUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
     val totalWithAgents = smartAccountUsdc + agentsUsdc
     val balanceDigits = if (hideBalances) "••••" else smartAccountUsdc.formattedDollars(includeSymbol = false)
-    val heroFontSize = when {
-        balanceDigits.length > 9 -> 46.sp
-        balanceDigits.length > 7 -> 56.sp
-        else -> RegentType.NumeralWalletHero.fontSize
-    }
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = fontScale >= 1.4f
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
@@ -190,33 +193,62 @@ fun WalletTabScreen(
                     contentPadding = PaddingValues(20.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Base Smart Account",
-                            style = RegentType.Eyebrow,
-                            color = RegentColors.MineralInkSecondary,
-                        )
-                        Text(
-                            text = if (networkStatus.posture.isLowBandwidth) {
-                                when (networkStatus.posture) {
-                                    NetworkPosture.OFFLINE -> {
-                                        val age = walletSnapshotCachedAtMs?.let { ts ->
-                                            OfflineWalletSnapshot(cachedAtEpochMs = ts).freshnessLabel()
-                                        }
-                                        if (age != null) "Offline · $age" else "Offline cache"
-                                    }
-                                    else -> "Compact sync"
+                    val heroStatusLabel = if (networkStatus.posture.isLowBandwidth) {
+                        when (networkStatus.posture) {
+                            NetworkPosture.OFFLINE -> {
+                                val age = walletSnapshotCachedAtMs?.let { ts ->
+                                    OfflineWalletSnapshot(cachedAtEpochMs = ts).freshnessLabel()
                                 }
-                            } else {
-                                "base.org · gasless"
-                            },
-                            style = RegentType.MonoSmall,
-                            color = RegentColors.MineralInkSecondary,
-                        )
+                                if (age != null) "Offline · $age" else "Offline cache"
+                            }
+                            else -> "Compact sync"
+                        }
+                    } else {
+                        "base.org · gasless"
+                    }
+
+                    if (isLargeFont) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Base Smart Account",
+                                style = RegentType.Eyebrow,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = heroStatusLabel,
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Base Smart Account",
+                                style = RegentType.Eyebrow,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = heroStatusLabel,
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -230,45 +262,93 @@ fun WalletTabScreen(
 
                     Spacer(Modifier.height(12.dp))
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        Text(
-                            text = if (hideBalances) "••••" else "$$balanceDigits",
-                            style = RegentType.NumeralWalletHero.copy(fontSize = heroFontSize),
-                            color = RegentColors.MineralInkPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.alignByBaseline(),
-                        )
-                        Text(
-                            text = "USDC",
-                            style = RegentType.NumeralUnit,
-                            color = RegentColors.MineralInkSecondary,
-                            maxLines = 1,
-                            modifier = Modifier.alignByBaseline(),
-                        )
+                    val heroDisplayText = if (hideBalances) "••••" else "$$balanceDigits"
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val effectiveUnitSp = (RegentType.NumeralUnit.fontSize.value / fontScale.coerceAtLeast(1f))
+                            .coerceIn(11f, RegentType.NumeralUnit.fontSize.value).sp
+                        val unitReserveDp = (56f * (effectiveUnitSp.value * fontScale / 16f)).coerceAtLeast(52f)
+                        val availForDigitsDp = (maxWidth.value - unitReserveDp - 12f).coerceAtLeast(100f)
+                        val fittedSp = (availForDigitsDp / (heroDisplayText.length.coerceAtLeast(5) * 0.72f)) / fontScale
+                        val effectiveHeroSp = fittedSp.coerceIn(12f, RegentType.NumeralWalletHero.fontSize.value).sp
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Text(
+                                text = heroDisplayText,
+                                style = RegentType.NumeralWalletHero.copy(
+                                    fontSize = effectiveHeroSp,
+                                    lineHeight = effectiveHeroSp * 1.08f,
+                                ),
+                                color = RegentColors.MineralInkPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .alignByBaseline(),
+                            )
+                            Text(
+                                text = "USDC",
+                                style = RegentType.NumeralUnit.copy(fontSize = effectiveUnitSp),
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(6.dp))
                     val parsedHeroAddr = EvmAddress.parse(smartAccountAddress)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = parsedHeroAddr?.shortened ?: "Base Mainnet",
-                            style = RegentType.MonoSmall,
-                            color = RegentColors.MineralInkSecondary,
-                        )
-                        if (agentsUsdc.isPositive) {
+                    val addrLabel = parsedHeroAddr?.shortened ?: "Base Mainnet"
+                    val totalHeroLabel = if (agentsUsdc.isPositive) {
+                        if (hideBalances) "Total ••••" else "Total ${totalWithAgents.formattedDollars()}"
+                    } else {
+                        null
+                    }
+                    if (isLargeFont) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
-                                text = if (hideBalances) "Total ••••" else "Total ${totalWithAgents.formattedDollars()}",
+                                text = addrLabel,
                                 style = RegentType.MonoSmall,
                                 color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
                             )
+                            if (totalHeroLabel != null) {
+                                Text(
+                                    text = totalHeroLabel,
+                                    style = RegentType.MonoSmall,
+                                    color = RegentColors.MineralInkSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = addrLabel,
+                                style = RegentType.MonoSmall,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (totalHeroLabel != null) {
+                                Text(
+                                    text = totalHeroLabel,
+                                    style = RegentType.MonoSmall,
+                                    color = RegentColors.MineralInkSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -489,7 +569,8 @@ private fun WalletDiscAction(
             style = RegentType.Medium.copy(fontSize = 13.sp),
             color = RegentColors.Chrome,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -524,7 +605,7 @@ private fun ConnectedVaultsDrawerCard(
             parts += pairedCloak.deviceName
         }
         if (agents.isNotEmpty()) {
-            parts += if (agents.size == 1) "1 agent" else "${agents.size} agents"
+            parts += pluralize(agents.size, "agent")
         }
         veniceBalance?.usd?.let {
             parts += if (hideBalances) "Venice ••••" else "Venice ${veniceBalance.usdUsdc.formattedDollars()}"
@@ -613,24 +694,29 @@ private fun ConnectedVaultsDrawerCard(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Rounded.Computer, contentDescription = null, tint = chapter.key, modifier = Modifier.size(15.dp))
                             Text(
-                                text = pairedCloak?.deviceName ?: "Cloak Desktop",
+                                text = normalizeDisplayName(pairedCloak?.deviceName ?: "Cloak Desktop"),
                                 style = RegentType.EyebrowSmall,
                                 color = chapter.key,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                         if (pairedCloak?.confirmed == true) {
                             RegentStatusPill(
                                 label = pairedCloak.activeTransport,
                                 color = RegentColors.Success,
+                                modifier = Modifier.widthIn(max = 132.dp),
                             )
                         }
                     }
@@ -696,7 +782,13 @@ private fun ConnectedVaultsDrawerCard(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Approval waiting", style = RegentType.SemiBold.copy(fontSize = 13.sp), color = RegentColors.Warning)
-                                    Text(approval.title, style = RegentType.Caption, color = RegentColors.Chrome, maxLines = 1)
+                                    Text(
+                                        text = normalizeDisplayName(approval.title),
+                                        style = RegentType.Caption,
+                                        color = RegentColors.Chrome,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = RegentColors.Warning, modifier = Modifier.size(16.dp))
                             }
@@ -715,7 +807,7 @@ private fun ConnectedVaultsDrawerCard(
                             cloakWallets.arc?.let {
                                 DrawerRailRow(
                                     "Arc Bridge",
-                                    if (it.pendingCCTPBurns > 0) "${it.pendingCCTPBurns} pending CCTP" else it.status,
+                                    if (it.pendingCCTPBurns > 0) "${formatCount(it.pendingCCTPBurns)} pending CCTP" else it.status,
                                     if (hideBalances) "••••" else it.totalUsdc.formattedDollars(),
                                     true,
                                 )
@@ -723,7 +815,7 @@ private fun ConnectedVaultsDrawerCard(
                             cloakWallets.shielded?.let {
                                 DrawerRailRow(
                                     "Shielded",
-                                    "${it.network} · ${it.torPosture} · ${it.noteCount} notes",
+                                    "${it.network} · ${it.torPosture} · ${pluralize(it.noteCount, "note")}",
                                     if (hideBalances) "••••" else (it.shieldedBalanceText ?: it.status),
                                     it.isAvailable,
                                 )

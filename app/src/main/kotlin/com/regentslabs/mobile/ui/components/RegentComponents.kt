@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +79,8 @@ import com.regentslabs.mobile.ui.theme.RegentType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.min
 
 /**
@@ -157,7 +160,80 @@ fun <T> RegentHairlineList(
 }
 
 /**
+ * Shared text/number formatting helpers preventing truncation, whitespace shift, and plural bugs.
+ * Keeps `Locale.US` for crypto-native USD/USDC consistency across regions.
+ */
+fun formatCount(count: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(count)
+
+fun pluralize(count: Int, singular: String, plural: String = "${singular}s"): String =
+    "${formatCount(count)} ${if (count == 1) singular else plural}"
+
+fun normalizeDisplayName(raw: String): String =
+    raw.trim().replace(Regex("\\s+"), " ")
+
+/**
+ * Middle-truncates filenames while keeping the trailing version token & file extension intact
+ * (e.g., `Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf` -> `Q3 Board…al].pdf`).
+ */
+fun middleTruncateFileName(fileName: String, maxChars: Int = 24): String {
+    val clean = normalizeDisplayName(fileName)
+    if (clean.length <= maxChars || maxChars < 8) return clean
+    val dotIdx = clean.lastIndexOf('.')
+    val hasExt = dotIdx > 0 && dotIdx < clean.lastIndex && (clean.length - dotIdx) <= 8
+    val ext = if (hasExt) clean.substring(dotIdx) else ""
+    val stem = if (hasExt) clean.substring(0, dotIdx) else clean
+    val budget = (maxChars - 1 - ext.length).coerceAtLeast(4)
+    val headLen = ((budget + 1) / 2).coerceAtLeast(2)
+    val tailLen = (budget - headLen).coerceAtLeast(2)
+    if (stem.length <= headLen + tailLen) return clean
+    return "${stem.take(headLen).trimEnd()}…${stem.takeLast(tailLen).trimStart()}$ext"
+}
+
+/**
+ * Virtualized card-slice wrapper for `LazyColumn` `itemsIndexed(...)` rows:
+ * renders the crisp Yukon rounded white card frame (top corners on first row, bottom corners on
+ * last row, single seamless 1dp hairline between adjacent rows) without nesting a non-lazy `Column`.
+ */
+@Composable
+fun RegentCardSlice(
+    isFirst: Boolean,
+    isLast: Boolean,
+    modifier: Modifier = Modifier,
+    containerColor: Color = RegentColors.Surface,
+    borderColor: Color = RegentColors.CardBorder,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(
+        topStart = if (isFirst) RegentDimens.CardRadius else 0.dp,
+        topEnd = if (isFirst) RegentDimens.CardRadius else 0.dp,
+        bottomStart = if (isLast) RegentDimens.CardRadius else 0.dp,
+        bottomEnd = if (isLast) RegentDimens.CardRadius else 0.dp,
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(containerColor)
+            .then(
+                if (isFirst && isLast) {
+                    Modifier.border(1.dp, borderColor, shape)
+                } else {
+                    Modifier
+                }
+            )
+            .padding(contentPadding),
+    ) {
+        if (!isFirst) {
+            RegentDivider(tone = RegentDividerTone.BORDER)
+        }
+        content()
+    }
+}
+
+/**
  * Unboxed key-value fact row matching iOS `RegentFactRow` (12dp vertical padding, muted 14sp label, white value).
+ * Stacks vertically at large accessibility font scales (`>= 1.4x`) so financial amounts never truncate.
  */
 @Composable
 fun RegentFactRow(
@@ -165,20 +241,39 @@ fun RegentFactRow(
     modifier: Modifier = Modifier,
     valueContent: @Composable () -> Unit,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = RegentType.Body14,
-            color = RegentColors.TextMuted,
-        )
-        Spacer(Modifier.width(16.dp))
-        valueContent()
+    val largeFont = LocalDensity.current.fontScale >= 1.4f
+    if (largeFont) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+            )
+            valueContent()
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            valueContent()
+        }
     }
 }
 
@@ -194,8 +289,8 @@ fun RegentFactRow(
             text = value,
             style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
             color = RegentColors.Chrome,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
+            textAlign = if (LocalDensity.current.fontScale >= 1.4f) TextAlign.Start else TextAlign.End,
         )
     }
 }
@@ -578,22 +673,46 @@ fun RegentMetricRow(
     valueColor: Color = RegentColors.Chrome,
     mono: Boolean = false,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = label, style = RegentType.Body14, color = RegentColors.TextMuted)
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
-            color = valueColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val largeFont = LocalDensity.current.fontScale >= 1.4f
+    if (largeFont) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(text = label, style = RegentType.Body14, color = RegentColors.TextMuted)
+            Text(
+                text = value,
+                style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
+                color = valueColor,
+            )
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = if (mono) RegentType.Mono else RegentType.Medium.copy(fontSize = 15.sp),
+                color = valueColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+            )
+        }
     }
 }
 

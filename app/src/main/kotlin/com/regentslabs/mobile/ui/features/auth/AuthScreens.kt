@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.BuildConfig
@@ -71,6 +72,8 @@ import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonTriangleNodes
+import com.regentslabs.mobile.ui.components.normalizeDisplayName
+import com.regentslabs.mobile.ui.components.pluralize
 import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
@@ -543,7 +546,7 @@ fun RegentsAccountCard(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -553,14 +556,18 @@ fun RegentsAccountCard(
                     color = RegentColors.MineralInkSecondary,
                 )
                 Text(
-                    text = account.resolvedTitle,
+                    text = normalizeDisplayName(account.resolvedTitle),
                     style = RegentType.Title,
                     color = RegentColors.MineralInkPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = account.formattedHandle,
                     style = RegentType.MonoSmall,
                     color = RegentColors.MineralInkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Column(
@@ -616,7 +623,7 @@ fun RegentsAccountCard(
         if (account.linkedWallets.isNotEmpty() || account.pairedDevices.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "${account.linkedWallets.size} linked wallet(s) · ${account.pairedDevices.size} paired device(s)",
+                text = "${pluralize(account.linkedWallets.size, "linked wallet")} · ${pluralize(account.pairedDevices.size, "paired device")}",
                 style = RegentType.MonoSmall,
                 color = RegentColors.MineralInkMuted,
             )

@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -28,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,12 +41,15 @@ import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentCardSlice
 import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonSignalBars
+import com.regentslabs.mobile.ui.components.formatCount
+import com.regentslabs.mobile.ui.components.normalizeDisplayName
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentType
@@ -107,7 +113,7 @@ fun RequestsTabScreen(
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.Top,
         modifier = Modifier.fillMaxSize(),
     ) {
         // Warm Ochre Yukon mineral hero summary card for pending approvals
@@ -119,10 +125,13 @@ fun RequestsTabScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
                             text = "Biometric approval queue",
                             style = RegentType.Eyebrow,
@@ -130,7 +139,7 @@ fun RequestsTabScreen(
                         )
                         Text(
                             text = if (pendingTotalCount > 0) {
-                                "$pendingTotalCount waiting for signature"
+                                "${formatCount(pendingTotalCount)} waiting for signature"
                             } else {
                                 "All requests resolved"
                             },
@@ -169,6 +178,7 @@ fun RequestsTabScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(top = 14.dp)
                         .clip(CircleShape)
                         .background(RegentColors.Surface)
                         .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -185,59 +195,91 @@ fun RequestsTabScreen(
                 }
             }
         }
+        // Virtualized LazyColumn slices for Cloak approvals, Waiting payments, and History (smooth at 1,000+ rows)
         if (cloakApprovals.isNotEmpty()) {
-            item {
-                RegentCard(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+            itemsIndexed(
+                items = cloakApprovals,
+                key = { _, app -> "cloak_app_${app.id}" },
+            ) { idx, approval ->
+                RegentCardSlice(
+                    isFirst = idx == 0,
+                    isLast = idx == cloakApprovals.lastIndex,
+                    modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (idx == 0) 14.dp else 0.dp,
+                        bottom = if (idx == cloakApprovals.lastIndex) 10.dp else 0.dp,
+                    ),
                 ) {
-                    RegentSectionEyebrow(text = "Cloak Desktop Approvals", accent = RegentColors.Warning)
-                    Spacer(Modifier.height(6.dp))
-                    RegentHairlineList(items = cloakApprovals, tone = RegentDividerTone.BORDER) { _, approval ->
-                        CloakApprovalHairlineRow(
-                            approval = approval,
-                            hideBalances = hideBalances,
-                            onClick = { onSelectCloakApproval(approval) },
-                        )
+                    if (idx == 0) {
+                        RegentSectionEyebrow(text = "Cloak Desktop Approvals", accent = RegentColors.Warning)
+                        Spacer(Modifier.height(6.dp))
                     }
+                    CloakApprovalHairlineRow(
+                        approval = approval,
+                        hideBalances = hideBalances,
+                        onClick = { onSelectCloakApproval(approval) },
+                    )
                 }
             }
         }
 
         if (waitingPayments.isNotEmpty()) {
-            item {
-                RegentCard(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+            itemsIndexed(
+                items = waitingPayments,
+                key = { _, req -> "waiting_req_${req.id}" },
+            ) { idx, req ->
+                RegentCardSlice(
+                    isFirst = idx == 0,
+                    isLast = idx == waitingPayments.lastIndex,
+                    modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (idx == 0) 14.dp else 0.dp,
+                        bottom = if (idx == waitingPayments.lastIndex) 10.dp else 0.dp,
+                    ),
                 ) {
-                    RegentSectionEyebrow(text = "Waiting for Your Signature", accent = chapter.key)
-                    Spacer(Modifier.height(6.dp))
-                    RegentHairlineList(items = waitingPayments, tone = RegentDividerTone.BORDER) { _, req ->
-                        PaymentRequestHairlineRow(
-                            request = req,
-                            hideBalances = hideBalances,
-                            onClick = { onSelectPaymentRequest(req) },
-                        )
+                    if (idx == 0) {
+                        RegentSectionEyebrow(text = "Waiting for Your Signature", accent = chapter.key)
+                        Spacer(Modifier.height(6.dp))
                     }
+                    PaymentRequestHairlineRow(
+                        request = req,
+                        hideBalances = hideBalances,
+                        onClick = { onSelectPaymentRequest(req) },
+                    )
                 }
             }
         }
 
         if (resolvedPayments.isNotEmpty()) {
-            item {
-                RegentCard(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+            val recentResolved = resolvedPayments.take(50)
+            itemsIndexed(
+                items = recentResolved,
+                key = { _, req -> "resolved_req_${req.id}" },
+            ) { idx, req ->
+                RegentCardSlice(
+                    isFirst = idx == 0,
+                    isLast = idx == recentResolved.lastIndex,
+                    modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (idx == 0) 14.dp else 0.dp,
+                        bottom = if (idx == recentResolved.lastIndex) 10.dp else 0.dp,
+                    ),
                 ) {
-                    RegentSectionEyebrow(text = "History", accent = chapter.key)
-                    Spacer(Modifier.height(6.dp))
-                    RegentHairlineList(items = resolvedPayments.take(20), tone = RegentDividerTone.BORDER) { _, req ->
-                        PaymentRequestHairlineRow(
-                            request = req,
-                            hideBalances = hideBalances,
-                            onClick = { onSelectPaymentRequest(req) },
-                        )
+                    if (idx == 0) {
+                        RegentSectionEyebrow(text = "History", accent = chapter.key)
+                        Spacer(Modifier.height(6.dp))
                     }
+                    PaymentRequestHairlineRow(
+                        request = req,
+                        hideBalances = hideBalances,
+                        onClick = { onSelectPaymentRequest(req) },
+                    )
                 }
             }
         }
@@ -251,6 +293,7 @@ private fun CloakApprovalHairlineRow(
     onClick: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.4f
     val tone = when {
         approval.safetyBlockReason != null -> RegentColors.Error
         approval.isPrivateMoneyRail -> chapter.key
@@ -258,45 +301,22 @@ private fun CloakApprovalHairlineRow(
     }
     val badgeLabel = when {
         approval.safetyBlockReason != null -> "Blocked"
-        !approval.privacyMetadata?.protocolBadge.isNullOrBlank() -> approval.privacyMetadata?.protocolBadge.orEmpty().take(16)
+        !approval.privacyMetadata?.protocolBadge.isNullOrBlank() -> approval.privacyMetadata?.protocolBadge.orEmpty()
         approval.isPrivateMoneyRail -> approval.resolvedKind.label
         else -> "Cloak"
     }
-    Row(
+    val amountDisplay = approval.formattedAmount?.takeIf { it.isNotBlank() }
+        ?: approval.amount?.let { "${it.formattedDollars()} USDC" }
+
+    // Clean 2-tier layout: amount + status badge header above full-width title & clamped description
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = approval.title,
-                style = RegentType.DisplayItem,
-                color = tone,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (approval.effectiveDetail.isNotBlank()) {
-                Text(
-                    text = approval.effectiveDetail,
-                    style = RegentType.Body14,
-                    color = RegentColors.TextMuted,
-                )
-            }
-        }
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val amountDisplay = approval.formattedAmount?.takeIf { it.isNotBlank() }
-                ?: approval.amount?.let { "${it.formattedDollars()} USDC" }
+        if (isLargeFont) {
             if (amountDisplay != null) {
                 Text(
                     text = if (hideBalances) "••••" else amountDisplay,
@@ -309,13 +329,55 @@ private fun CloakApprovalHairlineRow(
                 icon = Icons.Rounded.Computer,
                 tone = tone,
             )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (amountDisplay != null) {
+                    Text(
+                        text = if (hideBalances) "••••" else amountDisplay,
+                        style = RegentType.NumeralRowLarge,
+                        color = tone,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                RequestStatusBadge(
+                    label = badgeLabel,
+                    icon = Icons.Rounded.Computer,
+                    tone = tone,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+
+        Text(
+            text = normalizeDisplayName(approval.title),
+            style = RegentType.DisplayItem,
+            color = tone,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (approval.effectiveDetail.isNotBlank()) {
+            Text(
+                text = approval.effectiveDetail,
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 /**
- * Exact 1:1 port of iOS `PaymentRequestRow` (`RequestsTabView.swift`):
- * Unboxed hairline row: Lilac Display agent name + muted note on left; Lilac Numeral `$12.50 USDC` + tinted status capsule on right.
+ * Payment request hairline row using the 2-tier Yukon layout so amounts stay untruncated and
+ * titles/notes get 100% full row width at 320dp and 200% accessibility font scale.
  */
 @Composable
 private fun PaymentRequestHairlineRow(
@@ -324,6 +386,7 @@ private fun PaymentRequestHairlineRow(
     onClick: () -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.4f
     val isPaid = request.status.equals("paid", ignoreCase = true)
     val statusColor = when {
         request.isWaiting -> RegentColors.Warning
@@ -340,51 +403,63 @@ private fun PaymentRequestHairlineRow(
         isPaid -> Icons.Rounded.Check
         else -> Icons.Rounded.Remove
     }
+    val amountText = if (hideBalances) "••••" else "${request.parsedAmount.formattedDollars()} USDC"
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top,
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        if (isLargeFont) {
             Text(
-                text = request.agentName,
-                style = RegentType.DisplayItem,
-                color = chapter.key,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (request.effectiveNote.isNotBlank()) {
-                Text(
-                    text = request.effectiveNote,
-                    style = RegentType.Body14,
-                    color = RegentColors.TextMuted,
-                )
-            }
-        }
-
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (hideBalances) "••••" else "${request.parsedAmount.formattedDollars()} USDC",
+                text = amountText,
                 style = if (request.isWaiting) RegentType.NumeralRowLarge else RegentType.NumeralRow,
                 color = chapter.key,
-                maxLines = 1,
             )
             RequestStatusBadge(
                 label = statusLabel,
                 icon = statusIcon,
                 tone = statusColor,
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = amountText,
+                    style = if (request.isWaiting) RegentType.NumeralRowLarge else RegentType.NumeralRow,
+                    color = chapter.key,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(end = 10.dp),
+                )
+                RequestStatusBadge(
+                    label = statusLabel,
+                    icon = statusIcon,
+                    tone = statusColor,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+
+        Text(
+            text = normalizeDisplayName(request.agentName).ifBlank { "Agent" },
+            style = RegentType.DisplayItem,
+            color = chapter.key,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (request.effectiveNote.isNotBlank()) {
+            Text(
+                text = request.effectiveNote,
+                style = RegentType.Body14,
+                color = RegentColors.TextMuted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -395,9 +470,10 @@ private fun RequestStatusBadge(
     label: String,
     icon: ImageVector,
     tone: Color,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .background(tone.copy(alpha = RegentColors.TintFillAlpha))
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -414,6 +490,8 @@ private fun RequestStatusBadge(
             text = label,
             style = RegentType.ModelPill.copy(fontSize = 12.sp),
             color = tone,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

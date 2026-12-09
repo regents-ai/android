@@ -19,6 +19,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.regentslabs.mobile.debug.DebugUiStressPreset
 import com.regentslabs.mobile.ui.navigation.RegentsRootApp
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentTransferMode
@@ -133,7 +134,18 @@ class MainActivity : FragmentActivity() {
                         viewModel.openModal(ActiveModalSheet.Transfer(RegentTransferMode.DirectSend()))
                     }
                     SHORTCUT_REQUESTS -> viewModel.setSelectedTab(3)
-                    else -> viewModel.handleAppDeepLink(raw)
+                    else -> {
+                        if (BuildConfig.DEBUG && uri.scheme == "regentsmobile" && uri.host == "debug-ui") {
+                            uri.getQueryParameter("preset")?.let { raw ->
+                                viewModel.setDebugStressPreset(DebugUiStressPreset.fromWire(raw))
+                            }
+                            uri.getQueryParameter("tab")?.toIntOrNull()?.let { tab ->
+                                viewModel.setSelectedTab(tab.coerceIn(0, 3))
+                            }
+                        } else {
+                            viewModel.handleAppDeepLink(raw)
+                        }
+                    }
                 }
             }
         }

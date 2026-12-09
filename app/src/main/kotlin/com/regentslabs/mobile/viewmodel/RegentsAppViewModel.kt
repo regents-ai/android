@@ -6,7 +6,10 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.RegentsAppContainer
+import com.regentslabs.mobile.debug.DebugUiStressFixtures
+import com.regentslabs.mobile.debug.DebugUiStressPreset
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.BaseUSDC
@@ -40,9 +43,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,7 +69,28 @@ class RegentsAppViewModel(
             networkStatus = container.networkMonitor.status.value,
         )
     )
-    val uiState: StateFlow<RegentsUiState> = _uiState.asStateFlow()
+    private val _debugStressPreset = MutableStateFlow(
+        if (BuildConfig.DEBUG) DebugUiStressFixtures.loadPersistedPreset(container.application) else DebugUiStressPreset.DEMO
+    )
+    val debugStressPreset: StateFlow<DebugUiStressPreset> = _debugStressPreset.asStateFlow()
+
+    val uiState: StateFlow<RegentsUiState> = if (BuildConfig.DEBUG) {
+        combine(_uiState, _debugStressPreset) { state, preset ->
+            DebugUiStressFixtures.apply(state, preset)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = DebugUiStressFixtures.apply(_uiState.value, _debugStressPreset.value),
+        )
+    } else {
+        _uiState.asStateFlow()
+    }
+
+    fun setDebugStressPreset(preset: DebugUiStressPreset) {
+        if (!BuildConfig.DEBUG) return
+        _debugStressPreset.value = preset
+        DebugUiStressFixtures.persistPreset(container.application, preset)
+    }
 
     private val _effects = MutableSharedFlow<RegentsUiEffect>(extraBufferCapacity = 16)
     val effects: SharedFlow<RegentsUiEffect> = _effects.asSharedFlow()

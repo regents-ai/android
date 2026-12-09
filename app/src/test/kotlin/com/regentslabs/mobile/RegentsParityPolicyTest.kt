@@ -17,6 +17,10 @@ import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.ui.components.formatCount
+import com.regentslabs.mobile.ui.components.middleTruncateFileName
+import com.regentslabs.mobile.ui.components.normalizeDisplayName
+import com.regentslabs.mobile.ui.components.pluralize
 import com.regentslabs.mobile.ui.features.help.ActiveHelpWindowCapture
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
@@ -272,5 +276,28 @@ class RegentsParityPolicyTest {
         )
         ActiveHelpWindowCapture.setOverrideWindow(null)
         assertNull(ActiveHelpWindowCapture.consumeOverrideWindow())
+    }
+
+    @Test
+    fun `break-ui formatting helpers preserve extensions, normalize whitespace, and pluralize`() {
+        val v12 = middleTruncateFileName("Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf", 24)
+        val v13 = middleTruncateFileName("Q3 Board Deck — FINAL (revised) v13 [approved by legal].pdf", 24)
+        assertTrue(v12.endsWith(".pdf"))
+        assertTrue(v13.endsWith(".pdf"))
+        assertTrue(v12.length <= 24)
+        assertTrue(v13.length <= 24)
+
+        val shortV12 = middleTruncateFileName("Q3-report-final-v12.pdf", 18)
+        val shortV13 = middleTruncateFileName("Q3-report-final-v13.pdf", 18)
+        assertTrue(shortV12 != shortV13)
+        assertTrue(shortV12.endsWith("v12.pdf"))
+        assertTrue(shortV13.endsWith("v13.pdf"))
+
+        assertEquals("dana lee", normalizeDisplayName("  dana   lee  "))
+        assertEquals("1,284", formatCount(1_284))
+        assertEquals("1 linked wallet", pluralize(1, "linked wallet"))
+        assertEquals("2 linked wallets", pluralize(2, "linked wallet"))
+        assertEquals("0 notes", pluralize(0, "note"))
+        assertEquals("1 note", pluralize(1, "note"))
     }
 }

@@ -255,7 +255,7 @@ private fun DirectSendContent(
 
     OutlinedTextField(
         value = memoInput,
-        onValueChange = { memoInput = it },
+        onValueChange = { memoInput = it.take(280) },
         label = { Text("Memo (optional)") },
         singleLine = true,
         shape = RoundedCornerShape(RegentDimens.InputRadius),

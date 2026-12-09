@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +75,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
+import com.regentslabs.mobile.debug.DebugUiStressToggleBar
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RegentHelpTopic
@@ -156,6 +158,7 @@ fun RegentsRootApp(
     activity: FragmentActivity?,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val debugStressPreset by viewModel.debugStressPreset.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val backStack = rememberNavBackStack(RegentsNavKey.MainTabs)
@@ -915,6 +918,17 @@ fun RegentsRootApp(
             if (state.isAppLocked) {
                 RegentPrivacyCurtain(onUnlock = { viewModel.unlockAppWithBiometrics(activity) })
             }
+
+            if (BuildConfig.DEBUG) {
+                DebugUiStressToggleBar(
+                    selected = debugStressPreset,
+                    onSelect = viewModel::setDebugStressPreset,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (currentKey == RegentsNavKey.MainTabs) 70.dp else 14.dp),
+                )
+            }
         }
     }
 }
@@ -994,6 +1008,7 @@ private fun RegentsMainTopBar(
                         color = RegentColors.Chrome,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1120,6 +1135,17 @@ private fun RegentsBottomTabBar(
     pendingRequestsCount: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val tabLabelFontSize = when {
+        fontScale >= 1.8f -> 9.sp
+        fontScale >= 1.4f -> 10.sp
+        else -> 11.sp
+    }
+    val badgeLabel = when {
+        pendingRequestsCount > 99 -> "99+"
+        else -> "$pendingRequestsCount"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1130,7 +1156,7 @@ private fun RegentsBottomTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1151,10 +1177,16 @@ private fun RegentsBottomTabBar(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     BadgedBox(
+                        modifier = Modifier.padding(top = 4.dp),
                         badge = {
                             if (tab.index == 3 && pendingRequestsCount > 0) {
                                 Badge(containerColor = tab.chapter.key, contentColor = RegentColors.OnAccent) {
-                                    Text("$pendingRequestsCount")
+                                    Text(
+                                        text = badgeLabel,
+                                        fontSize = if (fontScale >= 1.5f) 8.sp else 10.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                         },
@@ -1168,9 +1200,11 @@ private fun RegentsBottomTabBar(
                     }
                     Text(
                         text = tab.title,
-                        style = RegentType.Medium.copy(fontSize = 11.sp),
+                        style = RegentType.Medium.copy(fontSize = tabLabelFontSize),
                         color = tint,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

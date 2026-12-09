@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,6 +128,8 @@ import com.regentslabs.mobile.ui.components.YukonMatrixGrid
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonRadarRing
 import com.regentslabs.mobile.ui.components.YukonSteppedFrontierCurve
+import com.regentslabs.mobile.ui.components.formatCount
+import com.regentslabs.mobile.ui.components.middleTruncateFileName
 import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
 import com.regentslabs.mobile.ui.features.shared.RegentTrioSetupCard
@@ -191,6 +194,7 @@ fun ChatTabScreen(
     onDismissTrioCard: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
+    val isShortViewport = LocalConfiguration.current.screenHeightDp < 480
     val listState = rememberLazyListState()
     val streamingOverlay by streamingOverlayFlow.collectAsStateWithLifecycle()
     val messages = activeThread?.messages.orEmpty()
@@ -319,8 +323,8 @@ fun ChatTabScreen(
             }
         }
 
-        // Adaptive Low-Bandwidth / Offline Ribbon (zero footprint on normal fast links)
-        if (networkStatus.posture.isLowBandwidth) {
+        // Adaptive Low-Bandwidth / Offline Ribbon (hidden in short landscape viewports so messages & composer stay usable)
+        if (networkStatus.posture.isLowBandwidth && !isShortViewport) {
             val dotColor = if (networkStatus.posture == NetworkPosture.OFFLINE) {
                 if (isLocalRoute) RegentColors.Success else RegentColors.Warning
             } else {
@@ -370,8 +374,8 @@ fun ChatTabScreen(
             }
         }
 
-        // Cloak Mesh selector strip only when paired & confirmed with remote models
-        if (pairedCloak?.confirmed == true && cloakMeshModels.isNotEmpty()) {
+        // Cloak Mesh selector strip only when paired & confirmed with remote models (hidden on ultra-short landscape viewports)
+        if (pairedCloak?.confirmed == true && cloakMeshModels.isNotEmpty() && !isShortViewport) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -456,8 +460,8 @@ fun ChatTabScreen(
             }
         }
 
-        // Attachment pills strip (when files attached)
-        if (pendingAttachments.isNotEmpty()) {
+        // Attachment pills strip (when files attached; middle-truncated so version & extension stay distinct)
+        if (pendingAttachments.isNotEmpty() && !isShortViewport) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -475,7 +479,12 @@ fun ChatTabScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = chapter.key, modifier = Modifier.size(14.dp))
-                        Text(text = att.fileName.take(22), style = RegentType.MonoSmall, color = RegentColors.Prose)
+                        Text(
+                            text = middleTruncateFileName(att.fileName, maxChars = 24),
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.Prose,
+                            maxLines = 1,
+                        )
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Remove attachment",
@@ -489,8 +498,8 @@ fun ChatTabScreen(
             }
         }
 
-        // Offline Outbox strip (only shown when cloud prompts are queued while offline)
-        if (queuedOfflinePrompts.isNotEmpty()) {
+        // Offline Outbox strip (only shown when cloud prompts are queued while offline; collapsed on ultra-short viewports)
+        if (queuedOfflinePrompts.isNotEmpty() && !isShortViewport) {
             val head = queuedOfflinePrompts.first()
             Row(
                 modifier = Modifier
@@ -507,7 +516,7 @@ fun ChatTabScreen(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "${queuedOfflinePrompts.size} QUEUED OFFLINE",
+                        text = "${formatCount(queuedOfflinePrompts.size)} QUEUED OFFLINE",
                         style = RegentType.MonoSmall.copy(fontSize = 10.sp),
                         color = RegentColors.Warning,
                     )
@@ -929,10 +938,12 @@ private fun ChatMessageItem(
             if (message.attachments.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(bottom = 6.dp),
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
                 ) {
                     message.attachments.forEach { att ->
-                        RegentStatusPill(label = att.fileName.take(20), color = chapter.key)
+                        RegentStatusPill(label = middleTruncateFileName(att.fileName, maxChars = 22), color = chapter.key)
                     }
                 }
             }
@@ -970,11 +981,23 @@ private fun ChatMessageItem(
                     message.toolTraces.forEach { trace ->
                         RegentCard(contentPadding = PaddingValues(10.dp)) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Terminal, contentDescription = null, tint = chapter.key, modifier = Modifier.size(14.dp))
-                                Text(text = "Tool · ${trace.toolName}", style = RegentType.MonoSmall, color = chapter.key)
+                                Icon(
+                                    Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = chapter.key,
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(14.dp),
+                                )
+                                Text(
+                                    text = "Tool · ${trace.toolName}",
+                                    style = RegentType.MonoSmall,
+                                    color = chapter.key,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                             if (trace.resultSummary.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))

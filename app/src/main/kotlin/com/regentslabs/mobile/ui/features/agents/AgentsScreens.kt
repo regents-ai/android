@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,6 +71,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,6 +93,7 @@ import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.ui.components.QrCodeImage
 import com.regentslabs.mobile.ui.components.RegentCard
+import com.regentslabs.mobile.ui.components.RegentCardSlice
 import com.regentslabs.mobile.ui.components.RegentDivider
 import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
@@ -102,6 +106,8 @@ import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.components.YukonMatrixGrid
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonRadarRing
+import com.regentslabs.mobile.ui.components.normalizeDisplayName
+import com.regentslabs.mobile.ui.components.pluralize
 import com.regentslabs.mobile.ui.theme.YukonTileTone
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.RegentSheetToolbar
@@ -112,6 +118,8 @@ import com.regentslabs.mobile.ui.theme.RegentType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private const val MAX_AGENT_NAME_LENGTH = 64
 
 /**
  * Exact 1:1 visual port of Regents iOS 3.0 `AgentsTabView.swift` (Coral chapter `#EB7D81`):
@@ -155,8 +163,15 @@ fun AgentsTabScreen(
             text = {
                 OutlinedTextField(
                     value = renameDraft,
-                    onValueChange = { renameDraft = it },
+                    onValueChange = { renameDraft = it.take(MAX_AGENT_NAME_LENGTH) },
                     label = { Text("Agent name") },
+                    supportingText = {
+                        Text(
+                            text = "${renameDraft.length}/$MAX_AGENT_NAME_LENGTH",
+                            style = RegentType.MonoSmall,
+                            color = RegentColors.TextMuted,
+                        )
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(RegentDimens.CardRadius),
                     modifier = Modifier.fillMaxWidth(),
@@ -180,7 +195,7 @@ fun AgentsTabScreen(
 
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.Top,
         modifier = Modifier.fillMaxSize(),
     ) {
         if (networkStatus.posture.isLowBandwidth) {
@@ -195,6 +210,7 @@ fun AgentsTabScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(bottom = 16.dp)
                         .clip(CircleShape)
                         .background(RegentColors.Surface)
                         .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -230,7 +246,7 @@ fun AgentsTabScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
@@ -238,12 +254,14 @@ fun AgentsTabScreen(
                             style = RegentType.MonoSmall,
                             color = RegentColors.MineralInkSecondary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         YukonRadarRing(size = 24.dp)
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(
-                        text = confirmedCloak?.deviceName ?: "Cloak Desktop",
+                        text = normalizeDisplayName(confirmedCloak?.deviceName ?: "Cloak Desktop"),
                         style = RegentType.DisplayItem,
                         color = RegentColors.MineralInkPrimary,
                         maxLines = 2,
@@ -268,7 +286,7 @@ fun AgentsTabScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
@@ -276,6 +294,8 @@ fun AgentsTabScreen(
                             style = RegentType.MonoSmall,
                             color = RegentColors.MineralInkSecondary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         YukonMatrixGrid(activeCount = 5, size = 24.dp)
                     }
@@ -300,6 +320,7 @@ fun AgentsTabScreen(
         // 2. Burnt Terracotta Paired Agents Summary + Crisp White Agent Rows Card
         if (!isSignedIn) {
             item {
+                Spacer(Modifier.height(18.dp))
                 RegentEmptyState(
                     title = "Agent wallets",
                     message = "Sign in to pair a Regent agent, track its Base balance, and receive its payment requests.",
@@ -309,6 +330,7 @@ fun AgentsTabScreen(
             }
         } else if (agents.isEmpty()) {
             item {
+                Spacer(Modifier.height(18.dp))
                 RegentEmptyState(
                     title = "Pair your first agent",
                     message = "Connect an agent with a one-time SIWA code. You can also watch a Base address from the Add menu.",
@@ -317,66 +339,88 @@ fun AgentsTabScreen(
                 )
             }
         } else {
-            item {
-                val agentsTotalUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    YukonMineralCard(
-                        tone = YukonTileTone.BURNT_TERRACOTTA,
-                        contentPadding = PaddingValues(18.dp),
+            val agentsTotalUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
+            item(key = "agents_summary_card") {
+                val totalLabel = if (hideBalances) "•••• USDC" else "${agentsTotalUsdc.formattedDollars()} USDC"
+                val fontScale = LocalDensity.current.fontScale
+                YukonMineralCard(
+                    tone = YukonTileTone.BURNT_TERRACOTTA,
+                    contentPadding = PaddingValues(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 18.dp),
+                ) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top,
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "SIWA · Base agent wallets",
+                                style = RegentType.Eyebrow,
+                                color = RegentColors.MineralInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val fittedSp = (maxWidth.value / (totalLabel.length.coerceAtLeast(8) * 0.62f)) / fontScale
+                                val effectiveSp = fittedSp.coerceIn(15f, RegentType.NumeralSection.fontSize.value).sp
                                 Text(
-                                    text = "SIWA · Base agent wallets",
-                                    style = RegentType.Eyebrow,
-                                    color = RegentColors.MineralInkSecondary,
-                                )
-                                Text(
-                                    text = if (hideBalances) "•••• USDC" else "${agentsTotalUsdc.formattedDollars()} USDC",
-                                    style = RegentType.NumeralSection,
+                                    text = totalLabel,
+                                    style = RegentType.NumeralSection.copy(
+                                        fontSize = effectiveSp,
+                                        lineHeight = effectiveSp * 1.15f,
+                                    ),
                                     color = RegentColors.MineralInkPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
-                            YukonMatrixGrid(activeCount = agents.size.coerceIn(1, 9), size = 28.dp)
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "${agents.size} paired agent${if (agents.size == 1) "" else "s"} · Default guardrail ${globalSpendPolicy.dailyAutoApproveLimit.formattedDollars()}/day",
-                            style = RegentType.MonoSmall,
-                            color = RegentColors.MineralInkSecondary,
-                        )
+                        YukonMatrixGrid(activeCount = agents.size.coerceIn(1, 9), size = 28.dp)
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "${pluralize(agents.size, "paired agent")} · Default guardrail ${globalSpendPolicy.dailyAutoApproveLimit.formattedDollars()}/day",
+                        style = RegentType.MonoSmall,
+                        color = RegentColors.MineralInkSecondary,
+                    )
+                }
+            }
 
-                    RegentCard(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        RegentHairlineList(items = agents, tone = RegentDividerTone.BORDER) { idx, agent ->
-                            val policy = agentPolicies[agent.id] ?: globalSpendPolicy
-                            AgentRankedHairlineRow(
-                                agent = agent,
-                                rank = idx + 1,
-                                policy = policy,
-                                hideBalances = hideBalances,
-                                onSendUsdc = { onSendUsdcToAgent(agent) },
-                                onSpendGuardrails = { onOpenSpendPolicy(agent) },
-                                onRename = { renameDraft = agent.name; agentToRename = agent },
-                                onTogglePause = { onToggleAgentPause(agent) },
-                                onRemove = { onDeleteAgent(agent) },
-                            )
-                        }
-                    }
+            // Virtualized LazyColumn rows inside Yukon card slices (handles 1,000+ agents smoothly at 60fps)
+            itemsIndexed(
+                items = agents,
+                key = { _, agent -> "agent_row_${agent.id}" },
+            ) { idx, agent ->
+                val policy = agentPolicies[agent.id] ?: globalSpendPolicy
+                RegentCardSlice(
+                    isFirst = idx == 0,
+                    isLast = idx == agents.lastIndex,
+                    modifier = Modifier.padding(top = if (idx == 0) 12.dp else 0.dp),
+                ) {
+                    AgentRankedHairlineRow(
+                        agent = agent,
+                        rank = idx + 1,
+                        policy = policy,
+                        hideBalances = hideBalances,
+                        onSendUsdc = { onSendUsdcToAgent(agent) },
+                        onSpendGuardrails = { onOpenSpendPolicy(agent) },
+                        onRename = { renameDraft = normalizeDisplayName(agent.name).take(MAX_AGENT_NAME_LENGTH); agentToRename = agent },
+                        onTogglePause = { onToggleAgentPause(agent) },
+                        onRemove = { onDeleteAgent(agent) },
+                    )
                 }
             }
         }
 
         // 3. Muted Frosted Stone Card for Techtree Tweet Writer · Coming Soon
         item {
+            Spacer(Modifier.height(18.dp))
             TweetWriterComingSoonRow()
         }
     }
@@ -508,49 +552,121 @@ private fun AgentRankedHairlineRow(
     val clipboard = LocalClipboardManager.current
     var menuExpanded by remember { mutableStateOf(false) }
     val isPaused = policy.isPaused || agent.status.equals("paused", ignoreCase = true)
+    val displayName = remember(agent.name) { normalizeDisplayName(agent.name).ifBlank { "Unnamed agent" } }
+    val isLargeFont = LocalDensity.current.fontScale >= 1.4f
+    val balanceDisplay = when {
+        hideBalances -> "••••"
+        agent.balanceUsdc != null -> "${agent.balanceUsdc!!.formattedDollars()} USDC"
+        else -> "— USDC"
+    }
+    val addressDisplay = remember(agent.walletAddress) {
+        if (agent.walletAddress.isBlank()) null
+        else EvmAddress.parse(agent.walletAddress)?.shortened ?: agent.walletAddress
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onSpendGuardrails)
-            .padding(vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = String.format(Locale.US, "%02d", rank),
-            style = RegentType.EyebrowSmall.copy(fontSize = 15.sp),
-            color = chapter.keyMuted,
-        )
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        // Tier 1: Rank + full-width agent name + anchored ⋯ menu (never squeezed or clipped)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = agent.name,
+                text = String.format(Locale.US, "%02d", rank),
+                style = RegentType.EyebrowSmall.copy(fontSize = 14.sp),
+                color = chapter.keyMuted,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+            Text(
+                text = displayName,
                 style = RegentType.DisplayItem,
                 color = chapter.key,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = agent.effectiveTrustLabel,
-                    style = RegentType.Medium.copy(fontSize = 13.sp),
-                    color = if (agent.isPaired) RegentColors.Success else RegentColors.TextMuted,
-                )
-                if (agent.walletAddress.isNotBlank()) {
-                    Text(
-                        text = EvmAddress.parse(agent.walletAddress)?.shortened ?: agent.walletAddress,
-                        style = RegentType.MonoSmall.copy(fontSize = 12.sp),
-                        color = RegentColors.TextMuted,
-                        maxLines = 1,
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Actions for $displayName",
+                        tint = RegentColors.Chrome,
                     )
                 }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    modifier = Modifier.background(RegentColors.Surface),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Send Base USDC", style = RegentType.Body14, color = RegentColors.Chrome) },
+                        leadingIcon = { Icon(Icons.Rounded.NorthEast, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onSendUsdc() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Spend Guardrails", style = RegentType.Body14, color = RegentColors.Chrome) },
+                        leadingIcon = { Icon(Icons.Rounded.Speed, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onSpendGuardrails() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onRename() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isPaused) "Resume Agent" else "Pause Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
+                        leadingIcon = { Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onTogglePause() },
+                    )
+                    if (agent.walletAddress.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Copy Base Address", style = RegentType.Body14, color = RegentColors.Chrome) },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
+                            onClick = { menuExpanded = false; clipboard.setText(AnnotatedString(agent.walletAddress)) },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Remove Agent", style = RegentType.Body14, color = RegentColors.Error) },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = RegentColors.Error, modifier = Modifier.size(18.dp)) },
+                        onClick = { menuExpanded = false; onRemove() },
+                    )
+                }
+            }
+        }
+
+        // Tier 2: Untruncated balance + status/address/guardrail (stacks cleanly at 200% font scale)
+        if (isLargeFont) {
+            Text(
+                text = balanceDisplay,
+                style = RegentType.NumeralRow,
+                color = chapter.key,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = agent.effectiveTrustLabel,
+                style = RegentType.Medium.copy(fontSize = 13.sp),
+                color = if (agent.isPaired) RegentColors.Success else RegentColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (addressDisplay != null) {
+                Text(
+                    text = addressDisplay,
+                    style = RegentType.MonoSmall.copy(fontSize = 12.sp),
+                    color = RegentColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             Text(
                 text = if (isPaused) {
@@ -560,76 +676,57 @@ private fun AgentRankedHairlineRow(
                 },
                 style = RegentType.MonoSmall,
                 color = if (isPaused) RegentColors.Warning else RegentColors.TextMuted,
-            )
-        }
-
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = when {
-                    hideBalances -> "••••"
-                    agent.balanceUsdc != null -> agent.balanceUsdc!!.formattedDollars()
-                    else -> "—"
-                },
-                style = RegentType.NumeralRow,
-                color = chapter.key,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "USDC",
-                style = RegentType.MonoSmall.copy(fontSize = 10.sp),
-                color = RegentColors.TextMuted,
-            )
-        }
-
-        Box {
-            IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.size(36.dp),
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = "Actions for ${agent.name}",
-                    tint = RegentColors.Chrome,
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                modifier = Modifier.background(RegentColors.Surface),
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Send Base USDC", style = RegentType.Body14, color = RegentColors.Chrome) },
-                    leadingIcon = { Icon(Icons.Rounded.NorthEast, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
-                    onClick = { menuExpanded = false; onSendUsdc() },
-                )
-                DropdownMenuItem(
-                    text = { Text("Spend Guardrails", style = RegentType.Body14, color = RegentColors.Chrome) },
-                    leadingIcon = { Icon(Icons.Rounded.Speed, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
-                    onClick = { menuExpanded = false; onSpendGuardrails() },
-                )
-                DropdownMenuItem(
-                    text = { Text("Rename Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
-                    leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
-                    onClick = { menuExpanded = false; onRename() },
-                )
-                DropdownMenuItem(
-                    text = { Text(if (isPaused) "Resume Agent" else "Pause Agent", style = RegentType.Body14, color = RegentColors.Chrome) },
-                    leadingIcon = { Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
-                    onClick = { menuExpanded = false; onTogglePause() },
-                )
-                if (agent.walletAddress.isNotBlank()) {
-                    DropdownMenuItem(
-                        text = { Text("Copy Base Address", style = RegentType.Body14, color = RegentColors.Chrome) },
-                        leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = RegentColors.Chrome, modifier = Modifier.size(18.dp)) },
-                        onClick = { menuExpanded = false; clipboard.setText(AnnotatedString(agent.walletAddress)) },
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = agent.effectiveTrustLabel,
+                        style = RegentType.Medium.copy(fontSize = 13.sp),
+                        color = if (agent.isPaired) RegentColors.Success else RegentColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (addressDisplay != null) {
+                        Text(
+                            text = addressDisplay,
+                            style = RegentType.MonoSmall.copy(fontSize = 12.sp),
+                            color = RegentColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                DropdownMenuItem(
-                    text = { Text("Remove Agent", style = RegentType.Body14, color = RegentColors.Error) },
-                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = RegentColors.Error, modifier = Modifier.size(18.dp)) },
-                    onClick = { menuExpanded = false; onRemove() },
+                Text(
+                    text = balanceDisplay,
+                    style = RegentType.NumeralRow,
+                    color = chapter.key,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
+            Text(
+                text = if (isPaused) {
+                    "Guardrail · Paused"
+                } else {
+                    "Guardrail · ${policy.dailyAutoApproveLimit.formattedDollars()}/day"
+                },
+                style = RegentType.MonoSmall,
+                color = if (isPaused) RegentColors.Warning else RegentColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -785,7 +882,7 @@ fun PairAgentSheet(
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
                             value = nameInput,
-                            onValueChange = { nameInput = it },
+                            onValueChange = { nameInput = it.take(MAX_AGENT_NAME_LENGTH) },
                             label = { Text("Agent name (e.g. Muse Alpha)") },
                             singleLine = true,
                             shape = RoundedCornerShape(RegentDimens.CardRadius),
@@ -855,7 +952,7 @@ fun AddAgentAddressSheet(
                 RegentSectionEyebrow(text = "Address-Only Agent", accent = chapter.key)
                 OutlinedTextField(
                     value = nameInput,
-                    onValueChange = { nameInput = it },
+                    onValueChange = { nameInput = it.take(MAX_AGENT_NAME_LENGTH) },
                     label = { Text("Name") },
                     singleLine = true,
                     shape = RoundedCornerShape(RegentDimens.CardRadius),
