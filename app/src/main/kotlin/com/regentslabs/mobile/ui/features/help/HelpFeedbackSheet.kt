@@ -112,6 +112,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -189,7 +190,7 @@ fun RegentSheetToolbar(
             }
             RegentHelpButton(
                 onClick = {
-                    ActiveHelpWindowCapture.overrideWindow = resolveDialogWindow(localView)
+                    ActiveHelpWindowCapture.setOverrideWindow(resolveDialogWindow(localView))
                     onOpenHelp()
                 },
             )
@@ -211,7 +212,17 @@ fun RegentSheetToolbar(
 
 internal object ActiveHelpWindowCapture {
     @Volatile
-    var overrideWindow: Window? = null
+    private var overrideWindowRef: WeakReference<Window>? = null
+
+    fun setOverrideWindow(window: Window?) {
+        overrideWindowRef = window?.let(::WeakReference)
+    }
+
+    fun consumeOverrideWindow(): Window? {
+        val window = overrideWindowRef?.get()
+        overrideWindowRef = null
+        return window
+    }
 }
 
 private fun resolveDialogWindow(view: View?): Window? {
@@ -232,8 +243,7 @@ fun captureWindowScreenshot(
     activity: Activity?,
     onCaptured: (ByteArray?) -> Unit,
 ) {
-    val overrideWin = ActiveHelpWindowCapture.overrideWindow
-    ActiveHelpWindowCapture.overrideWindow = null
+    val overrideWin = ActiveHelpWindowCapture.consumeOverrideWindow()
     val window = overrideWin ?: activity?.window
     val decorView = window?.decorView
     if (window == null || decorView == null || decorView.width <= 0 || decorView.height <= 0) {

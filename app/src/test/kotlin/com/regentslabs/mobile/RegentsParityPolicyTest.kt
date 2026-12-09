@@ -17,6 +17,7 @@ import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.ui.features.help.ActiveHelpWindowCapture
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -257,5 +258,19 @@ class RegentsParityPolicyTest {
         assertEquals(64L * 1024L * 1024L, ParallelRangePlanner.DEFAULT_MIN_PARALLEL_BYTES)
         val meshDesc = CloakMeshModel(id = "qwen3-32b", name = "Qwen 3 32B", quant = "Q4_K_M", loaded = true).toModelDescriptor()
         assertEquals(InferenceRoute.CLOAK_DESKTOP, meshDesc.route)
+    }
+
+    @Test
+    fun `ActiveHelpWindowCapture never holds a strong Window reference`() {
+        val refField = ActiveHelpWindowCapture::class.java.getDeclaredField("overrideWindowRef")
+        assertEquals(java.lang.ref.WeakReference::class.java, refField.type)
+        val strongWindowFields = ActiveHelpWindowCapture::class.java.declaredFields
+            .filter { android.view.Window::class.java.isAssignableFrom(it.type) }
+        assertTrue(
+            "ActiveHelpWindowCapture must not retain a strong Window reference",
+            strongWindowFields.isEmpty(),
+        )
+        ActiveHelpWindowCapture.setOverrideWindow(null)
+        assertNull(ActiveHelpWindowCapture.consumeOverrideWindow())
     }
 }
