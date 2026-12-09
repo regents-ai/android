@@ -109,6 +109,7 @@ import com.regentslabs.mobile.core.model.SentCloudReceipt
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.SecretTripwire
+import com.regentslabs.mobile.data.hardware.DeviceTelemetry
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
@@ -1268,7 +1269,13 @@ fun ModelPickerSheet(
                             Text(text = route.displayName, style = RegentType.SectionHeader, color = chapter.key)
                             val badge = when (route) {
                                 InferenceRoute.CLOAK_DESKTOP -> if (pairedCloak != null) "Paired" else "Pair in Cloak Deck"
-                                InferenceRoute.ON_DEVICE -> if (telemetry.meetsLocalModelRamGate) "8GB+ Ready" else "Low RAM"
+                                InferenceRoute.ON_DEVICE -> when {
+                                    telemetry.totalRamGb >= 15.5 -> "16GB+ Flagship"
+                                    telemetry.totalRamGb >= 11.5 -> "12GB+ Ready"
+                                    telemetry.meetsLocalModelRamGate -> "8GB+ Ready"
+                                    telemetry.totalRamGb >= 4.0 -> "4GB Compact"
+                                    else -> "Low RAM"
+                                }
                                 InferenceRoute.VENICE_TEE -> if (veniceConfigured) "API / x402 Ready" else "Wallet x402 / Key"
                                 InferenceRoute.BOUNDLESS_MPP -> "Gateway Ready"
                             }
@@ -1285,7 +1292,23 @@ fun ModelPickerSheet(
                         ) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text(text = model.displayName, style = RegentType.SemiBold, modifier = Modifier.weight(1f))
-                                if (model.isTeePrivate) RegentStatusPill(label = model.privacyTier, color = RegentColors.Success)
+                                if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
+                                    val minRamGb = model.minRamGb!!
+                                    val tierLabel = when {
+                                        minRamGb >= 15.5 -> "16 GB+"
+                                        minRamGb >= 11.5 -> "12 GB+"
+                                        minRamGb >= 7.5 -> "8 GB+"
+                                        else -> "4 GB+"
+                                    }
+                                    val meetsTier = telemetry.totalRamGb >= minRamGb &&
+                                        (minRamGb < DeviceTelemetry.MIN_ON_DEVICE_RAM_GB || telemetry.meetsLocalModelRamGate)
+                                    RegentStatusPill(
+                                        label = if (meetsTier) tierLabel else "Needs $tierLabel",
+                                        color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
+                                    )
+                                } else if (model.isTeePrivate) {
+                                    RegentStatusPill(label = model.privacyTier, color = RegentColors.Success)
+                                }
                             }
                             if (model.description.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -1295,9 +1318,18 @@ fun ModelPickerSheet(
                             val pricing = if (model.inputUsdPerMillion != null && model.outputUsdPerMillion != null) {
                                 " · $${"%.2f".format(Locale.US, model.inputUsdPerMillion)}/$${"%.2f".format(Locale.US, model.outputUsdPerMillion)} /1M"
                             } else ""
+                            val capabilities = buildList {
+                                if (model.supportsVision) add("Vision")
+                                if (model.supportsTools) add("Tools")
+                                if (model.supportsThinking) add("Think")
+                            }.takeIf { it.isNotEmpty() && model.route == InferenceRoute.ON_DEVICE }
+                                ?.joinToString(" · ")
+                                ?.let { " · $it" }
+                                .orEmpty()
                             Text(
                                 text = "Context: ${model.contextWindow / 1024}K" +
-                                    (model.sizeBytes?.let { " · ${"%.1f".format(Locale.US, it / 1e9)} GB" } ?: "") + pricing,
+                                    (model.sizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "") +
+                                    capabilities + pricing,
                                 style = RegentType.MonoSmall,
                                 color = RegentColors.TextSubtle,
                             )

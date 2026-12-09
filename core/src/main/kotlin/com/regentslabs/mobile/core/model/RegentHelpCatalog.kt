@@ -22,9 +22,9 @@ enum class RegentHelpTopic(
     CHAT(
         screenTitle = "Chat",
         activeViewTag = "Android · Chat",
-        summary = "Private AI conversations powered by on-device Gemma 3 (offline), paired Cloak Desktop mesh models, Venice Private/TEE, and Boundless MPP.",
+        summary = "Private AI conversations powered by on-device Gemma 4 (offline), paired Cloak Desktop mesh models, Venice Private/TEE, and Boundless MPP.",
         privacyNote = "On-device chats send 0 bytes off your phone. Cloud chats run Secret Tripwire and Privacy Shield redaction before anything leaves.",
-        offlineNote = "Airplane Mode: On-device Gemma 3 runs with zero internet once downloaded; LAN Cloak works on local Wi-Fi without internet.",
+        offlineNote = "Airplane Mode: On-device Gemma 4 runs with zero internet once downloaded; LAN Cloak works on local Wi-Fi without internet.",
         tips = listOf(
             HelpTip("Switch models anytime", "Tap the top pill to swap between Offline On-Device, Cloak Desktop LAN/Tailscale, Venice Private, and Boundless MPP."),
             HelpTip("Offline resilience", "Prompts sent with no signal queue safely in the offline outbox — run them locally right away or send when back online."),
@@ -92,7 +92,7 @@ enum class RegentHelpTopic(
         offlineNote = "Airplane Mode: Keystore recovery shards, encrypted chat histories, local memory docs, and privacy locks work 100% offline.",
         tips = listOf(
             HelpTip("Master Privacy Mode", "Toggle Master Privacy Mode to engage all 4 shields at once — turning it off restores your previous custom baseline."),
-            HelpTip("Local offline models", "Download Gemma 3 4B weights over Wi-Fi (with automatic metered-cellular warnings) for 100% airplane-mode inference."),
+            HelpTip("Local offline models", "Download Gemma 4 E2B/E4B, MiniCPM5, or Qwen 2.5 1.5B weights over Wi-Fi (with automatic metered-cellular warnings) for 100% airplane-mode inference."),
             HelpTip("Quick Settings tiles", "Pin Instant Private Chat and Privacy Lock tiles right into Android's notification shade for 1-tap access."),
             HelpTip("Local memory docs", "Edit USER.md and MEMORY.md locally so your assistant remembers preferences without storing them in the cloud."),
         ),
@@ -100,9 +100,9 @@ enum class RegentHelpTopic(
     MODEL_PICKER(
         screenTitle = "Models",
         activeViewTag = "Android · Model Picker",
-        summary = "Switch between On-Device Gemma 3 (offline), paired Cloak Desktop models, Venice Private/TEE, and Boundless MPP.",
+        summary = "Switch between On-Device Gemma 4 / MiniCPM5 / Qwen 2.5 (offline), paired Cloak Desktop models, Venice Private/TEE, and Boundless MPP.",
         privacyNote = "Local routes never touch the internet; cloud routes honor Privacy Shield redaction and Secret Tripwire protection.",
-        offlineNote = "Airplane Mode: On-device Gemma 3 runs with zero internet once downloaded; LAN Cloak works on local Wi-Fi without internet.",
+        offlineNote = "Airplane Mode: On-device Gemma 4 runs with zero internet once downloaded; LAN Cloak works on local Wi-Fi without internet.",
         tips = listOf(
             HelpTip("On-Device Offline", "Runs directly on Android with LiteRT-LM once downloaded — zero internet required."),
             HelpTip("Paired Cloak Desktop", "Stream larger local models (Qwen, Llama, MLX/llama.cpp) from your paired computer over Wi-Fi or Tailscale."),

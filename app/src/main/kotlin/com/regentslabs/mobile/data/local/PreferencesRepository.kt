@@ -91,7 +91,7 @@ class PreferencesRepository(
             reviewBeforeCloudSend = prefs[KEY_REVIEW_CLOUD] ?: false,
             customPrivateEntities = entities,
             activeRoute = activeRoute,
-            activeModelId = prefs[KEY_ACTIVE_MODEL_ID] ?: DefaultModels.ON_DEVICE_DEFAULT_ID,
+            activeModelId = DefaultModels.normalizeModelId(prefs[KEY_ACTIVE_MODEL_ID]),
             inferenceParameters = inferenceParams,
             systemPromptPresetId = prefs[KEY_SYSTEM_PROMPT_PRESET] ?: "default",
             boundlessGatewayUrl = prefs[KEY_BOUNDLESS_GATEWAY]

@@ -525,7 +525,7 @@ fun RegentTrioConnectSheet(
                                 detail = if (hasLocalModelInstalled) {
                                     "On-device local model weights are installed for 100% offline Airplane Mode chat."
                                 } else {
-                                    "You can chat offline anytime by downloading Gemma 3 local weights in Settings (8 GB+ RAM recommended)."
+                                    "You can chat offline anytime by downloading Gemma 4 local weights in Settings (8 GB+ RAM recommended)."
                                 },
                                 connected = phoneReady,
                             )

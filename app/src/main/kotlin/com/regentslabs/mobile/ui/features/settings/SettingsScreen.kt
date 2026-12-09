@@ -43,13 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.R
+import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.data.hardware.DeviceTelemetry
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
@@ -130,6 +133,9 @@ fun SettingsScreen(
     }
 
     pendingMeteredModelId?.let { modelId ->
+        val pendingDescriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId }
+        val pendingName = pendingDescriptor?.displayName ?: modelId
+        val pendingSizeNote = pendingDescriptor?.sizeBytes?.let { " (${"%.2f".format(Locale.US, it / 1e9)} GB)" }.orEmpty()
         AlertDialog(
             onDismissRequest = { pendingMeteredModelId = null },
             containerColor = RegentColors.Surface,
@@ -138,7 +144,7 @@ fun SettingsScreen(
             title = { Text("Download model over cellular?", style = RegentType.Title) },
             text = {
                 Text(
-                    text = "Local weights for $modelId are multi-gigabyte and may use significant cellular or Data Saver allowance. Choose \"Wait for Wi-Fi\" to keep partial progress preserved.",
+                    text = "Local weights for $pendingName$pendingSizeNote are multi-gigabyte and may use significant cellular or Data Saver allowance. Choose \"Wait for Wi-Fi\" to keep partial progress preserved.",
                     style = RegentType.Body14,
                 )
             },
@@ -488,17 +494,53 @@ fun SettingsScreen(
                         "${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB / ${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB",
                         mono = true,
                     )
+                    val ramTierLabel = when {
+                        telemetry.totalRamGb >= 15.5 -> "16 GB+ Flagship (All Models)"
+                        telemetry.totalRamGb >= 11.5 -> "12 GB+ Flagship (Up to E4B)"
+                        telemetry.meetsLocalModelRamGate -> "8 GB+ Standard (Gemma 4 E2B)"
+                        telemetry.totalRamGb >= 4.0 -> "4–6 GB Compact (Qwen 1.5B)"
+                        else -> "Recommend Cloak / Venice"
+                    }
                     RegentMetricRow(
-                        "Local 4B Gate (>= 7.5 GB)",
-                        if (telemetry.meetsLocalModelRamGate) "Eligible" else "Recommend Cloak / Venice",
+                        "On-Device RAM Tier",
+                        ramTierLabel,
                         valueColor = if (telemetry.meetsLocalModelRamGate) RegentColors.Success else RegentColors.Warning,
                     )
+                    val curatedById = remember { DefaultModels.curatedModels.associateBy { it.id } }
                     localModelStates.forEach { state ->
+                        val descriptor = curatedById[state.modelId]
+                        val minRamGb = descriptor?.let { OnDeviceInferenceEngine.requiredTotalRamGb(it) } ?: 4.0
+                        val ramTierChip = when {
+                            minRamGb >= 15.5 -> "16 GB+"
+                            minRamGb >= 11.5 -> "12 GB+"
+                            minRamGb >= 7.5 -> "8 GB+"
+                            else -> "4 GB+"
+                        }
+                        val meetsTier = telemetry.totalRamGb >= minRamGb &&
+                            (minRamGb < DeviceTelemetry.MIN_ON_DEVICE_RAM_GB || telemetry.meetsLocalModelRamGate)
+                        val sizeLabel = descriptor?.sizeBytes?.let { "${"%.2f".format(Locale.US, it / 1e9)} GB" }
                         Spacer(Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(state.modelId, style = RegentType.Mono)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = descriptor?.displayName ?: state.modelId,
+                                        style = RegentType.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RegentStatusPill(
+                                            label = if (meetsTier) ramTierChip else "Needs $ramTierChip",
+                                            color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
+                                        )
+                                        if (sizeLabel != null) {
+                                            Text(sizeLabel, style = RegentType.MonoSmall, color = RegentColors.TextSubtle)
+                                        }
+                                    }
                                     Text(state.statusLabel, style = RegentType.Caption)
                                 }
                                 when {

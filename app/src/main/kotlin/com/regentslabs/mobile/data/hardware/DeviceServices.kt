@@ -995,16 +995,18 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
             appendLine("Running in **On-Device Private Mode** (LiteRT-LM ready) — zero bytes left this phone.")
             appendLine()
-            if (!telemetry.meetsLocalModelRamGate) {
+            val requiredRamGb = requiredTotalRamGb(model)
+            if (telemetry.totalRamGb < requiredRamGb) {
                 appendLine(
                     "> This device reports **${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB RAM** " +
-                        "(7.5 GB+ recommended for 4B local weights). Pair **Cloak Desktop** over LAN/Tailscale " +
+                        "(${"%.1f".format(Locale.US, requiredRamGb)} GB+ recommended for **${model.displayName}**). " +
+                        "Pick a smaller on-device tier in the model picker, pair **Cloak Desktop** over LAN/Tailscale, " +
                         "or switch to **Venice Private TEE** for full 70B reasoning."
                 )
                 appendLine()
             } else {
                 appendLine(
-                    "Download LiteRT-LM weights for `${model.id}` in **Settings → On-Device Model Manager** for full offline GPU/CPU generation, pair **Cloak Desktop**, or switch to **Venice Private TEE**."
+                    "Download LiteRT-LM weights for **${model.displayName}** in **Settings → On-Device Model Manager** for full offline GPU/CPU generation, pair **Cloak Desktop**, or switch to **Venice Private TEE**."
                 )
                 appendLine()
             }
@@ -1064,8 +1066,24 @@ class OnDeviceInferenceEngine(private val context: Context) {
             return digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
         }
 
+        fun requiredTotalRamGb(model: ModelDescriptor): Double =
+            model.minRamGb ?: if ((model.sizeBytes ?: 0L) >= LARGE_MODEL_BYTES_THRESHOLD) {
+                DeviceTelemetry.MIN_ON_DEVICE_RAM_GB
+            } else {
+                4.0
+            }
+
+        fun requiredAvailableRamGb(model: ModelDescriptor): Double =
+            model.minAvailableRamGb ?: if ((model.sizeBytes ?: 0L) >= LARGE_MODEL_BYTES_THRESHOLD) {
+                2.0
+            } else {
+                1.2
+            }
+
         /**
          * Pure hardware RAM & thermal safety gate evaluated BEFORE loading LiteRT-LM weights into native memory.
+         * Honors per-model [ModelDescriptor.minRamGb] and [ModelDescriptor.minAvailableRamGb] tiers so 4 GB, 8 GB,
+         * 12 GB, and 16 GB devices each fail closed before risking an LMK crash.
          * Returns a human-readable refusal reason if unsafe to load, or null if clear to proceed.
          */
         fun checkLoadGate(model: ModelDescriptor, telemetry: DeviceTelemetrySnapshot): String? {
@@ -1075,18 +1093,15 @@ class OnDeviceInferenceEngine(private val context: Context) {
             if (telemetry.isLowMemory) {
                 return "On-device inference paused: Android reports low memory pressure. Close background apps or switch to Cloak Desktop."
             }
-            val isLargeModel = (model.sizeBytes ?: 0L) >= LARGE_MODEL_BYTES_THRESHOLD
-            if (isLargeModel) {
-                if (!telemetry.meetsLocalModelRamGate) {
-                    return "Model '${model.displayName}' requires >= ${DeviceTelemetry.MIN_ON_DEVICE_RAM_GB} GB RAM (device has ${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB)."
-                }
-                if (telemetry.availableRamGb < 2.0) {
-                    return "Insufficient free RAM (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB available; 2.0 GB needed) for '${model.displayName}'."
-                }
-            } else {
-                if (telemetry.totalRamGb < 4.0 || telemetry.availableRamGb < 1.2) {
-                    return "Insufficient RAM (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB free) to load '${model.displayName}' safely."
-                }
+            val minTotalGb = requiredTotalRamGb(model)
+            val minFreeGb = requiredAvailableRamGb(model)
+            val failsTotalRam = telemetry.totalRamGb < minTotalGb ||
+                (minTotalGb >= DeviceTelemetry.MIN_ON_DEVICE_RAM_GB && !telemetry.meetsLocalModelRamGate)
+            if (failsTotalRam) {
+                return "Model '${model.displayName}' requires >= ${"%.1f".format(Locale.US, minTotalGb)} GB RAM (device has ${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB)."
+            }
+            if (telemetry.availableRamGb < minFreeGb) {
+                return "Insufficient free RAM (${"%.1f".format(Locale.US, telemetry.availableRamGb)} GB available; ${"%.1f".format(Locale.US, minFreeGb)} GB needed) for '${model.displayName}'."
             }
             return null
         }

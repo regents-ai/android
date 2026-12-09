@@ -1104,7 +1104,7 @@ class ChatStore(
                 var finalVerified = false
                 host.container.onDeviceInferenceEngine.downloadModel(
                     descriptor = descriptor,
-                    allowUnverifiedChecksum = descriptor.sha256.isNullOrBlank(),
+                    allowUnverifiedChecksum = false,
                     networkPolicy = networkPolicy,
                 ).collect { progressState ->
                     finalVerified = progressState.checksumVerified

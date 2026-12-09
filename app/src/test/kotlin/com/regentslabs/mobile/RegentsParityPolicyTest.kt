@@ -144,22 +144,69 @@ class RegentsParityPolicyTest {
     }
 
     @Test
-    fun `LiteRT-LM hardware RAM and thermal gates fail closed on unsafe devices`() {
-        val gemma4b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_DEFAULT_ID }
-        val healthy = DeviceTelemetrySnapshot(
-            totalRamGb = 12.0,
-            availableRamGb = 4.5,
+    fun `LiteRT-LM hardware RAM and thermal gates fail closed across per-model tiers`() {
+        val qwen15b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_BUDGET_ID }
+        val gemma4E2b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_DEFAULT_ID }
+        val gemma4E4b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_E4B_ID }
+        val miniCpm5 = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_MINICPM5_ID }
+
+        val phone4Gb = DeviceTelemetrySnapshot(
+            totalRamGb = 4.0,
+            availableRamGb = 1.6,
             isLowMemory = false,
-            meetsLocalModelRamGate = true,
+            meetsLocalModelRamGate = false,
             thermalLabel = "Nominal",
             thermalSevere = false,
-            deviceLabel = "Pixel 9 Pro",
+            deviceLabel = "Budget Android",
         )
-        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy))
-        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(thermalSevere = true, thermalLabel = "Severe")))
-        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(isLowMemory = true)))
-        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(totalRamGb = 6.0, meetsLocalModelRamGate = false)))
-        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4b, healthy.copy(availableRamGb = 1.1)))
+        val phone8Gb = phone4Gb.copy(totalRamGb = 8.0, availableRamGb = 2.6, meetsLocalModelRamGate = true, deviceLabel = "Pixel 9")
+        val phone12Gb = phone8Gb.copy(totalRamGb = 12.0, availableRamGb = 4.5, deviceLabel = "Pixel 9 Pro")
+        val phone16Gb = phone12Gb.copy(totalRamGb = 16.0, availableRamGb = 6.2, deviceLabel = "Pixel 10 Pro XL")
+
+        // 4 GB phone: Qwen 1.5B allowed; Gemma 4 E2B / E4B / MiniCPM5 blocked
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(qwen15b, phone4Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone4Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone4Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone4Gb))
+
+        // 8 GB phone: Qwen 1.5B + Gemma 4 E2B allowed; E4B + MiniCPM5 blocked
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(qwen15b, phone8Gb))
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone8Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone8Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone8Gb))
+
+        // 12 GB phone: up through Gemma 4 E4B allowed; MiniCPM5 15B-A2.5B blocked
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone12Gb))
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone12Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone12Gb))
+
+        // 16 GB flagship: all 4 curated models allowed, unless free RAM / thermal / low-memory fails
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone16Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone16Gb.copy(availableRamGb = 4.2)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone12Gb.copy(availableRamGb = 2.5)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone12Gb.copy(thermalSevere = true, thermalLabel = "Severe")))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone12Gb.copy(isLowMemory = true)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone12Gb.copy(totalRamGb = 6.0, meetsLocalModelRamGate = false)))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone12Gb.copy(availableRamGb = 1.1)))
+    }
+
+    @Test
+    fun `all curated on-device LiteRT-LM models use pinned commits, verified SHA-256 hashes, and legacy migration`() {
+        val localModels = DefaultModels.curatedModels.filter { it.route == InferenceRoute.ON_DEVICE }
+        assertEquals(4, localModels.size)
+        localModels.forEach { model ->
+            val url = requireNotNull(model.downloadUrl) { "Missing downloadUrl for ${model.id}" }
+            assertTrue("Expected HTTPS HF URL for ${model.id}", url.startsWith("https://huggingface.co/"))
+            assertFalse("Unpinned /resolve/main/ URL for ${model.id}", url.contains("/resolve/main/"))
+            assertTrue("Expected .litertlm artifact for ${model.id}", url.endsWith(".litertlm"))
+            assertNotNull("Expected pinned SHA-256 for ${model.id}", OnDeviceInferenceEngine.validateExpectedSha256(model.sha256, allowUnverifiedChecksum = false, modelId = model.id))
+            assertTrue("Expected positive sizeBytes for ${model.id}", (model.sizeBytes ?: 0L) > 1_000_000_000L)
+            assertTrue("Expected positive minRamGb for ${model.id}", (model.minRamGb ?: 0.0) >= 4.0)
+            assertTrue("Expected positive minAvailableRamGb for ${model.id}", (model.minAvailableRamGb ?: 0.0) >= 1.2)
+        }
+        assertEquals(DefaultModels.ON_DEVICE_DEFAULT_ID, DefaultModels.normalizeModelId(DefaultModels.LEGACY_ON_DEVICE_DEFAULT_ID))
+        assertEquals(DefaultModels.ON_DEVICE_DEFAULT_ID, DefaultModels.normalizeModelId(null))
+        assertEquals(DefaultModels.ON_DEVICE_E4B_ID, DefaultModels.normalizeModelId(DefaultModels.ON_DEVICE_E4B_ID))
     }
 
     @Test
