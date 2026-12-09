@@ -1,7 +1,7 @@
 # Regents Mobile — Google Play Store Listing Kit
 
 **Package ID:** `com.regentslabs.mobile`  
-**Release Artifact:** `regents-mobile-3.0.0-beta.3-arm64-release.aab` (`versionCode` / `versionName: 3.0.0-beta.3`)  
+**Release Artifact:** `regents-mobile-3.0.0-beta.4-arm64-release.aab` (`versionCode: 4` / `versionName: 3.0.0-beta.4`)  
 **Upload Key SHA-256:** `C0:80:D0:46:0C:B8:8D:3F:F6:5B:81:19:55:75:72:93:16:03:AE:ED:52:23:85:04:9C:F2:31:CC:C1:8C:08:5A`  
 **Digital Asset Links:** `https://regents.sh/.well-known/assetlinks.json`
 
@@ -169,7 +169,7 @@ PRIVACY & CUSTODY NOTE:
 
 ## 5. One-Time Post-Upload Checklist (Right After Uploading Your First AAB to Internal Testing)
 
-As soon as you upload `regents-mobile-3.0.0-beta.3-arm64-release.aab` and Play Console enrolls you in **Play App Signing**:
+As soon as you upload `regents-mobile-3.0.0-beta.4-arm64-release.aab` and Play Console enrolls you in **Play App Signing**:
 
 1. In Google Play Console, go to **Test and release → Setup → App signing** and copy the **App signing key certificate → SHA-256 certificate fingerprint**.
 2. Add it to `regents.sh` so `https://regents.sh/.well-known/assetlinks.json` serves both Play's signing key and your upload key (no code change required):

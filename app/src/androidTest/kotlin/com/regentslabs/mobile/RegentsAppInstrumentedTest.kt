@@ -67,7 +67,7 @@ class RegentsAppInstrumentedTest {
         composeRule.onAllNodesWithText("Wallet").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Sign In").fetchSemanticsNodes().isNotEmpty() ||
-                composeRule.onAllNodesWithText("Smart Account").fetchSemanticsNodes().isNotEmpty()
+                composeRule.onAllNodesWithText("Base Smart Account").fetchSemanticsNodes().isNotEmpty()
         }
         if (composeRule.onAllNodesWithText("Sign In").fetchSemanticsNodes().isNotEmpty()) {
             composeRule.onNodeWithText("Sign In").performClick()
@@ -78,7 +78,7 @@ class RegentsAppInstrumentedTest {
             captureShot("01_signin", dialog = true)
             composeRule.onNodeWithText("Continue with Google").performClick()
             composeRule.waitUntil(timeoutMillis = 10_000L) {
-                composeRule.onAllNodesWithText("Smart Account").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Base Smart Account").fetchSemanticsNodes().isNotEmpty() &&
                     composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
             }
         }
@@ -148,10 +148,10 @@ class RegentsAppInstrumentedTest {
         // 4. Switch to Wallet tab and verify balance hero + Connected Vaults + Scanner + Transfer/Funding/Receive
         composeRule.onAllNodesWithText("Wallet").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Smart Account").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Base Smart Account").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Smart Account").assertIsDisplayed()
-        composeRule.onNodeWithText("125.50").assertIsDisplayed()
+        composeRule.onNodeWithText("Base Smart Account").assertIsDisplayed()
+        composeRule.onNodeWithText("$125.50").assertIsDisplayed()
         composeRule.onNodeWithText("Connected vaults").assertIsDisplayed()
         captureShot("04_wallet")
 
@@ -203,7 +203,7 @@ class RegentsAppInstrumentedTest {
         composeRule.waitUntil(timeoutMillis = 5_000L) {
             composeRule.onAllNodesWithText("Muse Scout", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Tweet Writer").assertIsDisplayed()
+        composeRule.onNodeWithText("Tweet Writer", substring = true).assertIsDisplayed()
         composeRule.onAllNodesWithText("Muse Scout", substring = true).onFirst().assertIsDisplayed()
         captureShot("06_agents")
 
@@ -225,7 +225,7 @@ class RegentsAppInstrumentedTest {
         // 7. Open Settings via Wallet tab gear and verify 4-subsystem Universal Privacy Mode
         composeRule.onAllNodesWithText("Wallet").onFirst().performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("Smart Account").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Base Smart Account").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
