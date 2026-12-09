@@ -1,12 +1,13 @@
-# Regents Mobile for Android (`v3.0.0-beta.2`)
+# Regents Mobile for Android (`v3.0.0-beta.3`)
 
 Native Android companion app engineered for 1:1 visual, architectural, wire, and security parity with **Regents iOS 3.0**. Part of the Regents Labs ecosystem alongside **[Regents Cloak](https://regents.sh/cloak)** (`0.9.3 Beta`), **[Techtree](https://regents.sh/techtree)**, and **[Regents Docs](https://regents.sh/docs)**.
 
-## Current Release Status (`v3.0.0-beta.2` · `versionCode 2` · iOS Builds 20–23 Parity + Android 2026 Superpowers)
+## Current Release Status (`v3.0.0-beta.3` · `versionCode 3` · iOS Build 24 Parity + Android 2026 Superpowers)
 
-- **Published Pre-Release (`v3.0.0-beta.2`):** Signed `arm64-v8a` R8-minified + resource-shrunk Release APK (APK Signature Scheme v2 verified) and Play Store Release AAB built with live Privy & CDP public client IDs and **zero Firebase**, live at [GitHub Releases `v3.0.0-beta.2`](https://github.com/regents-ai/android/releases/tag/v3.0.0-beta.2).
+- **Published Pre-Release (`v3.0.0-beta.3`):** Signed `arm64-v8a` R8-minified + resource-shrunk Release APK (APK Signature Scheme v2/v3 verified) and Play Store Release AAB built with live Privy & CDP public client IDs and **zero Firebase**, live at [GitHub Releases `v3.0.0-beta.3`](https://github.com/regents-ai/android/releases/tag/v3.0.0-beta.3).
+- **iOS Build 24 Parity:** Top-left `?` contextual Help & Cloak-style Direct Feedback (+ optional screenshot with active `DialogWindow` capture, Airplane Mode notes, offline/Local-Only guards, balance-visibility reminders, and Secret Tripwire scrubbing) across all 19 screens & sheets; optional 3-step **Connect Phone, Desktop & Web** Trio onboarding card & guided sheet; live SIWA pairing status polling, **Add Address Only**, and **Rename Agent**; **Regents Account Detail** sheet; Cloak Control Deck clipboard invite paste; and **Tweet Writer** marked Coming Soon.
 - **2.6× Faster Cold Launch (`657 ms` → `253 ms`):** Lazy `RegentsAppContainer` initialization, off-main-thread dynamic launcher shortcuts & local model disk inspection, and an embedded **ART Baseline Profile** (`app/src/main/baseline-prof.txt` compiled into `assets/dexopt/baseline.prof`) verified on signed R8 Release builds with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection errors.
-- **GitHub Actions Android CI:** Run `48097846112` **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
+- **GitHub Actions Android CI:** Verified **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
 
 ## Android-Exclusive 2026 Capabilities (Beyond iOS)
 
@@ -32,7 +33,7 @@ Built specifically for Android 13–17 (`compileSdk 37.2`, `targetSdk 36`) while
 
 ## Feature Parity Overview (iOS 3.0 ↔ Android 3.0)
 
-| Area | Regents Mobile Android (`v3.0.0-beta.1`) |
+| Area | Regents Mobile Android (`v3.0.0-beta.3`) |
 | --- | --- |
 | **Visual System & Launch Flow** | Exact Regents iOS 3.0 editorial design system: launches directly into **Regents Chat** (no blocking full-screen sign-in wall), 5×3 `RegentEmblem` pixel crown, dark-only Chapter Look (`#1C1C1C` ground, `#232323` surface, Lilac/Lime/Coral chapter accents), bundled Archivo/Geist fonts (`1.05x` Archivo cap-height scale), Metal-ported 8-stop iridescent `.field` backdrop (AGSL API 33+ and dp-space cached renderer API 28–32 with zero idle ticks), chapter-adaptive modal `SignInSheet`, white capsule primary CTAs, translucent Track secondary CTAs & action discs, hairline unboxed lists, GPU-composited `RegentSlideToSignControl`, and `RegentSettlementBurst`. |
 | **Cloak Control Deck & Companion v3 (iOS Builds 20–23 Parity)** | Pairs over LAN / Tailscale (`*.ts.net`, CGNAT `100.64.0.0/10` blocked from cleartext) with **[Regents Cloak `0.9.3 Beta`](https://regents.sh/cloak)** (`macos` / `windows` / `linux`) via mDNS `_cloak-handoff._tcp.` TXT parsing and QR invite. Supports remote CloakDoor app pause/resume (`/v1/control/apps`), idle compute earn controls (Darkbloom/Antseed `/v1/control/earn`), emergency Local-Only lock (`/v1/control/security-profile`), live **Cloak Mesh SSE** model catalog & streaming (`/v1/models`, `/v1/chat/stream`), HMAC-SHA256 verified 5-rail wallet summaries (`surplus`, `venice`, `boundless`, `arc`, `shielded`) with 1-tap Base USDC refill, hardened `.cloakvault` Recovery Guardian backup (`pbkdf2-hmac-sha512`, `100k–5M` rounds, 32-byte salt) & offline QR restore, hardware Android Keystore **ECDSA P-256** (`ecdsa-p256-sha256=`) signed remote biometric approvals including **Pillar 3 Private-Money rails** (`railgun_shielded`, `privacy_pools_v2`, `zkapi_credential`, `pq_frame_tx`) with fail-closed ASP-pending & clearnet-Tor guards, bidirectional thread handoff, and private Screenshot Search (`<1.48 MB` preview cap). |
