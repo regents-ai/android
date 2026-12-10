@@ -20,6 +20,7 @@ import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.InferenceParameters
@@ -1018,6 +1019,11 @@ class OnDeviceInferenceEngine(private val context: Context) {
                         temperature = clamped.temperature,
                         seed = 0,
                     ),
+                    thinkingConfig = if (model.supportsThinking) {
+                        ThinkingConfig(enableThinking = true)
+                    } else {
+                        null
+                    },
                 )
                 // M14: Bound history characters to fit safely inside the LiteRT-LM token window.
                 val maxPromptChars = ((windowTokens - clamped.maxTokens.coerceAtMost(windowTokens / 2)).coerceAtLeast(256) * 3)
@@ -1038,9 +1044,17 @@ class OnDeviceInferenceEngine(private val context: Context) {
                             val piece = msg.contents.contents
                                 .filterIsInstance<Content.Text>()
                                 .joinToString("") { it.text }
-                            if (piece.isNotEmpty()) {
-                                emittedChars += piece.length
-                                emit(ChatCompletionChunk(deltaText = piece))
+                            val thought = msg.channels["thought"]
+                                ?: msg.channels["reasoning"]
+                                ?: ""
+                            if (piece.isNotEmpty() || thought.isNotEmpty()) {
+                                emittedChars += piece.length + thought.length
+                                emit(
+                                    ChatCompletionChunk(
+                                        deltaText = piece,
+                                        reasoningDelta = thought,
+                                    )
+                                )
                             }
                         }
                     } catch (ce: CancellationException) {

@@ -497,7 +497,7 @@ fun SettingsScreen(
                     val ramTierLabel = when {
                         telemetry.totalRamGb >= 14.2 -> "16 GB+ Flagship (All Models)"
                         telemetry.totalRamGb >= 10.5 -> "12 GB+ Flagship (Up to E4B)"
-                        telemetry.meetsLocalModelRamGate -> "8 GB+ Standard (Gemma 4 E2B)"
+                        telemetry.meetsLocalModelRamGate -> "8 GB+ Standard (Nanbeige 4.3 / Gemma 4)"
                         telemetry.totalRamGb >= 3.5 -> "4–6 GB Compact (Qwen 1.5B)"
                         else -> "Recommend Cloak / Venice"
                     }
@@ -533,6 +533,9 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        if (descriptor?.isRecommended == true) {
+                                            RegentStatusPill(label = "Recommended", color = chapter.key)
+                                        }
                                         RegentStatusPill(
                                             label = if (meetsTier) ramTierChip else "Needs $ramTierChip",
                                             color = if (meetsTier) RegentColors.Success else RegentColors.Warning,

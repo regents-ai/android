@@ -44,6 +44,7 @@ data class ModelDescriptor(
     val supportsTools: Boolean = true,
     val supportsVision: Boolean = false,
     val supportsThinking: Boolean = false,
+    val isRecommended: Boolean = false,
     val isTeePrivate: Boolean = false,
     val privacyTier: String = "private", // "tee" | "private" | "local"
     val inputUsdPerMillion: Double? = null,
@@ -124,6 +125,7 @@ data class ChatThread(
 }
 
 object DefaultModels {
+    const val ON_DEVICE_NANBEIGE_ID = "nanbeige-4.3-3b-int4-litertlm"
     const val ON_DEVICE_DEFAULT_ID = "gemma-4-e2b-it-litertlm"
     const val ON_DEVICE_E4B_ID = "gemma-4-e4b-it-litertlm"
     const val ON_DEVICE_MINICPM5_ID = "minicpm5-15b-a2.5b-int4"
@@ -148,6 +150,23 @@ object DefaultModels {
             supportsVision = true,
             privacyTier = "local",
             description = "Routes directly to your paired Cloak desktop engine over local LAN or Tailscale.",
+        ),
+        ModelDescriptor(
+            id = ON_DEVICE_NANBEIGE_ID,
+            displayName = "Nanbeige 4.3 3B (LiteRT-LM)",
+            route = InferenceRoute.ON_DEVICE,
+            contextWindow = 4_096,
+            supportsTools = true,
+            supportsVision = false,
+            supportsThinking = true,
+            isRecommended = true,
+            privacyTier = "local",
+            sizeBytes = 2_577_995_008L,
+            minRamGb = 6.8,
+            minAvailableRamGb = 2.0,
+            description = "Recommended looped-Transformer reasoning model (4.17B, Apache-2.0) — top open-weights reasoning under 20B with live thought traces for 8 GB+ phones.",
+            sha256 = "3ef5006df06268575ef2c7145967f990ceae50b420e6aee47db4597b9e1046f6",
+            downloadUrl = "https://huggingface.co/mlboydaisuke/Nanbeige4.3-3B-LiteRT-LM/resolve/88b67fc9c2f93d2bb67168ef1295504087c8ab4c/Nanbeige4.3-3B_int4.litertlm",
         ),
         ModelDescriptor(
             id = ON_DEVICE_DEFAULT_ID,

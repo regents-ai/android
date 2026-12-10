@@ -1284,8 +1284,11 @@ fun ModelPickerSheet(
                             borderColor = if (selected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
                             onClick = { onSelect(model.route, model.id); onDismiss() },
                         ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(text = model.displayName, style = RegentType.SemiBold, modifier = Modifier.weight(1f))
+                                if (model.isRecommended) {
+                                    RegentStatusPill(label = "Recommended", color = chapter.key)
+                                }
                                 if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
                                     val minRamGb = model.minRamGb!!
                                     val tierLabel = when {

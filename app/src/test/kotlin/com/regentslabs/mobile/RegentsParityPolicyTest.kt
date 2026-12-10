@@ -146,9 +146,12 @@ class RegentsParityPolicyTest {
     @Test
     fun `LiteRT-LM hardware RAM and thermal gates fail closed across per-model tiers`() {
         val qwen15b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_BUDGET_ID }
+        val nanbeige43 = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_NANBEIGE_ID }
         val gemma4E2b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_DEFAULT_ID }
         val gemma4E4b = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_E4B_ID }
         val miniCpm5 = DefaultModels.curatedModels.first { it.id == DefaultModels.ON_DEVICE_MINICPM5_ID }
+        assertTrue(nanbeige43.isRecommended)
+        assertTrue(nanbeige43.supportsThinking)
 
         val phone4Gb = DeviceTelemetrySnapshot(
             totalRamGb = 4.0,
@@ -163,15 +166,18 @@ class RegentsParityPolicyTest {
         val phone12Gb = phone8Gb.copy(totalRamGb = 12.0, availableRamGb = 4.5, deviceLabel = "Pixel 9 Pro")
         val phone16Gb = phone12Gb.copy(totalRamGb = 16.0, availableRamGb = 6.2, deviceLabel = "Pixel 10 Pro XL")
 
-        // 4 GB phone: Qwen 1.5B allowed; Gemma 4 E2B / E4B / MiniCPM5 blocked
+        // 4 GB phone: Qwen 1.5B allowed; Nanbeige 4.3 / Gemma 4 E2B / E4B / MiniCPM5 blocked
         assertNull(OnDeviceInferenceEngine.checkLoadGate(qwen15b, phone4Gb))
+        assertNotNull(OnDeviceInferenceEngine.checkLoadGate(nanbeige43, phone4Gb))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone4Gb))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone4Gb))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(miniCpm5, phone4Gb))
 
-        // 8 GB phone (typical usable RAM ~7.2 GB on 8 GB hardware -> M9): Qwen 1.5B + Gemma 4 E2B allowed; E4B + MiniCPM5 blocked
+        // 8 GB phone (typical usable RAM ~7.2 GB on 8 GB hardware -> M9): Qwen 1.5B + Nanbeige 4.3 + Gemma 4 E2B allowed; E4B + MiniCPM5 blocked
         val phone8GbRealUsable = phone8Gb.copy(totalRamGb = 7.2, availableRamGb = 2.4, meetsLocalModelRamGate = true)
         assertNull(OnDeviceInferenceEngine.checkLoadGate(qwen15b, phone8Gb))
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(nanbeige43, phone8Gb))
+        assertNull(OnDeviceInferenceEngine.checkLoadGate(nanbeige43, phone8GbRealUsable))
         assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone8Gb))
         assertNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E2b, phone8GbRealUsable))
         assertNotNull(OnDeviceInferenceEngine.checkLoadGate(gemma4E4b, phone8Gb))
@@ -195,7 +201,9 @@ class RegentsParityPolicyTest {
     @Test
     fun `all curated on-device LiteRT-LM models use pinned commits, verified SHA-256 hashes, and legacy migration`() {
         val localModels = DefaultModels.curatedModels.filter { it.route == InferenceRoute.ON_DEVICE }
-        assertEquals(4, localModels.size)
+        assertEquals(5, localModels.size)
+        assertEquals(DefaultModels.ON_DEVICE_NANBEIGE_ID, localModels.first().id)
+        assertTrue(localModels.first().isRecommended)
         localModels.forEach { model ->
             val url = requireNotNull(model.downloadUrl) { "Missing downloadUrl for ${model.id}" }
             assertTrue("Expected HTTPS HF URL for ${model.id}", url.startsWith("https://huggingface.co/"))
