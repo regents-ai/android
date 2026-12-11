@@ -202,7 +202,7 @@ class NavigationRouterStore(
         }
         if (!qrDecisionInFlight.compareAndSet(false, true)) return
         host.scope.launch {
-            host.updateState { it.copy(isSubmittingAction = true) }
+            host.beginAction()
             try {
                 var biometricVerified = false
                 if (approved) {
@@ -243,7 +243,7 @@ class NavigationRouterStore(
                 }
                 host.postSnackbar(if (approved) "Device sign-in approved" else "Device sign-in denied")
             } finally {
-                host.updateState { it.copy(isSubmittingAction = false) }
+                host.endAction()
                 qrDecisionInFlight.set(false)
             }
         }

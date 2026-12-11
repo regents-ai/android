@@ -28,37 +28,40 @@ class AgentsStore(
     fun generateAgentPairingCode(name: String, kind: AgentKind) {
         pairingPollJob?.cancel()
         host.scope.launch {
-            host.updateState { it.copy(isSubmittingAction = true, pairingCodeStatus = null) }
-            val record = if (host.state.isPreviewSession) {
-                val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-                val code = (1..8).map { chars.random() }.joinToString("")
-                PairingCodeIssued(
-                    code = "${code.take(4)}-${code.drop(4)}",
-                    expiresAt = Instant.now().plusSeconds(600).toString(),
-                    name = name.ifBlank { kind.displayName },
-                    kind = kind.wire,
-                )
-            } else {
-                val issued = runCatching { host.container.apiClient.createPairingCode(name, kind) }.getOrElse {
-                    host.updateState { s -> s.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Could not create pairing code: ${it.message}")
-                    return@launch
+            host.beginAction()
+            try {
+                host.updateState { it.copy(pairingCodeStatus = null) }
+                val record = if (host.state.isPreviewSession) {
+                    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                    val code = (1..8).map { chars.random() }.joinToString("")
+                    PairingCodeIssued(
+                        code = "${code.take(4)}-${code.drop(4)}",
+                        expiresAt = Instant.now().plusSeconds(600).toString(),
+                        name = name.ifBlank { kind.displayName },
+                        kind = kind.wire,
+                    )
+                } else {
+                    val issued = runCatching { host.container.apiClient.createPairingCode(name, kind) }.getOrElse {
+                        host.postSnackbar("Could not create pairing code: ${it.message}")
+                        return@launch
+                    }
+                    // Live server omits `name` and `kind` from POST /mobile/agents/pairing-codes — preserve user input locally.
+                    issued.copy(
+                        name = issued.name.ifBlank { name.ifBlank { kind.displayName } },
+                        kind = issued.kind.ifBlank { kind.wire },
+                    )
                 }
-                // Live server omits `name` and `kind` from POST /mobile/agents/pairing-codes — preserve user input locally.
-                issued.copy(
-                    name = issued.name.ifBlank { name.ifBlank { kind.displayName } },
-                    kind = issued.kind.ifBlank { kind.wire },
-                )
-            }
-            host.updateState {
-                it.copy(
-                    isSubmittingAction = false,
-                    generatedPairingCode = record,
-                    pairingCodeStatus = PairingCodeStatus(status = "waiting", expiresAt = record.expiresAt),
-                )
-            }
-            if (!host.state.isPreviewSession) {
-                startPairingStatusPolling(record)
+                host.updateState {
+                    it.copy(
+                        generatedPairingCode = record,
+                        pairingCodeStatus = PairingCodeStatus(status = "waiting", expiresAt = record.expiresAt),
+                    )
+                }
+                if (!host.state.isPreviewSession) {
+                    startPairingStatusPolling(record)
+                }
+            } finally {
+                host.endAction()
             }
         }
     }
@@ -99,65 +102,69 @@ class AgentsStore(
         pairingPollJob?.cancel()
         pairingPollJob = null
         host.scope.launch {
-            host.updateState { it.copy(isSubmittingAction = true) }
-            val agent = if (host.state.isPreviewSession) {
-                AgentRecord(
-                    id = "ag_${System.currentTimeMillis()}",
-                    name = host.state.generatedPairingCode?.name?.ifBlank { "Agent $code" } ?: "Agent $code",
-                    kind = host.state.generatedPairingCode?.kind ?: "muse",
-                    walletAddress = "0x5555555555555555555555555555555555555555",
-                    trust = "paired",
-                    addedAt = Instant.now().toString(),
-                )
-            } else {
-                runCatching { host.container.apiClient.confirmPairing(code) }.getOrElse {
-                    host.updateState { s -> s.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Agent pairing failed: ${it.message}")
-                    return@launch
+            host.beginAction()
+            try {
+                val agent = if (host.state.isPreviewSession) {
+                    AgentRecord(
+                        id = "ag_${System.currentTimeMillis()}",
+                        name = host.state.generatedPairingCode?.name?.ifBlank { "Agent $code" } ?: "Agent $code",
+                        kind = host.state.generatedPairingCode?.kind ?: "muse",
+                        walletAddress = "0x5555555555555555555555555555555555555555",
+                        trust = "paired",
+                        addedAt = Instant.now().toString(),
+                    )
+                } else {
+                    runCatching { host.container.apiClient.confirmPairing(code) }.getOrElse {
+                        host.postSnackbar("Agent pairing failed: ${it.message}")
+                        return@launch
+                    }
                 }
+                host.updateState { state ->
+                    state.copy(
+                        generatedPairingCode = null,
+                        pairingCodeStatus = null,
+                        activeModal = null,
+                        agents = listOf(agent) + state.agents.filterNot { it.id == agent.id },
+                    )
+                }
+                host.postSnackbar("Paired ${agent.name}")
+            } finally {
+                host.endAction()
             }
-            host.updateState { state ->
-                state.copy(
-                    isSubmittingAction = false,
-                    generatedPairingCode = null,
-                    pairingCodeStatus = null,
-                    activeModal = null,
-                    agents = listOf(agent) + state.agents.filterNot { it.id == agent.id },
-                )
-            }
-            host.postSnackbar("Paired ${agent.name}")
         }
     }
 
     fun addAgentAddress(name: String, kind: AgentKind, walletAddress: EvmAddress) {
         host.scope.launch {
-            host.updateState { it.copy(isSubmittingAction = true) }
-            val cleanName = name.trim().ifBlank { kind.displayName }
-            val added = if (host.state.isPreviewSession) {
-                AgentRecord(
-                    id = "ag_watch_${System.currentTimeMillis()}",
-                    name = cleanName,
-                    kind = kind.wire,
-                    walletAddress = walletAddress.value,
-                    trust = "address_only",
-                    paired = false,
-                    addedAt = Instant.now().toString(),
-                )
-            } else {
-                runCatching { host.container.apiClient.addAgent(cleanName, kind, walletAddress) }.getOrElse {
-                    host.updateState { s -> s.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Could not add address: ${it.message}")
-                    return@launch
+            host.beginAction()
+            try {
+                val cleanName = name.trim().ifBlank { kind.displayName }
+                val added = if (host.state.isPreviewSession) {
+                    AgentRecord(
+                        id = "ag_watch_${System.currentTimeMillis()}",
+                        name = cleanName,
+                        kind = kind.wire,
+                        walletAddress = walletAddress.value,
+                        trust = "address_only",
+                        paired = false,
+                        addedAt = Instant.now().toString(),
+                    )
+                } else {
+                    runCatching { host.container.apiClient.addAgent(cleanName, kind, walletAddress) }.getOrElse {
+                        host.postSnackbar("Could not add address: ${it.message}")
+                        return@launch
+                    }
                 }
+                host.updateState { state ->
+                    state.copy(
+                        activeModal = null,
+                        agents = listOf(added) + state.agents.filterNot { it.id == added.id },
+                    )
+                }
+                host.postSnackbar("Added ${added.name}")
+            } finally {
+                host.endAction()
             }
-            host.updateState { state ->
-                state.copy(
-                    isSubmittingAction = false,
-                    activeModal = null,
-                    agents = listOf(added) + state.agents.filterNot { it.id == added.id },
-                )
-            }
-            host.postSnackbar("Added ${added.name}")
         }
     }
 
@@ -217,32 +224,35 @@ class AgentsStore(
 
     fun createWritingModelDraft() {
         host.scope.launch {
-            host.updateState { it.copy(isSubmittingAction = true) }
-            val created = if (host.state.isPreviewSession) {
-                val id = UUID.randomUUID().toString()
-                WritingModelOrder(
-                    id = id,
-                    handle = "@regent",
-                    product = WritingModelOrder.TWEET_WRITER_PRODUCT,
-                    stage = "needsExamples",
-                    quote = WritingModelOrder.Quote(
-                        totalMinor = 1500,
-                        currency = "USD",
-                        expiresAt = Instant.now().plusSeconds(3600).toString(),
-                    ),
-                    websiteURL = "https://regents.sh/techtree/account/orders/$id",
-                )
-            } else {
-                runCatching { host.container.apiClient.createWritingOrder() }.getOrElse {
-                    host.updateState { s -> s.copy(isSubmittingAction = false) }
-                    host.postSnackbar("Order failed: ${it.message}")
-                    return@launch
+            host.beginAction()
+            try {
+                val created = if (host.state.isPreviewSession) {
+                    val id = UUID.randomUUID().toString()
+                    WritingModelOrder(
+                        id = id,
+                        handle = "@regent",
+                        product = WritingModelOrder.TWEET_WRITER_PRODUCT,
+                        stage = "needsExamples",
+                        quote = WritingModelOrder.Quote(
+                            totalMinor = 1500,
+                            currency = "USD",
+                            expiresAt = Instant.now().plusSeconds(3600).toString(),
+                        ),
+                        websiteURL = "https://regents.sh/techtree/account/orders/$id",
+                    )
+                } else {
+                    runCatching { host.container.apiClient.createWritingOrder() }.getOrElse {
+                        host.postSnackbar("Order failed: ${it.message}")
+                        return@launch
+                    }
                 }
+                host.updateState { state ->
+                    state.copy(writingOrders = listOf(created) + state.writingOrders)
+                }
+                host.postSnackbar("Created Techtree writing model draft")
+            } finally {
+                host.endAction()
             }
-            host.updateState { state ->
-                state.copy(isSubmittingAction = false, writingOrders = listOf(created) + state.writingOrders)
-            }
-            host.postSnackbar("Created Techtree writing model draft")
         }
     }
 }

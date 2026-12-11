@@ -13,6 +13,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Shared state host injected into each focused domain store (`NavigationRouterStore`, `WalletStore`,
@@ -26,11 +27,26 @@ class RegentsStoreHost(
 ) {
     val json: Json = RegentsJson.default
 
+    // Owns isSubmittingAction for every store: actions still running, so progress shows until the last one ends.
+    // Never blocks a press.
+    private val actionsInFlight = AtomicInteger()
+
     val state: RegentsUiState
         get() = uiState.value
 
     fun updateState(transform: (RegentsUiState) -> RegentsUiState) {
         uiState.update(transform)
+    }
+
+    /** Call when an action starts, and [endAction] in its `finally`. */
+    fun beginAction() {
+        actionsInFlight.incrementAndGet()
+        uiState.update { it.copy(isSubmittingAction = actionsInFlight.get() > 0) }
+    }
+
+    fun endAction() {
+        actionsInFlight.decrementAndGet()
+        uiState.update { it.copy(isSubmittingAction = actionsInFlight.get() > 0) }
     }
 
     fun emitEffect(effect: RegentsUiEffect) {

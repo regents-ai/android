@@ -41,7 +41,6 @@ import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Owns Privy/local auth sessions, biometric app lock, Base USDC smart account & linked vaults,
@@ -57,21 +56,9 @@ class WalletStore(
     private var lastBackgroundTimestampMs: Long = 0L
     // Cash-out only: one run per cash-out start or sale while the server keeps one transfer per sale.
     private val inFlightActionKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    // Owns isSubmittingAction: actions still running, so progress shows until the last one ends. Never blocks a press.
-    private val actionsInFlight = AtomicInteger()
     private val pendingPayments = PendingPaymentLedger()
     // T6: Track broadcast cash-out hashes whose server recording failed so refresh never re-offers "Sign & Send".
     private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    private fun beginAction() {
-        actionsInFlight.incrementAndGet()
-        host.updateState { it.copy(isSubmittingAction = actionsInFlight.get() > 0) }
-    }
-
-    private fun endAction() {
-        actionsInFlight.decrementAndGet()
-        host.updateState { it.copy(isSubmittingAction = actionsInFlight.get() > 0) }
-    }
 
     // --- App Lock ---
 
@@ -576,7 +563,7 @@ class WalletStore(
             return
         }
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 if (!amount.isPositive) {
                     host.postSnackbar("Transfer amount must be positive.")
@@ -664,7 +651,7 @@ class WalletStore(
                     host.postSnackbar("Send failed: ${err.message}")
                 }
             } finally {
-                endAction()
+                host.endAction()
             }
         }
     }
@@ -679,7 +666,7 @@ class WalletStore(
         // Cash-out keeps this repeat-press guard: the server keeps one transfer per sale, and a second is an open decision.
         if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 val walletAddr = if (host.state.isPreviewSession) {
                     EvmAddress.parse(host.state.smartAccountAddress)
@@ -756,7 +743,7 @@ class WalletStore(
                 }
             } finally {
                 inFlightActionKeys.remove(actionKey)
-                endAction()
+                host.endAction()
             }
         }
     }
@@ -776,7 +763,7 @@ class WalletStore(
         // Cash-out keeps this repeat-press guard: the server keeps one transfer per sale, and a second is an open decision.
         if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 val walletAddr = if (host.state.isPreviewSession) {
                     EvmAddress.parse(host.state.smartAccountAddress)
@@ -881,7 +868,7 @@ class WalletStore(
                 )
             } finally {
                 inFlightActionKeys.remove(actionKey)
-                endAction()
+                host.endAction()
             }
         }
     }
@@ -919,7 +906,7 @@ class WalletStore(
             return
         }
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 if (!amount.isPositive) {
                     host.postSnackbar("Top-up amount must be positive.")
@@ -994,7 +981,7 @@ class WalletStore(
                     host.postSnackbar("Venice x402 top-up failed: ${err.message}")
                 }
             } finally {
-                endAction()
+                host.endAction()
             }
         }
     }
@@ -1003,7 +990,7 @@ class WalletStore(
 
     fun saveSpendPolicy(policy: RegentSpendPolicy) {
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 val saved = if (host.state.isPreviewSession) {
                     policy.copy(updatedAt = Instant.now().toString())
@@ -1025,7 +1012,7 @@ class WalletStore(
                 }
                 host.postSnackbar("Spend guardrails updated")
             } finally {
-                endAction()
+                host.endAction()
             }
         }
     }
@@ -1037,7 +1024,7 @@ class WalletStore(
             return
         }
         host.scope.launch {
-            beginAction()
+            host.beginAction()
             try {
                 // Global pause & threshold always fail closed even if an agent-specific policy exists (T14).
                 val globalDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, request.parsedAmount)
@@ -1161,7 +1148,7 @@ class WalletStore(
                     }
                 )
             } finally {
-                endAction()
+                host.endAction()
             }
         }
     }
