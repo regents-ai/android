@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Owns Cloak Desktop Companion v2: LAN mDNS discovery, pairing, 5-rail HMAC wallet summary,
@@ -32,7 +32,8 @@ class CloakCompanionStore(
     private val host: RegentsStoreHost,
     private val onPersistImportedThread: suspend (ChatThread) -> Unit,
 ) {
-    private val inFlightApprovalIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // Counts approval decisions still running so progress shows until the last one ends. Never blocks a press.
+    private val runningApprovals = AtomicInteger()
     private val pairingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var confirmationPollJob: kotlinx.coroutines.Job? = null
@@ -539,9 +540,8 @@ class CloakCompanionStore(
             host.postSnackbar(approval.safetyBlockReason ?: "Blocked by Pillar 3 private-money safety guardrail.")
             return
         }
-        // R5: Deduplicate per approval ID rather than blocking unrelated approvals/rejects.
-        if (!inFlightApprovalIds.add(approval.id)) return
         host.scope.launch {
+            runningApprovals.incrementAndGet()
             host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 var biometricVerified = false
@@ -609,8 +609,8 @@ class CloakCompanionStore(
                         host.postSnackbar("Decision failed: ${err.message}")
                     }
             } finally {
-                inFlightApprovalIds.remove(approval.id)
-                host.updateState { it.copy(isSubmittingAction = inFlightApprovalIds.isNotEmpty()) }
+                val stillRunning = runningApprovals.decrementAndGet() > 0
+                host.updateState { it.copy(isSubmittingAction = stillRunning) }
             }
         }
     }
