@@ -59,8 +59,8 @@ class WalletStore(
     private val inFlightActionKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     // Owns isSubmittingAction: actions still running, so progress shows until the last one ends. Never blocks a press.
     private val actionsInFlight = AtomicInteger()
-    // T5 & T6: Track broadcast tx hashes whose server confirmation failed so refresh never resurrects them for double-payment.
-    private val pendingPaymentConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val pendingPayments = PendingPaymentLedger()
+    // T6: Track broadcast cash-out hashes whose server recording failed so refresh never re-offers "Sign & Send".
     private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun beginAction() {
@@ -418,26 +418,23 @@ class WalletStore(
                     }
                 }
                 val requestsJob = async {
-                    // T5: Retry any pending broadcast payment-request confirmations before merging server list.
-                    if (pendingPaymentConfirmations.isNotEmpty()) {
+                    // Report each payment the server has not taken yet, on its own, before merging the server list.
+                    val pending = pendingPayments.pending()
+                    if (pending.isNotEmpty()) {
                         val walletToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
                         if (!walletToken.isNullOrBlank()) {
-                            pendingPaymentConfirmations.entries.toList().forEach { (reqId, txHash) ->
-                                runCatching {
-                                    host.container.apiClient.confirmPaymentRequestPaid(reqId, txHash, walletToken)
-                                }.onSuccess { pendingPaymentConfirmations.remove(reqId) }
+                            pending.forEach { (txHash, reqId) ->
+                                pendingPayments.settle(
+                                    txHash,
+                                    runCatching { host.container.apiClient.confirmPaymentRequestPaid(reqId, txHash, walletToken) },
+                                )
                             }
                         }
                     }
                     runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
                         val reconciled = reqs.map { r ->
-                            val localHash = pendingPaymentConfirmations[r.id]
-                            if (localHash != null && r.isWaiting) {
-                                r.copy(status = "submitted", txHash = localHash)
-                            } else {
-                                if (!r.isWaiting) pendingPaymentConfirmations.remove(r.id)
-                                r
-                            }
+                            val localHash = pendingPayments.newestTxHash(r.id)
+                            if (localHash != null && r.isWaiting) r.copy(status = "submitted", txHash = localHash) else r
                         }
                         host.updateState { it.copy(paymentRequests = reconciled) }
                     }
@@ -1118,16 +1115,15 @@ class WalletStore(
                         host.postSnackbar("Signing failed: ${err.message}")
                         return@launch
                     }
-                    // T5: Track pending confirmation so refresh never resurrects an already-broadcast payment for double-pay.
-                    pendingPaymentConfirmations[request.id] = hash
+                    // Kept until the server takes or refuses this exact payment; refresh reports it again until then.
+                    pendingPayments.record(txHash = hash, requestId = request.id)
                     val walletAccessToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
                     if (!walletAccessToken.isNullOrBlank()) {
-                        runCatching {
+                        val answer = runCatching {
                             host.container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken)
-                        }.onSuccess {
-                            serverConfirmed = true
-                            pendingPaymentConfirmations.remove(request.id)
                         }
+                        pendingPayments.settle(hash, answer)
+                        serverConfirmed = answer.isSuccess
                     }
                     hash
                 }
