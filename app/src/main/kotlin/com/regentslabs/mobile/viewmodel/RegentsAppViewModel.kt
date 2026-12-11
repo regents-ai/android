@@ -93,6 +93,7 @@ class RegentsAppViewModel(
     }
 
     // S2: Buffered Channel preserves cold-start deep-link navigation effects emitted before Compose subscribes.
+    // A channel hands each effect to exactly one collector, so `RegentsRootApp` must stay its only collector.
     private val _effects = Channel<RegentsUiEffect>(Channel.BUFFERED)
     val effects: Flow<RegentsUiEffect> = _effects.receiveAsFlow()
 

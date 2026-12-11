@@ -69,7 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -156,6 +159,7 @@ private val PrimaryTabs = listOf(
 fun RegentsRootApp(
     viewModel: RegentsAppViewModel,
     activity: FragmentActivity?,
+    onExternalEffect: (RegentsUiEffect.External) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val debugStressPreset by viewModel.debugStressPreset.collectAsStateWithLifecycle()
@@ -228,25 +232,28 @@ fun RegentsRootApp(
         viewModel.clearSnackbar()
     }
 
-    LaunchedEffect(Unit) {
-        viewModel.effects.collect { effect ->
-            when (effect) {
-                is RegentsUiEffect.SwitchTab -> {
-                    while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-                    viewModel.setSelectedTab(effect.tabIndex)
-                }
-                is RegentsUiEffect.NavigateToSecondary -> {
-                    val dest = when (effect.routeName) {
-                        "settings" -> RegentsNavKey.Settings
-                        "activity" -> RegentsNavKey.UnifiedActivity
-                        "screenshots" -> RegentsNavKey.ScreenshotSearch
-                        "writing" -> RegentsNavKey.WritingTraining
-                        "guardian" -> RegentsNavKey.GuardianVault
-                        else -> null
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.effects.collect { effect ->
+                when (effect) {
+                    is RegentsUiEffect.SwitchTab -> {
+                        while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                        viewModel.setSelectedTab(effect.tabIndex)
                     }
-                    if (dest != null && backStack.lastOrNull() != dest) backStack.add(dest)
+                    is RegentsUiEffect.NavigateToSecondary -> {
+                        val dest = when (effect.routeName) {
+                            "settings" -> RegentsNavKey.Settings
+                            "activity" -> RegentsNavKey.UnifiedActivity
+                            "screenshots" -> RegentsNavKey.ScreenshotSearch
+                            "writing" -> RegentsNavKey.WritingTraining
+                            "guardian" -> RegentsNavKey.GuardianVault
+                            else -> null
+                        }
+                        if (dest != null && backStack.lastOrNull() != dest) backStack.add(dest)
+                    }
+                    is RegentsUiEffect.External -> onExternalEffect(effect)
                 }
-                else -> Unit
             }
         }
     }

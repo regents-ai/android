@@ -123,9 +123,11 @@ sealed interface ActiveModalSheet {
 }
 
 sealed interface RegentsUiEffect {
-    data class OpenCustomTab(val url: String) : RegentsUiEffect
-    data class ShareText(val subject: String, val text: String) : RegentsUiEffect
-    data object OpenCoinbaseApp : RegentsUiEffect
+    /** Effects that leave the app (browser tab, share sheet, Coinbase app); `MainActivity` performs them. */
+    sealed interface External : RegentsUiEffect
+    data class OpenCustomTab(val url: String) : External
+    data class ShareText(val subject: String, val text: String) : External
+    data object OpenCoinbaseApp : External
     data class NavigateToSecondary(val routeName: String) : RegentsUiEffect
     data class SwitchTab(val tabIndex: Int) : RegentsUiEffect
 }

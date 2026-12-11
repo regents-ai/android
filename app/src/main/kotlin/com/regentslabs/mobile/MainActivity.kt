@@ -56,7 +56,7 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             publishDynamicLauncherShortcuts()
         }
-        observeWindowSecurityAndEffects()
+        observeWindowSecurity()
         // S3: Only consume the launch Intent on initial cold creation, never re-fire on rotation/recreation.
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
@@ -66,6 +66,7 @@ class MainActivity : FragmentActivity() {
             RegentsRootApp(
                 viewModel = viewModel,
                 activity = this,
+                onExternalEffect = ::handleExternalEffect,
             )
         }
     }
@@ -96,33 +97,27 @@ class MainActivity : FragmentActivity() {
         viewModel.onAppForegrounded()
     }
 
-    private fun observeWindowSecurityAndEffects() {
+    private fun observeWindowSecurity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    viewModel.uiState.collect { state ->
-                        val secureRequired = state.preferences.privacyState.appSwitcherCurtain ||
-                            state.preferences.biometricAppLockEnabled ||
-                            state.isAppLocked
-                        if (secureRequired) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                        }
-                    }
-                }
-                launch {
-                    viewModel.effects.collect { effect ->
-                        when (effect) {
-                            is RegentsUiEffect.OpenCustomTab -> launchCustomTab(effect.url)
-                            is RegentsUiEffect.ShareText -> sharePlainText(effect.subject, effect.text)
-                            RegentsUiEffect.OpenCoinbaseApp -> launchCoinbaseAndroidApp()
-                            else -> Unit
-                        }
+                viewModel.uiState.collect { state ->
+                    val secureRequired = state.preferences.privacyState.appSwitcherCurtain ||
+                        state.preferences.biometricAppLockEnabled ||
+                        state.isAppLocked
+                    if (secureRequired) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     }
                 }
             }
         }
+    }
+
+    private fun handleExternalEffect(effect: RegentsUiEffect.External) = when (effect) {
+        is RegentsUiEffect.OpenCustomTab -> launchCustomTab(effect.url)
+        is RegentsUiEffect.ShareText -> sharePlainText(effect.subject, effect.text)
+        RegentsUiEffect.OpenCoinbaseApp -> launchCoinbaseAndroidApp()
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
