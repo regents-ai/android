@@ -23,7 +23,7 @@ import com.regentslabs.mobile.R
 /**
  * Android ongoing live-progress & approval notification coordinator leveraging
  * **Android 16 (API 36) `Notification.ProgressStyle` Live Updates** for multi-segment
- * model downloads and offline chat outbox syncing, with clean fallbacks on API 28–35.
+ * model downloads and offline chat outbox syncing, with clean fallbacks on API 30–35.
  */
 class RegentsNotificationCoordinator(private val context: Context) {
 
