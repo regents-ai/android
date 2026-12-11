@@ -90,7 +90,7 @@ object RegentsToolExecutor {
                     "Balances hidden while Balance Privacy Shield is active (${snapshot.connectedVaults.size} connected vault(s))."
                 } else {
                     val primary = snapshot.smartAccountUsdc.formattedWithTicker()
-                    val vaultsTotal = snapshot.connectedVaults.fold(BaseUSDC.ZERO) { acc, item -> acc + item.usdc }
+                    val vaultsTotal = snapshot.connectedVaults.fold(BaseUSDC.ZERO) { acc, item -> acc.saturatingPlus(item.usdc) }
                     val acct = EvmAddress.parse(snapshot.smartAccountAddress)?.shortened ?: "not provisioned"
                     "Smart account ($acct): $primary on Base. Connected vaults (${snapshot.connectedVaults.size}): ${vaultsTotal.formattedWithTicker()}."
                 }

@@ -339,7 +339,7 @@ fun AgentsTabScreen(
                 )
             }
         } else {
-            val agentsTotalUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc + (a.balanceUsdc ?: BaseUSDC.ZERO) }
+            val agentsTotalUsdc = agents.fold(BaseUSDC.ZERO) { acc, a -> acc.saturatingPlus(a.balanceUsdc ?: BaseUSDC.ZERO) }
             item(key = "agents_summary_card") {
                 val totalLabel = if (hideBalances) "•••• USDC" else "${agentsTotalUsdc.formattedDollars()} USDC"
                 val fontScale = LocalDensity.current.fontScale
