@@ -6,13 +6,21 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 
 /**
  * Hardware biometric & device-credential confirmation gate matching iOS Face ID / Touch ID signing gates.
  * All callers MUST treat ONLY [Result.Authenticated] / [CryptoResult.Authenticated] as authorized (fail-closed).
+ *
+ * Callers take turns: the device shows one prompt at a time and androidx.biometric keeps one result
+ * callback per activity, so a prompt started while another is up would take over that one's answer.
+ * Each prompt is posted to the main thread, so the previous prompt's screen is removed before it shows.
  */
 object BiometricGate {
+
+    private val promptTurn = Mutex()
 
     private const val ALLOWED_AUTHENTICATORS =
         BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -69,37 +77,40 @@ object BiometricGate {
             return Result.Unavailable(capabilityLabel(activity))
         }
 
-        return suspendCancellableCoroutine { cont ->
-            val executor = ContextCompat.getMainExecutor(activity)
-            val callback = object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (cont.isActive) cont.resume(Result.Authenticated)
+        return promptTurn.withLock {
+            if (!activity.canShowPrompt()) return Result.Unavailable("Activity not available for biometric prompt.")
+            suspendCancellableCoroutine { cont ->
+                val executor = ContextCompat.getMainExecutor(activity)
+                val callback = object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        if (cont.isActive) cont.resume(Result.Authenticated)
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (!cont.isActive) return
+                        val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                            errorCode == BiometricPrompt.ERROR_CANCELED
+                        cont.resume(if (cancelled) Result.Cancelled else Result.Failed(errString.toString()))
+                    }
                 }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    if (!cont.isActive) return
-                    val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                        errorCode == BiometricPrompt.ERROR_CANCELED
-                    cont.resume(if (cancelled) Result.Cancelled else Result.Failed(errString.toString()))
+                val prompt = BiometricPrompt(activity, executor, callback)
+                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .apply { if (!description.isNullOrBlank()) setDescription(description) }
+                    .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
+                    .build()
+
+                executor.execute {
+                    if (cont.isActive) prompt.authenticate(promptInfo)
                 }
-            }
 
-            val prompt = BiometricPrompt(activity, executor, callback)
-            val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
-                .setSubtitle(subtitle)
-                .apply { if (!description.isNullOrBlank()) setDescription(description) }
-                .setAllowedAuthenticators(ALLOWED_AUTHENTICATORS)
-                .build()
-
-            activity.runOnUiThread {
-                prompt.authenticate(promptInfo)
-            }
-
-            cont.invokeOnCancellation {
-                activity.runOnUiThread {
-                    runCatching { prompt.cancelAuthentication() }
+                cont.invokeOnCancellation {
+                    activity.runOnUiThread {
+                        runCatching { prompt.cancelAuthentication() }
+                    }
                 }
             }
         }
@@ -124,46 +135,56 @@ object BiometricGate {
             return CryptoResult.Unavailable("Strong hardware biometric sensor not enrolled.")
         }
 
-        return suspendCancellableCoroutine { cont ->
-            val executor = ContextCompat.getMainExecutor(activity)
-            val callback = object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    if (!cont.isActive) return
-                    val unlocked = result.cryptoObject
-                    if (unlocked != null) {
-                        cont.resume(CryptoResult.Authenticated(unlocked))
-                    } else {
-                        cont.resume(CryptoResult.Failed("Hardware biometric did not unlock Keystore cipher."))
+        return promptTurn.withLock {
+            if (!activity.canShowPrompt()) return CryptoResult.Unavailable("Activity not available for biometric prompt.")
+            suspendCancellableCoroutine { cont ->
+                val executor = ContextCompat.getMainExecutor(activity)
+                val callback = object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        if (!cont.isActive) return
+                        val unlocked = result.cryptoObject
+                        if (unlocked != null) {
+                            cont.resume(CryptoResult.Authenticated(unlocked))
+                        } else {
+                            cont.resume(CryptoResult.Failed("Hardware biometric did not unlock Keystore cipher."))
+                        }
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (!cont.isActive) return
+                        val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                            errorCode == BiometricPrompt.ERROR_CANCELED
+                        cont.resume(if (cancelled) CryptoResult.Cancelled else CryptoResult.Failed(errString.toString()))
                     }
                 }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    if (!cont.isActive) return
-                    val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                        errorCode == BiometricPrompt.ERROR_CANCELED
-                    cont.resume(if (cancelled) CryptoResult.Cancelled else CryptoResult.Failed(errString.toString()))
+                val prompt = BiometricPrompt(activity, executor, callback)
+                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle(title)
+                    .setSubtitle(subtitle)
+                    .apply { if (!description.isNullOrBlank()) setDescription(description) }
+                    .setAllowedAuthenticators(STRONG_BIOMETRIC_ONLY)
+                    .setNegativeButtonText("Cancel")
+                    .build()
+
+                executor.execute {
+                    if (cont.isActive) prompt.authenticate(promptInfo, cryptoObject)
                 }
-            }
 
-            val prompt = BiometricPrompt(activity, executor, callback)
-            val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle(title)
-                .setSubtitle(subtitle)
-                .apply { if (!description.isNullOrBlank()) setDescription(description) }
-                .setAllowedAuthenticators(STRONG_BIOMETRIC_ONLY)
-                .setNegativeButtonText("Cancel")
-                .build()
-
-            activity.runOnUiThread {
-                prompt.authenticate(promptInfo, cryptoObject)
-            }
-
-            cont.invokeOnCancellation {
-                activity.runOnUiThread {
-                    runCatching { prompt.cancelAuthentication() }
+                cont.invokeOnCancellation {
+                    activity.runOnUiThread {
+                        runCatching { prompt.cancelAuthentication() }
+                    }
                 }
             }
         }
     }
+
+    /**
+     * Checked once it is the caller's turn: the activity may have finished or stopped while it waited, and
+     * the library silently refuses a prompt once the activity has saved its state, so that call would never answer.
+     */
+    private fun FragmentActivity.canShowPrompt(): Boolean =
+        !isFinishing && !isDestroyed && !supportFragmentManager.isStateSaved
 }
