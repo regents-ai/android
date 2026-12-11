@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +52,7 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class SlideToSignPhase {
@@ -65,7 +67,7 @@ enum class SlideToSignPhase {
  * - GPU-composited `scaleX` progress fill & `translationX` thumb (zero per-frame layout pass!)
  * - 1:1 horizontal finger tracking with 0.14x rubber-banding past track limits
  * - 4 rising haptic detents at 0.24 / 0.48 / 0.72 / 0.92 progress
- * - Commits at >= 0.84 progress (or flick gesture >= 0.62), then springs back so every slide reaches `onCommit`, even while one is still submitting
+ * - Commits at >= 0.84 progress (or flick gesture >= 0.62)
  * - Automatic direct-tap primary button fallback when Reduce Motion or TalkBack is active
  */
 @Composable
@@ -111,7 +113,7 @@ fun RegentSlideToSignControl(
                 else -> label
             },
             onClick = onCommit,
-            enabled = enabled && !effectiveCompleted,
+            enabled = enabled && !effectiveLoading && !effectiveCompleted,
             loading = effectiveLoading,
             accentColor = chapter.key,
             contentColor = RegentColors.OnAccent,
@@ -132,7 +134,30 @@ fun RegentSlideToSignControl(
     val thumbOffset = remember { Animatable(0f) }
     var lastDetentBucket by remember { mutableIntStateOf(-1) }
     var peakVelocityX by remember { mutableFloatStateOf(0f) }
-    val filled = effectiveLoading || effectiveCompleted
+    var committed by remember(effectiveCompleted) { mutableStateOf(effectiveCompleted) }
+    var sawLoadingSinceCommit by remember { mutableStateOf(false) }
+
+    // Reset slider cleanly if biometric prompt was cancelled/failed or submission returned to READY.
+    LaunchedEffect(committed, effectiveLoading, effectiveCompleted) {
+        if (committed && effectiveLoading) {
+            sawLoadingSinceCommit = true
+            return@LaunchedEffect
+        }
+        if (committed && !effectiveLoading && !effectiveCompleted) {
+            if (!sawLoadingSinceCommit) {
+                // Brief grace window for caller to flip isLoading=true; if still idle (e.g. biometric cancelled), reset.
+                delay(450L)
+            }
+            committed = false
+            sawLoadingSinceCommit = false
+            thumbOffset.animateTo(
+                0f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            )
+        } else if (!committed) {
+            sawLoadingSinceCommit = false
+        }
+    }
 
     val progress = (thumbOffset.value / maxOffsetPx).coerceIn(0f, 1f)
     val detents = remember { floatArrayOf(0.24f, 0.48f, 0.72f, 0.92f) }
@@ -143,8 +168,8 @@ fun RegentSlideToSignControl(
             .height(RegentDimens.SlideTrackHeight)
             .onSizeChanged { size -> trackWidthPx = size.width.toFloat() }
             .clip(CircleShape)
-            .background(if (filled) RegentColors.PillDone else RegentColors.Track)
-            .border(1.dp, if (filled) chapter.key.copy(alpha = 0.6f) else RegentColors.Border, CircleShape)
+            .background(if (committed) RegentColors.PillDone else RegentColors.Track)
+            .border(1.dp, if (committed) chapter.key.copy(alpha = 0.6f) else RegentColors.Border, CircleShape)
             .semantics {
                 contentDescription = label
                 role = Role.Button
@@ -166,8 +191,8 @@ fun RegentSlideToSignControl(
                 .fillMaxSize()
                 .graphicsLayer {
                     transformOrigin = TransformOrigin(0f, 0.5f)
-                    scaleX = if (filled) 1f else (progress * 0.92f + 0.14f).coerceIn(0f, 1f)
-                    alpha = if (filled) 0.28f else (0.18f * progress).coerceIn(0f, 0.24f)
+                    scaleX = if (committed || effectiveLoading) 1f else (progress * 0.92f + 0.14f).coerceIn(0f, 1f)
+                    alpha = if (committed) 0.28f else (0.18f * progress).coerceIn(0f, 0.24f)
                 }
                 .background(chapter.key),
         )
@@ -177,6 +202,7 @@ fun RegentSlideToSignControl(
             text = when {
                 effectiveCompleted -> "Signed"
                 effectiveLoading -> "Submitting…"
+                committed -> "Authorizing…"
                 else -> label
             },
             style = RegentType.SemiBold,
@@ -184,7 +210,7 @@ fun RegentSlideToSignControl(
             modifier = Modifier
                 .align(Alignment.Center)
                 .graphicsLayer {
-                    alpha = if (filled) 0.95f else (1f - progress * 0.85f).coerceIn(0.15f, 1f)
+                    alpha = if (committed || effectiveLoading) 0.95f else (1f - progress * 0.85f).coerceIn(0.15f, 1f)
                 },
         )
 
@@ -193,13 +219,13 @@ fun RegentSlideToSignControl(
             modifier = Modifier
                 .padding(horizontal = 4.dp)
                 .graphicsLayer {
-                    translationX = thumbOffset.value
+                    translationX = if (committed || effectiveLoading) maxOffsetPx else thumbOffset.value
                 }
                 .size(RegentDimens.SlideThumbSize)
                 .clip(CircleShape)
                 .background(if (enabled) chapter.key else RegentColors.TextSubtle)
-                .pointerInput(enabled, effectiveCompleted, maxOffsetPx) {
-                    if (!enabled || effectiveCompleted) return@pointerInput
+                .pointerInput(enabled, effectiveCompleted, committed, maxOffsetPx) {
+                    if (!enabled || effectiveCompleted || committed) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragStart = {
                             lastDetentBucket = -1
@@ -238,15 +264,12 @@ fun RegentSlideToSignControl(
                             val currentProgress = (thumbOffset.value / maxOffsetPx).coerceIn(0f, 1f)
                             val shouldCommit = currentProgress >= 0.84f || (currentProgress >= 0.62f && peakVelocityX > 14f)
                             if (shouldCommit) {
+                                committed = true
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 scope.launch {
                                     thumbOffset.animateTo(
                                         maxOffsetPx,
                                         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-                                    )
-                                    thumbOffset.animateTo(
-                                        0f,
-                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
                                     )
                                 }
                                 onCommit()
@@ -264,7 +287,7 @@ fun RegentSlideToSignControl(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                effectiveLoading -> CircularProgressIndicator(
+                effectiveLoading || (committed && !effectiveCompleted) -> CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.dp,
                     color = RegentColors.OnAccent,
