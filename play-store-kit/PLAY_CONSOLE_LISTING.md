@@ -1,7 +1,7 @@
 # Regents Mobile — Google Play Store Listing Kit
 
 **Package ID:** `com.regentslabs.mobile`  
-**Release Artifact:** `regents-mobile-3.0.0-beta.4-arm64-release.aab` (`versionCode: 4` / `versionName: 3.0.0-beta.4`)  
+**Release Artifact:** the signed release `.aab` from `./gradlew :app:bundleRelease` (`versionCode: 6` / `versionName: 3.0.0-beta.6`)  
 **Upload Key SHA-256:** `C0:80:D0:46:0C:B8:8D:3F:F6:5B:81:19:55:75:72:93:16:03:AE:ED:52:23:85:04:9C:F2:31:CC:C1:8C:08:5A`  
 **Digital Asset Links:** `https://regents.sh/.well-known/assetlinks.json`
 
@@ -43,7 +43,7 @@ Private offline AI, Cloak Desktop companion & gasless Base USDC smart account.
 Regents is the private AI assistant, Cloak Desktop companion, and self-custodial Base USDC smart account built by Regents Labs. Run open-weight AI models offline on your Android phone with zero bytes leaving your device, link your Mac/Windows/Linux Cloak Desktop over Wi-Fi or Tailscale, and co-sign AI agent requests with biometrics.
 
 PRIVATE AI — OFFLINE FIRST
-• On-Device Gemma 3: Download quantized Gemma 3 weights directly to your phone and chat privately in Airplane Mode at $0.
+• On-Device Gemma 4: Download Gemma 4 weights directly to your phone and chat privately in Airplane Mode at $0.
 • Cloak Desktop Mesh: Pair with Regents Cloak on macOS, Windows, or Linux to stream larger local desktop models over your LAN or Tailscale with end-to-end authentication.
 • Optional Private Cloud with Privacy Shield: When you choose optional cloud models (Venice Private/TEE or Boundless), Regents' local Privacy Shield and Secret Tripwire redact emails, wallet addresses, API keys, and custom terms on-device before anything leaves your phone — and lets you inspect exact outbound payloads before sending.
 • Built for Unreliable Networks: Prompts written offline queue safely in the offline outbox so you can run them locally right away or send when back online.
@@ -123,12 +123,12 @@ Regents Mobile includes a self-custodial (non-custodial) Base blockchain smart a
    - Required or optional: **Optional**
    - Purpose: **App functionality**
 
-> **Zero hidden SDKs:** Regents Mobile contains **no Firebase SDKs**, **no Google Analytics / Crashlytics**, **no Advertising ID (`AD_ID`) permission**, and **no third-party ad SDKs**. Local AI conversations and downloaded Gemma 3 weights stay strictly on-device and are never uploaded to Regents Labs.
+> **Zero hidden SDKs:** Regents Mobile contains **no Firebase SDKs**, **no Google Analytics / Crashlytics**, **no Advertising ID (`AD_ID`) permission**, and **no third-party ad SDKs**. Local AI conversations and downloaded Gemma 4 weights stay strictly on-device and are never uploaded to Regents Labs.
 
 ### C. AI-Generated Content Policy
 - **Does your app include AI-generated content features?** **Yes**
 - **In-app reporting / flagging mechanism:** Available on every screen via the top-left `?` Help button → **Direct Feedback & Bug Report** (users can flag any AI output or bug with optional screenshot directly to `build@regents.sh` / Regents Labs feedback API).
-- **Content safeguards:** On-device Gemma 3 uses Google's instruction-tuned open weights; optional cloud providers (Venice/Boundless) enforce standard safety filters; local Privacy Shield redacts sensitive PII before optional cloud calls.
+- **Content safeguards:** On-device Gemma 4 uses Google's instruction-tuned open weights; optional cloud providers (Venice/Boundless) enforce standard safety filters; local Privacy Shield redacts sensitive PII before optional cloud calls.
 
 ### D. Other Content Declarations
 - **Ads:** **No, my app does not contain ads.**
@@ -149,7 +149,7 @@ Regents Mobile has two tiers of functionality:
 
 1. IMMEDIATE ACCESS (NO SIGN-IN REQUIRED):
 - Launch the app to open Regents Chat immediately without signing in.
-- Tap the model selector pill at the top ("Gemma 3 4B") to inspect or download on-device offline AI models.
+- Tap the model selector pill at the top ("Gemma 4 E2B") to inspect or download on-device offline AI models.
 - Tap the top-left "?" button on any screen to open contextual Help, Privacy Boundaries, Airplane Mode details, and Direct Feedback.
 - Tap "Pair Cloak Desktop" on the onboarding card to inspect the 3-step Connect Phone, Desktop & Web guide (pairing is completely optional).
 - Open Settings (gear icon from Wallet or Chat drawer) to test Universal Privacy Mode (4-shield toggle), Biometric App Lock, and Privacy Shield redaction.
@@ -169,7 +169,7 @@ PRIVACY & CUSTODY NOTE:
 
 ## 5. One-Time Post-Upload Checklist (Right After Uploading Your First AAB to Internal Testing)
 
-As soon as you upload `regents-mobile-3.0.0-beta.4-arm64-release.aab` and Play Console enrolls you in **Play App Signing**:
+As soon as you upload the signed release `.aab` and Play Console enrolls you in **Play App Signing**:
 
 1. In Google Play Console, go to **Test and release → Setup → App signing** and copy the **App signing key certificate → SHA-256 certificate fingerprint**.
 2. Add it to `regents.sh` so `https://regents.sh/.well-known/assetlinks.json` serves both Play's signing key and your upload key (no code change required):
