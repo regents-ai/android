@@ -1143,10 +1143,13 @@ class WalletStore(
                 }
                 host.syncHomeScreenWidget()
                 host.postSnackbar(
-                    if (serverConfirmed) {
-                        "Submitted ${request.parsedAmount.formattedDollars()} on Base (pending confirmation)"
-                    } else {
-                        "Broadcast on Base (${txHash.take(10)}…) — retrying server confirmation automatically"
+                    when {
+                        serverConfirmed -> "Submitted ${request.parsedAmount.formattedDollars()} on Base (pending confirmation)"
+                        // Still on record, so refresh reports it again.
+                        txHash in pendingPayments.pending(smartAcct) ->
+                            "Broadcast on Base (${txHash.take(10)}…) — retrying server confirmation automatically"
+                        // The server refused it for good; the money still left the wallet.
+                        else -> "Sent ${request.parsedAmount.formattedDollars()} USDC on Base"
                     }
                 )
             } finally {

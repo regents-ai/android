@@ -146,9 +146,11 @@ object BiometricGate {
      * The activity check and [start] run as one step on the main thread: the library silently refuses a prompt
      * once the activity has saved its state, so that prompt would never answer.
      *
-     * A prompt's answer reaches its callback only through the library's prompt screen, which is torn down with
-     * the activity, so a prompt whose activity is destroyed (rotation, a dark mode or font change, the activity
-     * finishing) may never answer. The call then ends as [Answer.Cancelled] and its prompt is closed.
+     * A prompt's answer reaches its callback through the library's prompt screen, which is torn down with the
+     * activity. Whether an answer still arrives once the activity is rebuilt (rotation, a dark mode or font
+     * change) is not proven on a device, and a turn that never ends would block every later prompt. So when the
+     * activity is destroyed for any reason the call ends as [Answer.Cancelled], its prompt is closed, and the
+     * person presses again.
      */
     private suspend fun showPrompt(activity: FragmentActivity, start: BiometricPrompt.() -> Unit): Answer =
         promptTurn.withLock {
