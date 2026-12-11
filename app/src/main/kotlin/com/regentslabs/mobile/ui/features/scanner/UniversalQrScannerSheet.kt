@@ -17,14 +17,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.FlashOff
@@ -58,6 +62,8 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import com.regentslabs.mobile.core.qr.RegentUniversalQR
+import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -83,6 +89,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun UniversalQrScannerSheet(
     onPayloadScanned: (String) -> Unit,
+    targetComputer: DiscoveredCloakService? = null,
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -98,16 +105,31 @@ fun UniversalQrScannerSheet(
         )
     }
     var torchEnabled by remember { mutableStateOf(false) }
+    var cameraUnavailable by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var manualInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val delivered = remember { AtomicBoolean(false) }
 
-    val deliverOnce: (String) -> Unit = { raw ->
+    DisposableEffect(delivered) {
+        onDispose { delivered.set(true) }
+    }
+
+    val dismiss = {
+        delivered.set(true)
+        onDismiss()
+    }
+    val deliverOnce: (String) -> Unit = deliver@{ raw ->
         val trimmed = raw.trim()
-        if (trimmed.isNotEmpty() && delivered.compareAndSet(false, true)) {
-            onPayloadScanned(trimmed)
+        if (trimmed.isEmpty() || delivered.get()) return@deliver
+        if (targetComputer != null) {
+            val invite = RegentUniversalQR.parse(trimmed) as? RegentUniversalQR.Payload.CloakPairing
+            if (invite == null || !targetComputer.matches(invite)) {
+                statusMessage = "This code doesn’t match the selected computer. Try its pairing QR."
+                return@deliver
+            }
         }
+        if (delivered.compareAndSet(false, true)) onPayloadScanned(trimmed)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -148,7 +170,7 @@ fun UniversalQrScannerSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = RegentColors.Surface,
         scrimColor = RegentColors.SheetDim,
@@ -158,10 +180,10 @@ fun UniversalQrScannerSheet(
         Column(modifier = Modifier.fillMaxWidth()) {
             RegentSheetToolbar(
                 title = "Scan QR",
-                onDismiss = onDismiss,
+                onDismiss = dismiss,
                 onOpenHelp = onOpenHelp,
                 trailing = {
-                    if (hasCameraPermission && boundCamera != null) {
+                    if (hasCameraPermission && boundCamera?.cameraInfo?.hasFlashUnit() == true) {
                         IconButton(
                             onClick = {
                                 torchEnabled = !torchEnabled
@@ -177,126 +199,136 @@ fun UniversalQrScannerSheet(
                     }
                 },
             )
+            statusMessage?.let { message ->
+                Text(
+                    text = message,
+                    style = RegentType.Caption,
+                    color = RegentColors.Warning,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(top = 4.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column {
-                    RegentSectionEyebrow(text = "Universal Scanner", accent = chapter.key)
-                    Text(
-                        text = "Sign in, pair Cloak or agents, or pay Base USDC",
-                        style = RegentType.Caption,
+                    if (targetComputer == null) {
+                        RegentSectionEyebrow(text = "Universal Scanner", accent = chapter.key)
+                        Text("Sign in, pair Cloak or agents, or pay Base USDC", style = RegentType.Caption)
+                    } else {
+                        Text(targetComputer.displayName, style = RegentType.SemiBold)
+                        Text(targetComputer.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                        Text("Scan the pairing QR on this computer, then approve in Cloak Desktop.", style = RegentType.Caption)
+                    }
+                }
+
+                if (cameraUnavailable) {
+                    Text("Camera unavailable. Choose a photo or enter a link.", style = RegentType.Caption)
+                } else if (hasCameraPermission) {
+                    CameraQrPreview(
+                        onQrDetected = deliverOnce,
+                        onCameraBound = { boundCamera = it },
+                        onUnavailable = { cameraUnavailable = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(250.dp)
+                            .clip(RoundedCornerShape(RegentDimens.InputRadius))
+                            .border(1.5.dp, chapter.key.copy(alpha = 0.55f), RoundedCornerShape(RegentDimens.InputRadius)),
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 180.dp)
+                            .clip(RoundedCornerShape(RegentDimens.InputRadius))
+                            .background(RegentColors.Bg)
+                            .border(1.dp, RegentColors.Border, RoundedCornerShape(RegentDimens.InputRadius)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = null,
+                                tint = chapter.key,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(text = "Camera access enables instant QR scanning", style = RegentType.Medium)
+                            Spacer(Modifier.height(12.dp))
+                            RegentPrimaryButton(
+                                text = "Use camera",
+                                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                                accentColor = chapter.key,
+                                contentColor = RegentColors.OnAccent,
+                            )
+                        }
+                    }
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    RegentSecondaryButton(
+                        text = "Photos",
+                        icon = Icons.Rounded.PhotoLibrary,
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                    )
+                    RegentSecondaryButton(
+                        text = "Paste",
+                        icon = Icons.Rounded.ContentPaste,
+                        onClick = {
+                            val clip = clipboard.getText()?.text?.trim().orEmpty()
+                            if (clip.isNotEmpty()) {
+                                deliverOnce(clip)
+                            } else {
+                                statusMessage = "Clipboard is empty."
+                            }
+                        },
                     )
                 }
 
-            if (hasCameraPermission) {
-                CameraQrPreview(
-                    onQrDetected = deliverOnce,
-                    onCameraBound = { boundCamera = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(250.dp)
-                        .clip(RoundedCornerShape(RegentDimens.InputRadius))
-                        .border(1.5.dp, chapter.key.copy(alpha = 0.55f), RoundedCornerShape(RegentDimens.InputRadius)),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(RegentDimens.InputRadius))
-                        .background(RegentColors.Bg)
-                        .border(1.dp, RegentColors.Border, RoundedCornerShape(RegentDimens.InputRadius)),
-                    contentAlignment = Alignment.Center,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.QrCodeScanner,
-                            contentDescription = null,
-                            tint = chapter.key,
-                            modifier = Modifier.size(34.dp),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(text = "Camera access enables instant QR scanning", style = RegentType.Medium)
-                        Spacer(Modifier.height(12.dp))
-                        RegentPrimaryButton(
-                            text = "Enable Camera",
-                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            accentColor = chapter.key,
-                            contentColor = RegentColors.OnAccent,
-                        )
-                    }
+                    OutlinedTextField(
+                        value = manualInput,
+                        onValueChange = { manualInput = it },
+                        placeholder = {
+                            Text(
+                                if (targetComputer == null) "Address, code or link" else "Cloak pairing link",
+                                style = RegentType.Caption,
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(RegentDimens.InputRadius),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = chapter.key,
+                            unfocusedBorderColor = RegentColors.Border,
+                            focusedTextColor = RegentColors.Chrome,
+                            unfocusedTextColor = RegentColors.Chrome,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    RegentPrimaryButton(
+                        text = "Go",
+                        enabled = manualInput.isNotBlank(),
+                        onClick = { deliverOnce(manualInput) },
+                        accentColor = chapter.key,
+                        contentColor = RegentColors.OnAccent,
+                    )
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RegentSecondaryButton(
-                    text = "Photo Library",
-                    icon = Icons.Rounded.PhotoLibrary,
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-                RegentSecondaryButton(
-                    text = "Paste Clipboard",
-                    icon = Icons.Rounded.ContentPaste,
-                    onClick = {
-                        val clip = clipboard.getText()?.text?.trim().orEmpty()
-                        if (clip.isNotEmpty()) {
-                            deliverOnce(clip)
-                        } else {
-                            statusMessage = "Clipboard is empty."
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = manualInput,
-                    onValueChange = { manualInput = it },
-                    placeholder = {
-                        Text(
-                            "Paste 0x address, ABCD-EFGH, cloak://, or regents.sh link",
-                            style = RegentType.Caption,
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(RegentDimens.InputRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = chapter.key,
-                        unfocusedBorderColor = RegentColors.Border,
-                        focusedTextColor = RegentColors.Chrome,
-                        unfocusedTextColor = RegentColors.Chrome,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                RegentPrimaryButton(
-                    text = "Go",
-                    enabled = manualInput.isNotBlank(),
-                    onClick = { deliverOnce(manualInput) },
-                    accentColor = chapter.key,
-                    contentColor = RegentColors.OnAccent,
-                )
-            }
-
-            statusMessage?.let { msg ->
-                Text(text = msg, style = RegentType.Caption, color = RegentColors.Warning)
-            }
             }
         }
     }
@@ -307,6 +339,7 @@ fun UniversalQrScannerSheet(
 private fun CameraQrPreview(
     onQrDetected: (String) -> Unit,
     onCameraBound: (Camera) -> Unit,
+    onUnavailable: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -341,7 +374,11 @@ private fun CameraQrPreview(
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener(
                 {
-                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
+                    if (analysisExecutor.isShutdown) return@addListener
+                    val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrElse {
+                        onUnavailable()
+                        return@addListener
+                    }
                     boundCameraProvider.value = cameraProvider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
@@ -382,7 +419,7 @@ private fun CameraQrPreview(
                             imageAnalysis,
                         )
                         onCameraBound(camera)
-                    }
+                    }.onFailure { onUnavailable() }
                 },
                 ContextCompat.getMainExecutor(ctx),
             )

@@ -99,6 +99,7 @@ sealed interface ActiveModalSheet {
     data object SignIn : ActiveModalSheet
     data object ThreadList : ActiveModalSheet
     data object UniversalScanner : ActiveModalSheet
+    data class ScanCloak(val computer: DiscoveredCloakService) : ActiveModalSheet
     data object CommandPalette : ActiveModalSheet
     data object ModelPicker : ActiveModalSheet
     data object CloakControlDeck : ActiveModalSheet

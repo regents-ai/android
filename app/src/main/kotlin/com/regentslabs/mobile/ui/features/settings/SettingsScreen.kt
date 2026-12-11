@@ -192,14 +192,15 @@ fun SettingsScreen(
                     tileRequestStatus = when (resultCode) {
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "$label pinned to Quick Settings."
                         StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "$label is already in Quick Settings."
-                        else -> "Pin cancelled — you can add $label anytime from Quick Settings edit."
+                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "You can add $label later from Quick Settings."
+                        else -> "Open Quick Settings, tap Edit and add $label."
                     }
                 }
             }.onFailure {
                 tileRequestStatus = "Add \"$label\" from Quick Settings edit."
             }
         } else {
-            tileRequestStatus = "Swipe down Quick Settings -> Edit and drag \"$label\" onto your shade."
+            tileRequestStatus = "Swipe down twice, tap Edit and drag \"$label\" onto your shade."
         }
     }
 
@@ -605,12 +606,13 @@ fun SettingsScreen(
                         value = "Highlight text in any app",
                     )
                     Spacer(Modifier.height(10.dp))
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        RegentSectionEyebrow("Quick Settings tiles", accent = chapter.key)
                         RegentSecondaryButton(
-                            text = "Pin Privacy Tile",
+                            text = "Pin Privacy",
                             onClick = {
                                 requestAddQuickSettingsTile(
                                     serviceClass = RegentsPrivacyTileService::class.java,
@@ -618,10 +620,10 @@ fun SettingsScreen(
                                     iconRes = R.drawable.ic_qs_privacy_shield,
                                 )
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         RegentSecondaryButton(
-                            text = "Pin Chat Tile",
+                            text = "Pin Chat",
                             onClick = {
                                 requestAddQuickSettingsTile(
                                     serviceClass = RegentsQuickChatTileService::class.java,
@@ -629,7 +631,7 @@ fun SettingsScreen(
                                     iconRes = R.drawable.ic_qs_regents_crown,
                                 )
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     if (tileRequestStatus != null) {

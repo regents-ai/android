@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -1347,13 +1348,12 @@ fun CloakControlDeckSheet(
     meshModels: List<CloakMeshModel> = emptyList(),
     activeRoute: InferenceRoute = InferenceRoute.ON_DEVICE,
     activeModelId: String = "",
-    discoveredServices: List<DiscoveredCloakService>,
-    isScanningLan: Boolean,
+    nearbyComputers: LazyListScope.() -> Unit,
     isBusy: Boolean,
     incomingTranscripts: List<CloakTranscript>,
     canPushActiveThread: Boolean,
-    onStartScanLan: () -> Unit,
     onPairViaQr: () -> Unit,
+    onCheckPairing: (CloakPairedDevice) -> Unit,
     onPastePairingLink: (String) -> Unit = {},
     onOpenTrioSetup: () -> Unit = {},
     onSyncWallets: () -> Unit,
@@ -1576,7 +1576,13 @@ fun CloakControlDeckSheet(
             }
 
             item {
-                if (pairedDevice != null) {
+                if (pairedDevice?.confirmed == false) {
+                    RegentCard {
+                        Text("Approve pairing on ${pairedDevice.deviceName} to finish.", style = RegentType.Medium)
+                        TextButton(onClick = { onCheckPairing(pairedDevice) }) { Text("Check again") }
+                        TextButton(onClick = onUnpair) { Text("Cancel pairing", color = RegentColors.Error) }
+                    }
+                } else if (pairedDevice != null) {
                     val platformShort = (controlStatus?.resolvedPlatform ?: pairedDevice.resolvedPlatform).shortLabel
                     RegentCard(borderColor = RegentColors.Success.copy(alpha = 0.35f)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1588,8 +1594,8 @@ fun CloakControlDeckSheet(
                                 }
                             }
                             RegentStatusPill(
-                                label = if (pairedDevice.confirmed) "$platformShort · ${pairedDevice.activeTransport}" else "Pending",
-                                color = if (pairedDevice.confirmed) RegentColors.Success else RegentColors.Warning,
+                                label = "$platformShort · ${pairedDevice.activeTransport}",
+                                color = RegentColors.Success,
                             )
                         }
                         Spacer(Modifier.height(12.dp))
@@ -1627,26 +1633,18 @@ fun CloakControlDeckSheet(
                             color = RegentColors.TextMuted,
                         )
                         Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             RegentPrimaryButton(
-                                text = "Scan Pairing QR",
+                                text = "Scan QR",
                                 icon = Icons.Rounded.QrCodeScanner,
-                                onClick = { onDismiss(); onPairViaQr() },
-                                modifier = Modifier.weight(1f),
+                                onClick = onPairViaQr,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                             RegentSecondaryButton(
-                                text = if (isScanningLan) "Scanning…" else "LAN",
-                                icon = Icons.Rounded.Refresh,
-                                onClick = onStartScanLan,
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            RegentSecondaryButton(
-                                text = "3-Step Guide",
+                                text = "Setup guide",
                                 icon = Icons.Rounded.Devices,
-                                onClick = { onDismiss(); onOpenTrioSetup() },
-                                modifier = Modifier.weight(1f),
+                                onClick = onOpenTrioSetup,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                             RegentSecondaryButton(
                                 text = "Paste Link",
@@ -1661,7 +1659,7 @@ fun CloakControlDeckSheet(
                                         onPastePairingLink(clip)
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         pasteNote?.let { note ->
@@ -1672,19 +1670,9 @@ fun CloakControlDeckSheet(
                 }
             }
 
-            if (discoveredServices.isNotEmpty()) {
-                item {
-                    RegentSectionEyebrow(text = "Discovered on local Wi-Fi", accent = RegentColors.Success)
-                }
-                items(discoveredServices, key = { it.endpointUrl }) { svc ->
-                    RegentCard {
-                        Text(text = svc.txt?.deviceName ?: svc.serviceName, style = RegentType.SemiBold)
-                        Text(text = svc.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
-                    }
-                }
-            }
+            if (pairedDevice == null) nearbyComputers()
 
-            if (pairedDevice != null && incomingTranscripts.isNotEmpty()) {
+            if (pairedDevice?.confirmed == true && incomingTranscripts.isNotEmpty()) {
                 item {
                     RegentSectionEyebrow(text = "Incoming desktop threads", accent = chapter.key)
                 }

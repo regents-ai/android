@@ -93,7 +93,7 @@ enum class RegentHelpTopic(
         tips = listOf(
             HelpTip("Master Privacy Mode", "Toggle Master Privacy Mode to engage all 4 shields at once — turning it off restores your previous custom baseline."),
             HelpTip("Local offline models", "Download Gemma 4 E2B/E4B, MiniCPM5, or Qwen 2.5 1.5B weights over Wi-Fi (with automatic metered-cellular warnings) for 100% airplane-mode inference."),
-            HelpTip("Quick Settings tiles", "Pin Instant Private Chat and Privacy Lock tiles right into Android's notification shade for 1-tap access."),
+            HelpTip("Quick Settings tiles", "Add Regents Chat to start a new chat with your current model. Add Regents Privacy to toggle Privacy Mode and see how many shields are on."),
             HelpTip("Local memory docs", "Edit USER.md and MEMORY.md locally so your assistant remembers preferences without storing them in the cloud."),
         ),
     ),

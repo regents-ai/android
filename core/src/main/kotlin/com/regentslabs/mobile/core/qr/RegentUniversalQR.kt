@@ -265,7 +265,8 @@ object RegentUniversalQR {
 
         // 1. JSON payloads (Cloak pairing, Agent pairing, Regents Auth)
         if (raw.startsWith("{") && raw.endsWith("}")) {
-            parseJson(raw)?.let { return it }
+            // Nested values can be valid JSON without being valid QR fields.
+            runCatching { parseJson(raw) }.getOrNull()?.let { return it }
         }
 
         // 2. Bare EVM 0x address
@@ -304,7 +305,7 @@ object RegentUniversalQR {
     }
 
     private fun parseJson(raw: String): Payload? {
-        val obj = runCatching { json.decodeFromString<JsonObject>(raw) }.getOrNull() ?: return null
+        val obj = json.decodeFromString<JsonObject>(raw)
         val type = obj.str("type")?.lowercase(Locale.US)
 
         // Cloak pairing JSON (supports exact iOS v2 keys `invite`, `lan`, `server`, `bonjour`, `fp` + aliases)

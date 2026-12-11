@@ -5,23 +5,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
@@ -36,7 +39,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,8 +94,9 @@ fun RegentTrioSetupCard(
     if (!shouldShow) return
 
     val connectedCount = (if (phoneReady) 1 else 0) + (if (desktopPaired) 1 else 0) + (if (webLinked) 1 else 0)
-    val nearbyName = discoveredCloakServices.firstOrNull()?.let { it.txt?.deviceName?.takeIf(String::isNotBlank) ?: it.serviceName }
+    val nearbyName = discoveredCloakServices.firstOrNull()?.displayName
     val primaryCtaTitle = when {
+        pairedCloak?.confirmed == false -> "Finish pairing"
         !desktopPaired && nearbyName != null -> "Pair $nearbyName"
         !desktopPaired -> "Pair Cloak Desktop"
         !isSignedIn -> "Sign In on Android"
@@ -285,10 +288,58 @@ private fun TrioStepPill(
     }
 }
 
-/**
- * Guided, optional 3-step setup sheet connecting Android Phone + Cloak Desktop + regents.sh Web.
- * Exact 1:1 parity with iOS Build 24 `RegentTrioConnectSheet` (`RegentTrioSetupView.swift`).
- */
+internal fun LazyListScope.nearbyComputers(
+    computers: List<DiscoveredCloakService>,
+    scanning: Boolean,
+    requested: Boolean,
+    onToggleScan: () -> Unit,
+    onSelect: (DiscoveredCloakService) -> Unit,
+) {
+    item {
+        Column {
+            TextButton(onClick = onToggleScan) {
+                Icon(Icons.Rounded.Wifi, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(when {
+                    scanning -> "Stop Wi-Fi scan"
+                    requested -> "Retry Wi-Fi scan"
+                    else -> "Find nearby computers"
+                })
+            }
+            if (requested) {
+                Text(
+                    text = when {
+                        !scanning -> "Wi-Fi scan unavailable. You can still scan a pairing QR."
+                        computers.isEmpty() -> "Looking for Cloak Desktop on this Wi-Fi network…"
+                        else -> "Choose a computer, then scan its pairing QR."
+                    },
+                    style = RegentType.Caption,
+                    color = RegentColors.TextMuted,
+                )
+            }
+        }
+    }
+    items(computers, key = { it.endpointUrl }) { computer ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                .clickable(role = Role.Button, onClickLabel = "Scan pairing QR") { onSelect(computer) }
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(text = computer.displayName, style = RegentType.SemiBold)
+                Text(text = computer.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+            }
+            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = RegentColors.Chrome)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegentTrioConnectSheet(
@@ -297,9 +348,8 @@ fun RegentTrioConnectSheet(
     hasLocalModelInstalled: Boolean,
     pairedCloak: CloakPairedDevice?,
     account: RegentsAccountSummary,
-    discoveredCloakServices: List<DiscoveredCloakService>,
+    nearbyComputers: LazyListScope.() -> Unit,
     dismissedCard: Boolean,
-    onStartLanDiscovery: () -> Unit,
     onOpenScanner: () -> Unit,
     onOpenControlDeck: () -> Unit,
     onOpenSignIn: () -> Unit,
@@ -311,12 +361,7 @@ fun RegentTrioConnectSheet(
 ) {
     val chapter = LocalRegentChapter.current
     val phoneReady = isSignedIn || hasLocalModelInstalled
-    val desktopPaired = pairedCloak?.confirmed == true
     val webLinked = account.pairedDevices.any { it.kind.equals("web", ignoreCase = true) }
-
-    LaunchedEffect(Unit) {
-        onStartLanDiscovery()
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -363,58 +408,32 @@ fun RegentTrioConnectSheet(
                             TrioStatusHeader(
                                 title = if (confirmedCloak != null) {
                                     "Paired with ${confirmedCloak.deviceName}"
+                                } else if (pairedCloak != null) {
+                                    "Waiting for ${pairedCloak.deviceName}"
                                 } else {
                                     "Not paired yet"
                                 },
                                 detail = if (confirmedCloak != null) {
                                     "Connected via ${confirmedCloak.resolvedPlatform.shortLabel} · ${confirmedCloak.activeTransport}. Stream larger desktop models, hand off chats, and co-sign with biometrics."
+                                } else if (pairedCloak != null) {
+                                    "Approve the request in Cloak Desktop to finish pairing."
                                 } else {
                                     "Run larger local models on your computer from this Android phone over Wi-Fi or Tailscale, share approved folders, and back up your .cloakvault."
                                 },
                                 connected = confirmedCloak != null,
                             )
 
-                            if (!desktopPaired) {
-                                if (discoveredCloakServices.isNotEmpty()) {
-                                    Spacer(Modifier.height(10.dp))
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        discoveredCloakServices.take(3).forEach { peer ->
-                                            val peerLabel = peer.txt?.deviceName?.takeIf(String::isNotBlank) ?: peer.serviceName
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Wifi,
-                                                    contentDescription = null,
-                                                    tint = RegentColors.Success,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Text(
-                                                    text = "Found on Wi-Fi: $peerLabel",
-                                                    style = RegentType.Medium.copy(fontSize = 13.sp),
-                                                    color = RegentColors.Chrome,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
+                            if (pairedCloak == null) {
                                 Spacer(Modifier.height(10.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     TrioNumberedStep(1, "Open Cloak on your Mac, Windows PC, or Linux desktop (regents.sh/cloak).")
                                     TrioNumberedStep(2, "Click Pair Mobile in Cloak’s top bar (or Settings → Mobile Companion) to show the QR code.")
-                                    TrioNumberedStep(3, "Tap Scan Cloak Desktop QR below, then click Allow Device on your desktop.")
+                                    TrioNumberedStep(3, "Scan the QR here, then click Allow Device on your desktop.")
                                 }
 
                                 Spacer(Modifier.height(12.dp))
                                 RegentPrimaryButton(
-                                    text = "Scan Cloak Desktop QR",
+                                    text = "Scan QR",
                                     icon = Icons.Rounded.QrCodeScanner,
                                     onClick = {
                                         onDismiss()
@@ -423,10 +442,9 @@ fun RegentTrioConnectSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     TextButton(
                                         onClick = {
@@ -446,8 +464,7 @@ fun RegentTrioConnectSheet(
                             } else {
                                 Spacer(Modifier.height(12.dp))
                                 RegentSecondaryButton(
-                                    text = "Open Control Deck",
-                                    icon = Icons.Rounded.Computer,
+                                    text = "Control Deck",
                                     onClick = {
                                         onDismiss()
                                         onOpenControlDeck()
@@ -458,6 +475,8 @@ fun RegentTrioConnectSheet(
                         }
                     }
                 }
+
+                if (pairedCloak == null) nearbyComputers()
 
                 // Step 2: regents.sh Web App
                 item {

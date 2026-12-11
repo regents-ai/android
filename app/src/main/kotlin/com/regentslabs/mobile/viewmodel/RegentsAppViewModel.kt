@@ -32,6 +32,7 @@ import com.regentslabs.mobile.core.network.FeedbackSubmissionReceipt
 import com.regentslabs.mobile.core.network.FeedbackSubmissionRequest
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.data.auth.RegentsAuthStatus
+import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.stores.AgentsStore
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
@@ -458,6 +459,24 @@ class RegentsAppViewModel(
             val policy = _uiState.value.preferences.privacyState.allowedConnectionsPolicy
             container.feedbackSubmitter.submit(request, connectionsPolicy = policy)
         }
+
+    fun handleScannerResult(scanner: ActiveModalSheet, payload: String) {
+        val current = host.state
+        if (current.activeModal != scanner || current.isAppLocked) return
+        if (scanner is ActiveModalSheet.ScanCloak && current.preferences.pairedCloakDevice != null) {
+            openModal(ActiveModalSheet.CloakControlDeck)
+        } else {
+            handleQrOrDeepLink(payload)
+        }
+    }
+
+    fun selectDiscoveredComputer(computer: DiscoveredCloakService) {
+        if (computer !in container.cloakNsdDiscovery.services.value) {
+            host.postSnackbar("Computer no longer nearby. Scan again.")
+            return
+        }
+        if (host.state.preferences.pairedCloakDevice == null) openModal(ActiveModalSheet.ScanCloak(computer))
+    }
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
     fun stopLanDiscovery() = cloakStore.stopLanDiscovery()

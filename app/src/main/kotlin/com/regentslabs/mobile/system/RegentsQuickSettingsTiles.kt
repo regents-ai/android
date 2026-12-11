@@ -2,19 +2,20 @@ package com.regentslabs.mobile.system
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.net.toUri
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import com.regentslabs.mobile.MainActivity
 import com.regentslabs.mobile.RegentsApplication
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.widget.RegentsWalletWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -24,27 +25,37 @@ import kotlinx.coroutines.launch
  */
 class RegentsPrivacyTileService : TileService() {
 
-    private var tileScope: CoroutineScope? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var listening: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
-        tileScope?.cancel()
-        tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        refreshTile()
+        listening?.cancel()
+        listening = serviceScope.launch {
+            val repository = (application as RegentsApplication).container.preferencesRepository
+            repository.preferences.collect { prefs ->
+                val privacy = prefs.privacyState
+                applyTileState(privacy.isMasterEnabled, privacy.activeCount)
+            }
+        }
     }
 
     override fun onStopListening() {
-        tileScope?.cancel()
-        tileScope = null
+        listening?.cancel()
+        listening = null
         super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 
     override fun onClick() {
         super.onClick()
         // S8: Require unlocking the device before toggling Privacy Mode from the Quick Settings shade.
         unlockAndRun {
-            val scope = tileScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { tileScope = it }
-            scope.launch {
+            serviceScope.launch {
                 val container = (application as? RegentsApplication)?.container ?: return@launch
                 // S7: Atomic updatePrivacyState so rapid consecutive switches never race.
                 val updated = container.preferencesRepository.updatePrivacyState { current ->
@@ -67,16 +78,7 @@ class RegentsPrivacyTileService : TileService() {
                     maskWidgets = updated.maskWidgets,
                     pendingApprovals = pendingCount,
                 )
-                applyTileState(isActive = updated.isMasterEnabled, activeCount = updated.activeCount)
             }
-        }
-    }
-
-    private fun refreshTile() {
-        tileScope?.launch {
-            val container = (application as? RegentsApplication)?.container ?: return@launch
-            val privacy = container.preferencesRepository.preferences.first().privacyState
-            applyTileState(isActive = privacy.isMasterEnabled, activeCount = privacy.activeCount)
         }
     }
 
@@ -84,21 +86,12 @@ class RegentsPrivacyTileService : TileService() {
         val tile = qsTile ?: return
         tile.state = if (isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = "Regents Privacy"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = when {
-                isActive -> "4/4 Shields On"
-                activeCount > 0 -> "$activeCount/4 Active"
-                else -> "Standard"
-            }
-        }
+        tile.subtitle = "$activeCount/4 shields on"
         tile.updateTile()
     }
 }
 
-/**
- * Android-exclusive Quick Settings Tile (`TileService`) for 1-tap instant private on-device
- * Regents Chat from anywhere on the phone (even offline in airplane mode or subway tunnels).
- */
+/** Opens a new chat with the user's selected model. */
 class RegentsQuickChatTileService : TileService() {
 
     override fun onStartListening() {
@@ -106,29 +99,19 @@ class RegentsQuickChatTileService : TileService() {
         qsTile?.apply {
             state = Tile.STATE_INACTIVE
             label = "Regents Chat"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                subtitle = "Private AI"
-            }
+            subtitle = "New chat"
             updateTile()
         }
     }
 
     override fun onClick() {
         super.onClick()
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("regentsmobile://chat?new=1"), this, MainActivity::class.java)
+        val intent = Intent(Intent.ACTION_VIEW, "regentsmobile://chat?new=1".toUri(), this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pending = PendingIntent.getActivity(
-                this,
-                REQUEST_CODE_QUICK_CHAT,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            startActivityAndCollapse(pending)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
-        }
+        TileServiceCompat.startActivityAndCollapse(
+            this,
+            PendingIntentActivityWrapper(this, REQUEST_CODE_QUICK_CHAT, intent, PendingIntent.FLAG_UPDATE_CURRENT, false),
+        )
     }
 
     companion object {

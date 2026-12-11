@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
@@ -55,8 +56,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -114,6 +119,7 @@ import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
 import com.regentslabs.mobile.ui.features.settings.SettingsScreen
 import com.regentslabs.mobile.ui.features.shared.RegentApprovalSheet
 import com.regentslabs.mobile.ui.features.shared.RegentTrioConnectSheet
+import com.regentslabs.mobile.ui.features.shared.nearbyComputers
 import com.regentslabs.mobile.ui.features.wallet.ConnectedVaultsSheet
 import com.regentslabs.mobile.ui.features.wallet.ReceiveUsdcSheet
 import com.regentslabs.mobile.ui.features.wallet.RegentFundingSheet
@@ -600,6 +606,26 @@ fun RegentsRootApp(
                 }
             }
 
+            val guide = state.activeModal == ActiveModalSheet.TrioSetup
+            val deck = state.activeModal == ActiveModalSheet.CloakControlDeck
+            // The guide scans automatically. The deck waits for a tap. A failed scan can be retried.
+            var scanAttempt by rememberSaveable(guide, deck) { mutableIntStateOf(if (guide) 1 else 0) }
+            if ((guide || deck) && scanAttempt > 0 && !state.isAppLocked && state.preferences.pairedCloakDevice == null) {
+                LifecycleStartEffect(viewModel, scanAttempt) {
+                    viewModel.startLanDiscovery()
+                    onStopOrDispose { viewModel.stopLanDiscovery() }
+                }
+            }
+            val nearby: LazyListScope.() -> Unit = {
+                nearbyComputers(
+                    computers = if (state.isScanningLan && scanAttempt > 0) state.discoveredCloakServices else emptyList(),
+                    scanning = state.isScanningLan,
+                    requested = scanAttempt > 0,
+                    onToggleScan = { scanAttempt = if (state.isScanningLan) 0 else scanAttempt + 1 },
+                    onSelect = viewModel::selectDiscoveredComputer,
+                )
+            }
+
             // Coordinated Single Modal Sheet Host
             when (val modal = state.activeModal) {
                 ActiveModalSheet.SignIn -> SignInSheet(
@@ -630,14 +656,14 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
-                ActiveModalSheet.UniversalScanner -> UniversalQrScannerSheet(
-                    onPayloadScanned = viewModel::handleQrOrDeepLink,
-                    onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
-                    onDismiss = {
-                        viewModel.stopLanDiscovery()
-                        viewModel.dismissModal()
-                    },
-                )
+                ActiveModalSheet.UniversalScanner, is ActiveModalSheet.ScanCloak -> if (!state.isAppLocked) key(modal) {
+                    UniversalQrScannerSheet(
+                        targetComputer = (modal as? ActiveModalSheet.ScanCloak)?.computer,
+                        onPayloadScanned = { viewModel.handleScannerResult(modal, it) },
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
+                        onDismiss = viewModel::dismissModal,
+                    )
+                }
 
                 ActiveModalSheet.CommandPalette -> RegentCommandPaletteSheet(
                     actions = buildList {
@@ -721,13 +747,12 @@ fun RegentsRootApp(
                     meshModels = state.cloakMeshModels,
                     activeRoute = state.preferences.activeRoute,
                     activeModelId = state.preferences.activeModelId,
-                    discoveredServices = state.discoveredCloakServices,
-                    isScanningLan = state.isScanningLan,
+                    nearbyComputers = nearby,
                     isBusy = state.isSubmittingAction,
                     incomingTranscripts = state.incomingCloakTranscripts,
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
-                    onStartScanLan = viewModel::startLanDiscovery,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                    onCheckPairing = viewModel.cloakStore::refreshCompanionState,
                     onPastePairingLink = viewModel::handleQrOrDeepLink,
                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                     onSyncWallets = viewModel::syncCloakWallets,
@@ -745,10 +770,7 @@ fun RegentsRootApp(
                     },
                     onUnpair = viewModel::unpairCloakDesktop,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
-                    onDismiss = {
-                        viewModel.stopLanDiscovery()
-                        viewModel.dismissModal()
-                    },
+                    onDismiss = viewModel::dismissModal,
                 )
 
                 ActiveModalSheet.InferenceInspector -> state.telemetry?.let { tel ->
@@ -849,9 +871,8 @@ fun RegentsRootApp(
                     hasLocalModelInstalled = hasLocalModelInstalled,
                     pairedCloak = state.preferences.pairedCloakDevice,
                     account = state.currentAccount,
-                    discoveredCloakServices = state.discoveredCloakServices,
+                    nearbyComputers = nearby,
                     dismissedCard = state.preferences.dismissedTrioSetupGuide,
-                    onStartLanDiscovery = viewModel::startLanDiscovery,
                     onOpenScanner = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onOpenControlDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
                     onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
@@ -864,10 +885,7 @@ fun RegentsRootApp(
                         viewModel.setDismissedTrioSetupGuide(dismissed = dismissed, notify = !dismissed)
                     },
                     onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
-                    onDismiss = {
-                        viewModel.stopLanDiscovery()
-                        viewModel.dismissModal()
-                    },
+                    onDismiss = viewModel::dismissModal,
                 )
 
                 ActiveModalSheet.AccountDetail -> RegentsAccountDetailSheet(
