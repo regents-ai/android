@@ -723,7 +723,7 @@ private fun ConnectedVaultsDrawerCard(
 
                     if (pairedCloak?.confirmed != true) {
                         Text(
-                            text = "Pair Cloak Desktop (macOS, Windows, or Linux) to monitor local wallets, control CloakDoor & idle earn, and refill over Base USDC.",
+                            text = "Pair Cloak Desktop (macOS, Windows, or Linux) to monitor local wallets, control Cloak Incognito & idle earn, and refill over Base USDC.",
                             style = RegentType.Body14.copy(fontSize = 13.sp),
                             color = RegentColors.TextMuted,
                         )
@@ -753,9 +753,9 @@ private fun ConnectedVaultsDrawerCard(
                                     )
                                     Text(
                                         text = when {
-                                            serving != null -> "${if (ctrl.appsPaused) "Apps Paused" else "CloakDoor On"} · ${serving.name} Serving"
-                                            ctrl.appsPaused -> "CloakDoor Paused"
-                                            else -> "CloakDoor Running"
+                                            serving != null -> "${if (ctrl.appsPaused) "Apps Paused" else "Cloak Incognito On"} · ${serving.name} Serving"
+                                            ctrl.appsPaused -> "Cloak Incognito Paused"
+                                            else -> "Cloak Incognito Running"
                                         },
                                         style = RegentType.MonoSmall,
                                         color = RegentColors.Chrome,
@@ -1166,9 +1166,9 @@ fun ConnectedVaultsSheet(
                 item {
                     val serving = cloakControlStatus.earn.providers.firstOrNull { it.isServing }
                     val statusText = when {
-                        serving != null -> "${if (cloakControlStatus.appsPaused) "Apps Paused" else "CloakDoor On"} · ${serving.name} Serving"
-                        cloakControlStatus.appsPaused -> "CloakDoor Paused"
-                        else -> "CloakDoor Running"
+                        serving != null -> "${if (cloakControlStatus.appsPaused) "Apps Paused" else "Cloak Incognito On"} · ${serving.name} Serving"
+                        cloakControlStatus.appsPaused -> "Cloak Incognito Paused"
+                        else -> "Cloak Incognito Running"
                     }
                     RegentCard(contentPadding = PaddingValues(12.dp)) {
                         Row(

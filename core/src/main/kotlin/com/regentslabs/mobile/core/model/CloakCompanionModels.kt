@@ -861,7 +861,7 @@ data class CloakScreenshotSearchSession(
     val results: List<CloakScreenshotResult> = emptyList(),
 )
 
-// MARK: - Cloak Companion v3: Remote Desktop Controls & Idle Earn (CloakDoor, Darkbloom/Antseed, Emergency Lock)
+// MARK: - Cloak Companion v3: Remote Desktop Controls & Idle Earn (Cloak Incognito, Darkbloom/Antseed, Emergency Lock)
 
 @Serializable
 data class CloakEarnProviderStatus(

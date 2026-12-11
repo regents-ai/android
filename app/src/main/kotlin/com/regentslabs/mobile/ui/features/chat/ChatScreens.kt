@@ -1504,7 +1504,7 @@ fun CloakControlDeckSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("CloakDoor connected apps", style = RegentType.SemiBold)
+                                Text("Cloak Incognito", style = RegentType.SemiBold)
                                 Text(
                                     text = if (controlStatus.appsPaused) {
                                         "Paused · ${controlStatus.connectedAppCount} apps blocked"

@@ -75,12 +75,12 @@ enum class RegentHelpTopic(
     CONTROL_DECK(
         screenTitle = "Control Deck",
         activeViewTag = "Android · Control Deck",
-        summary = "Inspect device RAM and thermal telemetry, switch paired Cloak Desktop models, control CloakDoor apps and idle earn, and hand off chat threads.",
+        summary = "Inspect device RAM and thermal telemetry, switch paired Cloak Desktop models, control Cloak Incognito apps and idle earn, and hand off chat threads.",
         privacyNote = "Desktop communication runs LAN-first or over your private Tailscale tailnet with mutual HMAC authentication — never proxied through third-party clouds.",
         offlineNote = "Airplane Mode: Local device telemetry works offline; paired Cloak Desktop actions work over local Wi-Fi without internet.",
         tips = listOf(
             HelpTip("Desktop mesh models", "Refresh and pick any model installed on your Mac, Windows, or Linux Cloak Desktop directly from Android."),
-            HelpTip("Remote safety controls", "Pause CloakDoor connected apps, stop idle earn, or lock your desktop to Local Only in one tap."),
+            HelpTip("Remote safety controls", "Pause Cloak Incognito connected apps, stop idle earn, or lock your desktop to Local Only in one tap."),
             HelpTip("Push & pull threads", "Hand off your active mobile thread to desktop or pull desktop transcripts onto Android over encrypted LAN."),
         ),
     ),

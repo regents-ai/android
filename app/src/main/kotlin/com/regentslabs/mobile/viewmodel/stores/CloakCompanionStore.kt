@@ -213,13 +213,13 @@ class CloakCompanionStore(
                         applyControlStatus(device, status, gen)
                         // C6: Verify desktop actually applied the requested pause state before reporting success.
                         if (status.appsPaused == paused) {
-                            host.postSnackbar(if (paused) "Paused CloakDoor apps on ${device.deviceName}" else "Resumed CloakDoor apps on ${device.deviceName}")
+                            host.postSnackbar(if (paused) "Paused Cloak Incognito apps on ${device.deviceName}" else "Resumed Cloak Incognito apps on ${device.deviceName}")
                         } else {
                             host.postSnackbar("Cloak Desktop did not confirm apps ${if (paused) "pause" else "resume"} — check desktop.")
                         }
                     }
                     .onFailure { err ->
-                        host.postSnackbar("CloakDoor toggle failed: ${err.message}")
+                        host.postSnackbar("Could not update Cloak Incognito: ${err.message}")
                     }
             } finally {
                 host.endAction()
