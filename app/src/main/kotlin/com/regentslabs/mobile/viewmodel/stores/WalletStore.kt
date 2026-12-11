@@ -72,7 +72,7 @@ class WalletStore(
         val lockRequired = prefs.biometricAppLockEnabled ||
             prefs.privacyState.isMasterEnabled ||
             prefs.privacyState.appSwitcherCurtain
-        if (!lockRequired || lastBackgroundTimestampMs == 0L) return
+        if (!lockRequired || lastBackgroundTimestampMs == 0L || !BiometricGate.isAvailable(host.container.application)) return
         val elapsed = System.currentTimeMillis() - lastBackgroundTimestampMs
         if (elapsed >= RegentUniversalPrivacyMode.BACKGROUND_LOCK_GRACE_MS) {
             host.updateState { it.copy(isAppLocked = true) }
