@@ -19,7 +19,7 @@ Operating rules and engineering guardrails for coding agents working in this rep
 
 ## 3. Build, Signing & R8 Rules
 
-- **Toolchain:** JDK 21, Gradle `9.9.3`, AGP `9.5.3`, Kotlin `2.3.21`, `minSdk 28`, `compileSdk 37.2`, `targetSdk 36`.
+- **Toolchain:** JDK 21, Gradle `9.9.3`, AGP `9.5.3`, Kotlin `2.3.21`, `minSdk 30` (Android 11 is the oldest supported version), `compileSdk 37.2`, `targetSdk 36`.
 - **Standard Verification Commands:**
   ```bash
   ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
