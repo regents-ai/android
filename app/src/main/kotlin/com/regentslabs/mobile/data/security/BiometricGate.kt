@@ -18,7 +18,8 @@ import kotlin.coroutines.resume
  *
  * Callers take turns: the device shows one prompt at a time and androidx.biometric keeps one result
  * callback per activity, so a prompt started while another is up would take over that one's answer.
- * Each prompt is posted to the main thread, so the previous prompt's screen is removed before it shows.
+ * Each prompt is posted to the main thread, so a prompt that answered has had its screen removed before the
+ * next one shows.
  */
 object BiometricGate {
 
@@ -146,11 +147,11 @@ object BiometricGate {
      * The activity check and [start] run as one step on the main thread: the library silently refuses a prompt
      * once the activity has saved its state, so that prompt would never answer.
      *
-     * A prompt's answer reaches its callback through the library's prompt screen, which is torn down with the
-     * activity. Whether an answer still arrives once the activity is rebuilt (rotation, a dark mode or font
-     * change) is not proven on a device, and a turn that never ends would block every later prompt. So when the
-     * activity is destroyed for any reason the call ends as [Answer.Cancelled], its prompt is closed, and the
-     * person presses again.
+     * When the activity is destroyed for any reason the call ends as [Answer.Cancelled], its prompt is closed and
+     * the person presses again. The library is built to carry an answer across a rebuilt activity (rotation, a
+     * dark mode or font change), but that is not proven on a device, and a turn that never ended would block
+     * every later prompt, the app-unlock prompt included. Until the system confirms that close, the library
+     * still counts the old prompt as showing: a press made in that instant ends as cancelled without a prompt.
      */
     private suspend fun showPrompt(activity: FragmentActivity, start: BiometricPrompt.() -> Unit): Answer =
         promptTurn.withLock {

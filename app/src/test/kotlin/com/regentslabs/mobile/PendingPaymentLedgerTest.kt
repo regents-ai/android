@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.CancellationException
 
 class PendingPaymentLedgerTest {
 
@@ -67,6 +68,8 @@ class PendingPaymentLedgerTest {
         ledger.settle("0xfirst", refusal(403, "WalletSignInEnded"), signedIn = alice)
         ledger.settle("0xfirst", Result.failure<Unit>(RegentsApiException(statusCode = 500, message = "no code")), signedIn = alice)
         ledger.settle("0xfirst", Result.failure<Unit>(IOException("offline")), signedIn = alice)
+        // A report cut short by cancellation says nothing about the payment.
+        ledger.settle("0xfirst", Result.failure<Unit>(CancellationException("stopped")), signedIn = alice)
 
         assertEquals(mapOf("0xfirst" to "req_1"), ledger.pending(alice))
         assertEquals("0xfirst", ledger.newestTxHash("req_1", alice))

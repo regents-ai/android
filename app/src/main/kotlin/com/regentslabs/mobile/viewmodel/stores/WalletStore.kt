@@ -665,7 +665,8 @@ class WalletStore(
             return
         }
         val actionKey = "ramp_start:${direction.wire}:${amount.microUnits}"
-        // Cash-out keeps this repeat-press guard: the server keeps one transfer per sale, and a second is an open decision.
+        // One start per direction and amount at a time. It opens the hosted checkout and signs nothing: the wallet
+        // press of a cash-out is signOfframpTransfer.
         if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
             host.beginAction()
@@ -1148,8 +1149,8 @@ class WalletStore(
                         // Still on record, so refresh reports it again.
                         txHash in pendingPayments.pending(smartAcct) ->
                             "Broadcast on Base (${txHash.take(10)}…) — retrying server confirmation automatically"
-                        // The server refused it for good; the money still left the wallet.
-                        else -> "Sent ${request.parsedAmount.formattedDollars()} USDC on Base"
+                        // The server refused it for good (a reverted payment gets this answer too), so nothing retries.
+                        else -> "Broadcast on Base (${txHash.take(10)}…)"
                     }
                 )
             } finally {
