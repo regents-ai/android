@@ -405,22 +405,24 @@ class WalletStore(
                     }
                 }
                 val requestsJob = async {
-                    // Report each payment the server has not taken yet, on its own, before merging the server list.
-                    val pending = pendingPayments.pending()
+                    // Report each of the signed-in wallet's payments the server has not taken yet, on its own,
+                    // before merging the server list.
+                    val payer = host.container.authManager.embeddedWalletAddress()
+                    val pending = payer?.let(pendingPayments::pending).orEmpty()
                     if (pending.isNotEmpty()) {
                         val walletToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
                         if (!walletToken.isNullOrBlank()) {
                             pending.forEach { (txHash, reqId) ->
-                                pendingPayments.settle(
-                                    txHash,
-                                    runCatching { host.container.apiClient.confirmPaymentRequestPaid(reqId, txHash, walletToken) },
-                                )
+                                val answer = runCatching {
+                                    host.container.apiClient.confirmPaymentRequestPaid(reqId, txHash, walletToken)
+                                }
+                                pendingPayments.settle(txHash, answer, signedIn = host.container.authManager.embeddedWalletAddress())
                             }
                         }
                     }
                     runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
                         val reconciled = reqs.map { r ->
-                            val localHash = pendingPayments.newestTxHash(r.id)
+                            val localHash = payer?.let { pendingPayments.newestTxHash(r.id, it) }
                             if (localHash != null && r.isWaiting) r.copy(status = "submitted", txHash = localHash) else r
                         }
                         host.updateState { it.copy(paymentRequests = reconciled) }
@@ -1103,13 +1105,13 @@ class WalletStore(
                         return@launch
                     }
                     // Kept until the server takes or refuses this exact payment; refresh reports it again until then.
-                    pendingPayments.record(txHash = hash, requestId = request.id)
+                    pendingPayments.record(txHash = hash, requestId = request.id, payer = smartAcct)
                     val walletAccessToken = runCatching { host.container.apiClient.createCdpToken() }.getOrNull()
                     if (!walletAccessToken.isNullOrBlank()) {
                         val answer = runCatching {
                             host.container.apiClient.confirmPaymentRequestPaid(request.id, hash, walletAccessToken)
                         }
-                        pendingPayments.settle(hash, answer)
+                        pendingPayments.settle(hash, answer, signedIn = host.container.authManager.embeddedWalletAddress())
                         serverConfirmed = answer.isSuccess
                     }
                     hash
