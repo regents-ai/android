@@ -51,9 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew :core:test :app:testDebugUnitTest :app:bundleRelease --stacktrace
-          VERIFY_OUT="$(jarsigner -verify -verbose -certs app/build/outputs/bundle/release/app-release.aab)"
-          printf '%s\n' "$VERIFY_OUT" | grep -q "jar verified."
-          printf '%s\n' "$VERIFY_OUT" | grep -E "jar verified|CN=Regents" | head -n 5
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab | grep -Fx "jar verified."
 
       - name: Shred temporary keystore
         if: always()
