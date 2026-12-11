@@ -41,7 +41,7 @@ import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Owns Privy/local auth sessions, biometric app lock, Base USDC smart account & linked vaults,
@@ -55,8 +55,8 @@ class WalletStore(
     private val onAppUnlocked: () -> Unit = {},
 ) {
     private var lastBackgroundTimestampMs: Long = 0L
-    // Counts money actions still running so progress shows until the last one ends. Never blocks a press.
-    private val runningWalletActions = AtomicInteger()
+    // R1: Per-action deduplication set instead of a single shared busy flag that drops unrelated money presses.
+    private val inFlightActionKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     // T5 & T6: Track broadcast tx hashes whose server confirmation failed so refresh never resurrects them for double-payment.
     private val pendingPaymentConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -550,16 +550,6 @@ class WalletStore(
 
     // --- Transfers, Cloak Refill, Ramps & Venice x402 ---
 
-    private fun walletActionStarted() {
-        runningWalletActions.incrementAndGet()
-        host.updateState { it.copy(isSubmittingAction = true) }
-    }
-
-    private fun walletActionEnded() {
-        val stillRunning = runningWalletActions.decrementAndGet() > 0
-        host.updateState { it.copy(isSubmittingAction = stillRunning) }
-    }
-
     fun openCloakRefill(target: CloakRefillTarget) {
         host.emitEffect(RegentsUiEffect.SwitchTab(1))
         host.openModal(ActiveModalSheet.Transfer(RegentTransferMode.CloakRefill(target)))
@@ -576,8 +566,10 @@ class WalletStore(
             host.openModal(ActiveModalSheet.SignIn)
             return
         }
+        val actionKey = "send:${recipient.canonical}:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            walletActionStarted()
+            host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 if (!amount.isPositive) {
                     host.postSnackbar("Transfer amount must be positive.")
@@ -665,7 +657,8 @@ class WalletStore(
                     host.postSnackbar("Send failed: ${err.message}")
                 }
             } finally {
-                walletActionEnded()
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -676,8 +669,10 @@ class WalletStore(
             host.openModal(ActiveModalSheet.SignIn)
             return
         }
+        val actionKey = "ramp_start:${direction.wire}:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            walletActionStarted()
+            host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 val walletAddr = if (host.state.isPreviewSession) {
                     EvmAddress.parse(host.state.smartAccountAddress)
@@ -753,7 +748,8 @@ class WalletStore(
                     checkoutUrl?.let { host.emitEffect(RegentsUiEffect.OpenCustomTab(it)) }
                 }
             } finally {
-                walletActionEnded()
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -769,8 +765,10 @@ class WalletStore(
             host.openModal(ActiveModalSheet.SignIn)
             return
         }
+        val actionKey = "ramp_sign:${ramp.id}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            walletActionStarted()
+            host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 val walletAddr = if (host.state.isPreviewSession) {
                     EvmAddress.parse(host.state.smartAccountAddress)
@@ -874,7 +872,8 @@ class WalletStore(
                     }
                 )
             } finally {
-                walletActionEnded()
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -911,8 +910,10 @@ class WalletStore(
             host.openModal(ActiveModalSheet.SignIn)
             return
         }
+        val actionKey = "venice_topup:${amount.microUnits}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            walletActionStarted()
+            host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 if (!amount.isPositive) {
                     host.postSnackbar("Top-up amount must be positive.")
@@ -987,7 +988,8 @@ class WalletStore(
                     host.postSnackbar("Venice x402 top-up failed: ${err.message}")
                 }
             } finally {
-                walletActionEnded()
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
@@ -1027,8 +1029,10 @@ class WalletStore(
             host.openModal(ActiveModalSheet.SignIn)
             return
         }
+        val actionKey = "approve_req:${request.id}"
+        if (!inFlightActionKeys.add(actionKey)) return
         host.scope.launch {
-            walletActionStarted()
+            host.updateState { it.copy(isSubmittingAction = true) }
             try {
                 // Global pause & threshold always fail closed even if an agent-specific policy exists (T14).
                 val globalDecision = RegentSpendPolicy.evaluateOptional(host.state.globalSpendPolicy, request.parsedAmount)
@@ -1153,7 +1157,8 @@ class WalletStore(
                     }
                 )
             } finally {
-                walletActionEnded()
+                inFlightActionKeys.remove(actionKey)
+                host.updateState { it.copy(isSubmittingAction = inFlightActionKeys.isNotEmpty()) }
             }
         }
     }
