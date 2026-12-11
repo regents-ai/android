@@ -264,23 +264,11 @@ fun SettingsScreen(
                     if (privacyState.isMasterEnabled) {
                         YukonMineralCard(
                             tone = YukonTileTone.DEEP_AMETHYST,
+                            modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(14.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Privacy Shield · Active", style = RegentType.EyebrowSmall, color = RegentColors.MineralInkSecondary)
-                                    Text("All 4 privacy shields engaged", style = RegentType.SemiBold, color = RegentColors.MineralInkPrimary)
-                                }
-                                Text(
-                                    text = privacyState.statusSummary,
-                                    style = RegentType.MonoSmall,
-                                    color = RegentColors.MineralInkPrimary,
-                                )
-                            }
+                            Text("Privacy Shield", style = RegentType.EyebrowSmall, color = RegentColors.MineralInkSecondary)
+                            Text(privacyState.statusSummary, style = RegentType.SemiBold, color = RegentColors.MineralInkPrimary)
                         }
                     }
                     RegentCard(

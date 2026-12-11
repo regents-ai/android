@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +75,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -81,6 +84,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
@@ -158,7 +162,7 @@ fun RegentHelpButton(
 
 /**
  * Consistent modal sheet top toolbar matching iOS Build 24:
- * Leading `Close` + compact `?` help button, centered nav title, optional trailing action.
+ * Leading `Close`, compact `?` outside Help itself, centered title and optional trailing action.
  * Automatically resolves the active Compose Dialog [Window] so screenshots capture the
  * sheet itself rather than the dimmed screen behind it.
  */
@@ -166,46 +170,55 @@ fun RegentHelpButton(
 fun RegentSheetToolbar(
     title: String,
     onDismiss: () -> Unit,
-    onOpenHelp: () -> Unit,
+    onOpenHelp: (() -> Unit)?,
     dismissLabel: String = "Close",
     dismissEnabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val localView = LocalView.current
-    Box(
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 4.dp),
-    ) {
-        Row(
-            modifier = Modifier.align(Alignment.CenterStart),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onDismiss, enabled = dismissEnabled) {
-                Text(
-                    text = dismissLabel,
-                    style = RegentType.Medium,
-                    color = RegentColors.Chrome,
-                )
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss, enabled = dismissEnabled) {
+                    Text(
+                        text = dismissLabel,
+                        style = RegentType.Medium,
+                        color = RegentColors.Chrome,
+                    )
+                }
+                if (onOpenHelp != null) {
+                    RegentHelpButton(
+                        onClick = {
+                            ActiveHelpWindowCapture.setOverrideWindow(resolveDialogWindow(localView))
+                            onOpenHelp()
+                        },
+                    )
+                }
             }
-            RegentHelpButton(
-                onClick = {
-                    ActiveHelpWindowCapture.setOverrideWindow(resolveDialogWindow(localView))
-                    onOpenHelp()
-                },
+            Text(
+                text = title,
+                style = RegentType.NavTitle,
+                color = RegentColors.Chrome,
+                textAlign = TextAlign.Center,
             )
-        }
-        Text(
-            text = title,
-            style = RegentType.NavTitle,
-            color = RegentColors.Chrome,
-            maxLines = 1,
-            modifier = Modifier.align(Alignment.Center),
-        )
-        if (trailing != null) {
-            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
-                trailing()
-            }
+            Box { trailing?.invoke() }
+        },
+    ) { children, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val (start, heading, end) = children.map { it.measure(loose) }
+        val width = constraints.maxWidth
+        val titleX = (width - heading.width) / 2
+        // Keep the title centered, on its own line if it would cover either control.
+        val stacked = titleX < maxOf(start.width, end.width)
+        val controlsHeight = maxOf(start.height, end.height)
+        val rowHeight = if (stacked) controlsHeight else maxOf(controlsHeight, heading.height)
+        layout(width, if (stacked) rowHeight + heading.height else rowHeight) {
+            start.placeRelative(0, (rowHeight - start.height) / 2)
+            heading.placeRelative(titleX, if (stacked) rowHeight else (rowHeight - heading.height) / 2)
+            end.placeRelative(width - end.width, (rowHeight - end.height) / 2)
         }
     }
 }
@@ -416,7 +429,7 @@ fun HelpAndFeedbackSheet(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
+    val feedbackCard = remember { BringIntoViewRequester() }
 
     val screenThumb = remember(initialScreenPng) {
         initialScreenPng?.let { bytes ->
@@ -515,35 +528,26 @@ fun HelpAndFeedbackSheet(
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
-                // Sheet top toolbar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    TextButton(onClick = onDismiss, enabled = !isSending) {
-                        Text("Close", style = RegentType.Medium, color = RegentColors.Chrome)
-                    }
-                    Text(
-                        text = "Help & Feedback",
-                        style = RegentType.NavTitle,
-                        color = RegentColors.Chrome,
-                    )
-                    TextButton(
-                        onClick = {
-                            scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
-                        },
-                    ) {
-                        Text("Feedback ↓", style = RegentType.Medium, color = chapter.key)
-                    }
-                }
+                RegentSheetToolbar(
+                    title = "Help & Feedback",
+                    onDismiss = onDismiss,
+                    dismissEnabled = !isSending,
+                    onOpenHelp = null,
+                    trailing = {
+                        TextButton(
+                            onClick = {
+                                scope.launch { feedbackCard.bringIntoView() }
+                            },
+                        ) {
+                            Text("Feedback ↓", style = RegentType.Medium, color = chapter.key)
+                        }
+                    },
+                )
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(scrollState)
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 20.dp)
                         .padding(top = 6.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -692,7 +696,7 @@ fun HelpAndFeedbackSheet(
                     )
 
                     // Message composer
-                    RegentCard {
+                    RegentCard(modifier = Modifier.bringIntoViewRequester(feedbackCard)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
