@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.R
@@ -650,7 +651,7 @@ internal fun LocalModelControls(
             else -> state.statusLabel
         }
         if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0) {
-            Text(status, style = RegentType.Caption, color = if (state.failure == null) RegentColors.Prose else RegentColors.Error)
+            Text(status, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = if (state.failure == null) RegentColors.Prose else RegentColors.Error)
         }
         if (!state.installed && state.progress > 0f) {
             LinearProgressIndicator(
@@ -661,7 +662,7 @@ internal fun LocalModelControls(
             )
         }
         if (!state.downloading && restriction != null) {
-            Text(restriction, style = RegentType.Caption, color = RegentColors.TextMuted)
+            Text(restriction, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.downloading || state.waitingForWifi) {
@@ -688,7 +689,7 @@ internal fun LocalModelControls(
             }
         }
         if (!state.installed && source != null) {
-            Text(source, color = chapter.key, style = RegentType.MonoSmall, modifier = Modifier.clickable { onOpenUrl(source) })
+            Text(source, color = chapter.key, style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr), modifier = Modifier.clickable { onOpenUrl(source) })
         }
     }
 }

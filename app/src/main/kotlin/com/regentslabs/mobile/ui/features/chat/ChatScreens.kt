@@ -73,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,9 +88,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1274,7 +1280,11 @@ fun ModelPickerSheet(
                         ) {
                             Text(text = route.displayName, style = RegentType.SectionHeader, color = chapter.key)
                             val badge = when (route) {
-                                InferenceRoute.CLOAK_DESKTOP -> if (pairedCloak != null) "Paired" else "Pair in Cloak Deck"
+                                InferenceRoute.CLOAK_DESKTOP -> when (pairedCloak?.confirmed) {
+                                    true -> "Paired"
+                                    false -> "Awaiting approval"
+                                    null -> "Pair in Control Deck"
+                                }
                                 InferenceRoute.ON_DEVICE -> when {
                                     telemetry.totalRamGb >= 14.2 -> "16GB+ Flagship"
                                     telemetry.totalRamGb >= 10.5 -> "12GB+ Ready"
@@ -1282,22 +1292,30 @@ fun ModelPickerSheet(
                                     telemetry.totalRamGb >= 3.5 -> "4GB Compact"
                                     else -> "Low RAM"
                                 }
-                                InferenceRoute.VENICE_TEE -> if (veniceConfigured) "API / x402 Ready" else "Wallet x402 / Key"
-                                InferenceRoute.BOUNDLESS_MPP -> "Gateway Ready"
+                                InferenceRoute.VENICE_TEE -> if (veniceConfigured) "API key saved" else "Wallet x402 / Key"
+                                InferenceRoute.BOUNDLESS_MPP -> "MPP gateway"
                             }
-                            RegentStatusPill(label = badge, color = RegentColors.TextMuted)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                RegentStatusPill(label = badge, color = RegentColors.TextMuted)
+                            }
                         }
                     }
 
                     items(routeModels, key = { "${it.route}_${it.id}" }) { model ->
-                        val selected = model.route == activeRoute && model.id == activeModelId
+                        val isSelected = model.route == activeRoute && model.id == activeModelId
                         RegentCard(
-                            containerColor = if (selected) chapter.keyTintFill else RegentColors.Surface,
-                            borderColor = if (selected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
+                            modifier = Modifier.semantics { selected = isSelected },
+                            containerColor = if (isSelected) chapter.keyTintFill else RegentColors.Surface,
+                            borderColor = if (isSelected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
                             onClick = { onSelect(model.route, model.id); onDismiss() },
                         ) {
-                            Text(text = model.displayName, style = RegentType.SemiBold)
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(text = model.displayName, style = RegentType.SemiBold.copy(textDirection = TextDirection.Content))
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (isSelected) RegentStatusPill(label = "Selected", color = chapter.key)
                                 if (model.isRecommended && model.route != InferenceRoute.ON_DEVICE) {
                                     RegentStatusPill(label = "Recommended", color = chapter.key)
                                 }
@@ -1311,17 +1329,19 @@ fun ModelPickerSheet(
                                     }
                                     val meetsTier = telemetry.totalRamGb >= minRamGb &&
                                         (minRamGb < DeviceTelemetry.MIN_ON_DEVICE_RAM_GB || telemetry.meetsLocalModelRamGate)
-                                    RegentStatusPill(
-                                        label = "$tierLabel tier",
-                                        color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
-                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentStatusPill(
+                                            label = "$tierLabel tier",
+                                            color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
+                                        )
+                                    }
                                 } else if (model.isTeePrivate) {
                                     RegentStatusPill(label = model.privacyTier, color = RegentColors.Success)
                                 }
                             }
                             if (model.description.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text(text = model.description, style = RegentType.Caption)
+                                Text(text = model.description, style = RegentType.Caption.copy(textDirection = TextDirection.Content))
                             }
                             Spacer(Modifier.height(4.dp))
                             val pricing = if (model.inputUsdPerMillion != null && model.outputUsdPerMillion != null) {
@@ -1339,7 +1359,7 @@ fun ModelPickerSheet(
                                 text = "Context: ${model.contextWindow / 1024}K" +
                                     (model.sizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "") +
                                     capabilities + pricing,
-                                style = RegentType.MonoSmall,
+                                style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content),
                                 color = RegentColors.TextSubtle,
                             )
                             if (model.route == InferenceRoute.ON_DEVICE) modelControls(model.id)

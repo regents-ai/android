@@ -86,6 +86,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogWindowProvider
@@ -563,7 +564,7 @@ fun HelpAndFeedbackSheet(
                         )
                         Text(
                             text = topic.summary,
-                            style = RegentType.Body14,
+                            style = RegentType.Body14.copy(textDirection = TextDirection.Content),
                             color = RegentColors.Prose,
                         )
                     }
@@ -589,7 +590,7 @@ fun HelpAndFeedbackSheet(
                                 )
                                 Text(
                                     text = topic.privacyNote,
-                                    style = RegentType.Caption,
+                                    style = RegentType.Caption.copy(textDirection = TextDirection.Content),
                                     color = RegentColors.Prose,
                                 )
                             }
@@ -613,7 +614,7 @@ fun HelpAndFeedbackSheet(
                             )
                             Text(
                                 text = tip.detail,
-                                style = RegentType.Body14,
+                                style = RegentType.Body14.copy(textDirection = TextDirection.Content),
                                 color = RegentColors.TextMuted,
                             )
                         }
@@ -635,7 +636,7 @@ fun HelpAndFeedbackSheet(
                             )
                             Text(
                                 text = topic.offlineNote,
-                                style = RegentType.Caption,
+                                style = RegentType.Caption.copy(textDirection = TextDirection.Content),
                                 color = RegentColors.TextMuted,
                             )
                         }

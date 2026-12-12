@@ -100,13 +100,13 @@ enum class RegentHelpTopic(
     MODEL_PICKER(
         screenTitle = "Models",
         activeViewTag = "Android · Model Picker",
-        summary = "Switch between On-Device Gemma 4 / MiniCPM5 / Qwen 2.5 (offline), paired Cloak Desktop models, Venice Private/TEE, and Boundless MPP.",
-        privacyNote = "Local routes never touch the internet; cloud routes honor Privacy Shield redaction and Secret Tripwire protection.",
-        offlineNote = "Airplane Mode: On-device Gemma 4 runs with zero internet once downloaded; LAN Cloak works on local Wi-Fi without internet.",
+        summary = "Tap a model to select it for Chat. The selected model appears first. Download saves the model without changing your selection.",
+        privacyNote = "On-device models run on your phone. Cloak Desktop uses your paired computer. Venice and Boundless process requests in the cloud.",
+        offlineNote = "Download a compatible model before going offline. Use Check files to verify it on your phone.",
         tips = listOf(
-            HelpTip("On-Device Offline", "Runs directly on Android with LiteRT-LM once downloaded — zero internet required."),
-            HelpTip("Paired Cloak Desktop", "Stream larger local models (Qwen, Llama, MLX/llama.cpp) from your paired computer over Wi-Fi or Tailscale."),
-            HelpTip("Venice & Boundless", "Private/TEE cloud inference guarded by Pre-Send Privacy Shield and optional Review Before Send."),
+            HelpTip("On-device models", "Choose Nanbeige 4.3 3B, Gemma 4 E2B or E4B, MiniCPM5 15B-A2.5B, or Qwen 2.5 1.5B. Check the RAM tier before downloading."),
+            HelpTip("Reasoning", "Models marked Think enable reasoning automatically. Tap Reasoning on a reply to see it when available."),
+            HelpTip("Cloak Desktop", "Open Control Deck from the Chat menu to pair a computer over Wi-Fi or Tailscale."),
         ),
     ),
     GUARDIAN_VAULT(
