@@ -85,13 +85,17 @@ import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.debug.DebugUiStressToggleBar
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
+import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
 import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentBackdropStyle
+import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentCommandPaletteSheet
 import com.regentslabs.mobile.ui.components.RegentPrivacyCurtain
 import com.regentslabs.mobile.ui.features.agents.AddAgentAddressSheet
@@ -116,6 +120,7 @@ import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.features.help.captureWindowScreenshot
 import com.regentslabs.mobile.ui.features.requests.RequestsTabScreen
 import com.regentslabs.mobile.ui.features.scanner.UniversalQrScannerSheet
+import com.regentslabs.mobile.ui.features.settings.LocalModelControls
 import com.regentslabs.mobile.ui.features.settings.SettingsScreen
 import com.regentslabs.mobile.ui.features.shared.RegentApprovalSheet
 import com.regentslabs.mobile.ui.features.shared.RegentTrioConnectSheet
@@ -214,6 +219,33 @@ fun RegentsRootApp(
 
     val hasLocalModelInstalled = remember(state.localModelStates) {
         state.localModelStates.any { it.installed }
+    }
+
+    val pendingModel = state.localModelStates.firstOrNull { it.downloading || it.waitingForWifi }
+    val selectedModel = state.localModelStates.firstOrNull {
+        state.preferences.activeRoute == InferenceRoute.ON_DEVICE && it.modelId == state.preferences.activeModelId
+    }
+    val deckModel = pendingModel ?: selectedModel ?: state.localModelStates.firstOrNull { it.failure != null }
+        ?: state.localModelStates.firstOrNull { it.installed } ?: state.localModelStates.firstOrNull()
+    val modelControls: @Composable (String) -> Unit = { id ->
+        val transfer = state.localModelStates.firstOrNull { it.modelId == id }
+        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == id }
+        val hardware = state.telemetry
+        if (transfer != null && descriptor != null && hardware != null) {
+            LocalModelControls(
+                descriptor = descriptor,
+                state = transfer,
+                network = state.networkStatus,
+                localOnly = state.preferences.privacyState.cloakLocalOnly,
+                totalRamGb = hardware.totalRamGb,
+                otherTransfer = pendingModel != null && pendingModel.modelId != id,
+                onDownload = viewModel::downloadLocalModel,
+                onWait = viewModel::waitForWifiModelDownload,
+                onCancel = viewModel::cancelLocalModelDownload,
+                onCheck = viewModel::checkLocalModel,
+                onOpenUrl = viewModel::openExternalUrl,
+            )
+        }
     }
 
     val backdropStyle = when {
@@ -348,6 +380,16 @@ fun RegentsRootApp(
                                         activeRoute = state.preferences.activeRoute,
                                         activeModelId = state.preferences.activeModelId,
                                         activeModelName = activeModelName,
+                                        modelStatus = selectedModel?.takeIf { !it.installed }?.let { transfer ->
+                                            val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
+                                            if ((state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model)) {
+                                                when {
+                                                    transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
+                                                    transfer.failure != null -> "Download failed · Retry in Models"
+                                                    else -> "Manage in Models"
+                                                }
+                                            } else null
+                                        },
                                         availableRamGb = state.telemetry?.availableRamGb,
                                         hasLocalMemory = state.userMdContent.isNotBlank() || state.memoryMdContent.isNotBlank(),
                                         privacyShieldEnabled = state.preferences.privacyShieldEnabled,
@@ -526,9 +568,7 @@ fun RegentsRootApp(
                                     onSaveLocalMemory = viewModel::saveLocalMemoryDoc,
                                     onSaveVeniceKey = viewModel::saveVeniceApiKey,
                                     onSaveBoundlessConfig = viewModel::saveBoundlessConfig,
-                                    onDownloadLocalModel = viewModel::downloadLocalModel,
-                                    onWaitForWifiModelDownload = viewModel::waitForWifiModelDownload,
-                                    onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
+                                    modelControls = modelControls,
                                     onDeleteLocalModel = viewModel::deleteLocalModel,
                                     onClearDiagnostics = viewModel::clearExitDiagnostics,
                                     onOpenGuardian = {
@@ -706,6 +746,7 @@ fun RegentsRootApp(
 
                 ActiveModalSheet.ModelPicker -> state.telemetry?.let { tel ->
                     ModelPickerSheet(
+                        modelControls = modelControls,
                         models = state.availableModels,
                         activeRoute = state.preferences.activeRoute,
                         activeModelId = state.preferences.activeModelId,
@@ -742,6 +783,15 @@ fun RegentsRootApp(
                 )
 
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
+                    localModel = {
+                        deckModel?.let { transfer ->
+                            val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
+                            RegentCard {
+                                Text("On this phone · ${model.displayName}", style = RegentType.SemiBold)
+                                modelControls(transfer.modelId)
+                            }
+                        }
+                    },
                     pairedDevice = state.preferences.pairedCloakDevice,
                     controlStatus = state.cloakControlStatus,
                     meshModels = state.cloakMeshModels,

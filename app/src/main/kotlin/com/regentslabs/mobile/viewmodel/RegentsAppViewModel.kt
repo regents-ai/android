@@ -227,6 +227,7 @@ class RegentsAppViewModel(
                     )
                 }
 
+                chatStore.modelConnectionChanged()
                 val maskWidgets = prefs.privacyState.maskWidgets
                 if (lastMaskWidgetsValue != maskWidgets) {
                     lastMaskWidgetsValue = maskWidgets
@@ -252,6 +253,7 @@ class RegentsAppViewModel(
             var wasOffline = !container.networkMonitor.status.value.isOnline
             container.networkMonitor.status.collect { net ->
                 _uiState.update { it.copy(networkStatus = net) }
+                chatStore.modelConnectionChanged()
                 if (wasOffline && net.isOnline) {
                     chatStore.drainOfflineOutboxIfOnline()
                     if (_uiState.value.isSignedIn && !_uiState.value.isPreviewSession) {
@@ -450,7 +452,8 @@ class RegentsAppViewModel(
         networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
     ) = chatStore.downloadLocalModel(modelId, networkPolicy)
     fun waitForWifiModelDownload(modelId: String) = chatStore.waitForWifiModelDownload(modelId)
-    fun cancelLocalModelDownload() = chatStore.cancelLocalModelDownload()
+    fun cancelLocalModelDownload(modelId: String) = chatStore.cancelLocalModelDownload(modelId)
+    fun checkLocalModel(modelId: String) = chatStore.checkLocalModel(modelId)
     fun deleteLocalModel(modelId: String) = chatStore.deleteLocalModel(modelId)
     fun clearExitDiagnostics() = chatStore.clearExitDiagnostics()
 

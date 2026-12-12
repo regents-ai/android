@@ -4,7 +4,9 @@ import android.app.StatusBarManager
 import android.content.ComponentName
 import android.graphics.drawable.Icon
 import android.os.Build
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,9 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,16 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.R
 import com.regentslabs.mobile.core.model.DefaultModels
+import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
-import com.regentslabs.mobile.data.hardware.DeviceTelemetry
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
@@ -105,9 +104,7 @@ fun SettingsScreen(
     onSaveLocalMemory: (key: String, content: String) -> Unit,
     onSaveVeniceKey: (String) -> Unit,
     onSaveBoundlessConfig: (gatewayUrl: String, apiKey: String) -> Unit,
-    onDownloadLocalModel: (String, DownloadNetworkPolicy) -> Unit,
-    onWaitForWifiModelDownload: (String) -> Unit = {},
-    onCancelLocalModelDownload: () -> Unit,
+    modelControls: @Composable (String) -> Unit,
     onDeleteLocalModel: (String) -> Unit,
     onClearDiagnostics: () -> Unit,
     onOpenGuardian: () -> Unit,
@@ -122,54 +119,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val privacyState = preferences.privacyState
     var tileRequestStatus by remember { mutableStateOf<String?>(null) }
-    var pendingMeteredModelId by remember { mutableStateOf<String?>(null) }
-
-    fun requestModelDownload(modelId: String) {
-        if (networkStatus.posture.shouldWarnBeforeLargeDownload) {
-            pendingMeteredModelId = modelId
-        } else {
-            onDownloadLocalModel(modelId, DownloadNetworkPolicy.WIFI_ONLY)
-        }
-    }
-
-    pendingMeteredModelId?.let { modelId ->
-        val pendingDescriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId }
-        val pendingName = pendingDescriptor?.displayName ?: modelId
-        val pendingSizeNote = pendingDescriptor?.sizeBytes?.let { " (${"%.2f".format(Locale.US, it / 1e9)} GB)" }.orEmpty()
-        AlertDialog(
-            onDismissRequest = { pendingMeteredModelId = null },
-            containerColor = RegentColors.Surface,
-            titleContentColor = RegentColors.Chrome,
-            textContentColor = RegentColors.Prose,
-            title = { Text("Download model over cellular?", style = RegentType.Title) },
-            text = {
-                Text(
-                    text = "Local weights for $pendingName$pendingSizeNote are multi-gigabyte and may use significant cellular or Data Saver allowance. Choose \"Wait for Wi-Fi\" to keep partial progress preserved.",
-                    style = RegentType.Body14,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingMeteredModelId = null
-                        onDownloadLocalModel(modelId, DownloadNetworkPolicy.ALLOW_METERED)
-                    },
-                ) {
-                    Text("Download Anyway", color = RegentColors.Warning)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        pendingMeteredModelId = null
-                        onWaitForWifiModelDownload(modelId)
-                    },
-                ) {
-                    Text("Wait for Wi-Fi", color = chapter.key)
-                }
-            },
-        )
-    }
 
     fun requestAddQuickSettingsTile(
         serviceClass: Class<*>,
@@ -490,70 +439,21 @@ fun SettingsScreen(
                         telemetry.totalRamGb >= 3.5 -> "4–6 GB Compact (Qwen 1.5B)"
                         else -> "Recommend Cloak / Venice"
                     }
-                    RegentMetricRow(
-                        "On-Device RAM Tier",
+                    Text("RAM tier", style = RegentType.Body14, color = RegentColors.TextMuted)
+                    Text(
                         ramTierLabel,
-                        valueColor = if (telemetry.meetsLocalModelRamGate) RegentColors.Success else RegentColors.Warning,
+                        style = RegentType.Medium,
+                        color = if (telemetry.meetsLocalModelRamGate) RegentColors.Success else RegentColors.Warning,
                     )
-                    val curatedById = remember { DefaultModels.curatedModels.associateBy { it.id } }
                     localModelStates.forEach { state ->
-                        val descriptor = curatedById[state.modelId]
-                        val minRamGb = descriptor?.let { OnDeviceInferenceEngine.requiredTotalRamGb(it) } ?: 3.5
-                        val ramTierChip = when {
-                            minRamGb >= 14.2 -> "16 GB+"
-                            minRamGb >= 10.5 -> "12 GB+"
-                            minRamGb >= 6.8 -> "8 GB+"
-                            else -> "4 GB+"
-                        }
-                        val meetsTier = telemetry.totalRamGb >= minRamGb &&
-                            (minRamGb < DeviceTelemetry.MIN_ON_DEVICE_RAM_GB || telemetry.meetsLocalModelRamGate)
-                        val sizeLabel = descriptor?.sizeBytes?.let { "${"%.2f".format(Locale.US, it / 1e9)} GB" }
-                        Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = descriptor?.displayName ?: state.modelId,
-                                        style = RegentType.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (descriptor?.isRecommended == true) {
-                                            RegentStatusPill(label = "Recommended", color = chapter.key)
-                                        }
-                                        RegentStatusPill(
-                                            label = if (meetsTier) ramTierChip else "Needs $ramTierChip",
-                                            color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
-                                        )
-                                        if (sizeLabel != null) {
-                                            Text(sizeLabel, style = RegentType.MonoSmall, color = RegentColors.TextSubtle)
-                                        }
-                                    }
-                                    Text(state.statusLabel, style = RegentType.Caption)
-                                }
-                                when {
-                                    state.downloading -> IconButton(onClick = onCancelLocalModelDownload) {
-                                        Icon(Icons.Rounded.Stop, contentDescription = "Cancel download", tint = RegentColors.Error)
-                                    }
-                                    state.installed -> IconButton(onClick = { onDeleteLocalModel(state.modelId) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete model", tint = RegentColors.Error)
-                                    }
-                                    else -> IconButton(onClick = { requestModelDownload(state.modelId) }) {
-                                        Icon(Icons.Rounded.Download, contentDescription = "Download model", tint = chapter.key)
-                                    }
-                                }
-                            }
-                            if (state.downloading || (state.progress > 0f && !state.installed)) {
-                                LinearProgressIndicator(
-                                    progress = { state.progress },
-                                    color = chapter.key,
-                                    trackColor = RegentColors.Track,
-                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                                )
+                        val descriptor = DefaultModels.curatedModels.first { it.id == state.modelId }
+                        Spacer(Modifier.height(16.dp))
+                        Text(descriptor.displayName, style = RegentType.SemiBold)
+                        modelControls(state.modelId)
+                        if (state.installed && !state.downloading) {
+                            TextButton(onClick = { onDeleteLocalModel(state.modelId) }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = RegentColors.Error)
+                                Text("Remove model", color = RegentColors.Error)
                             }
                         }
                     }
@@ -689,5 +589,106 @@ private fun SettingToggleRow(
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(checkedTrackColor = chapter.key, checkedThumbColor = RegentColors.OnAccent),
         )
+    }
+}
+
+@Composable
+internal fun LocalModelControls(
+    descriptor: ModelDescriptor,
+    state: OnDeviceInferenceEngine.ModelDownloadState,
+    network: NetworkMonitor.Status,
+    localOnly: Boolean,
+    totalRamGb: Double,
+    otherTransfer: Boolean,
+    onDownload: (String, DownloadNetworkPolicy) -> Unit,
+    onWait: (String) -> Unit,
+    onCancel: (String) -> Unit,
+    onCheck: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    val id = state.modelId
+    val source = descriptor.downloadUrl
+    val minRam = OnDeviceInferenceEngine.requiredTotalRamGb(descriptor)
+    val size = descriptor.sizeBytes?.let { "%.2f GB".format(Locale.US, it / 1e9) }.orEmpty()
+    var confirmMetered by remember(id, state.downloading, network.readyForModelDownload) { mutableStateOf(false) }
+    val restriction = when {
+        otherTransfer -> "Finish or cancel the other model operation first."
+        state.installed -> null
+        totalRamGb < minRam -> "Android reports ${"%.1f".format(Locale.US, totalRamGb)} GB of RAM. This model needs at least ${"%.1f".format(Locale.US, minRam)} GB."
+        localOnly -> "Downloads are off in Local-Only mode."
+        !network.isOnline -> "Connect to the internet to download."
+        source == null -> "No download available."
+        else -> null
+    }
+
+    if (confirmMetered) {
+        AlertDialog(
+            onDismissRequest = { confirmMetered = false },
+            title = { Text("Download on this connection?") },
+            text = { Text(restriction ?: "${descriptor.displayName} ($size) may use mobile data or a limited connection.") },
+            confirmButton = {
+                TextButton(enabled = restriction == null, onClick = {
+                    confirmMetered = false
+                    onDownload(id, DownloadNetworkPolicy.ALLOW_METERED)
+                }) { Text("Download anyway") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMetered = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (descriptor.isRecommended && totalRamGb >= minRam) {
+            RegentStatusPill("Recommended", color = chapter.key)
+        }
+        val status = when {
+            state.failure != null -> state.failure
+            state.waitingForWifi && !state.downloading && state.installedBytes > 0 ->
+                "Waiting for Wi-Fi · ${state.installedBytes / (1024 * 1024)} MB saved"
+            else -> state.statusLabel
+        }
+        if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0) {
+            Text(status, style = RegentType.Caption, color = if (state.failure == null) RegentColors.Prose else RegentColors.Error)
+        }
+        if (!state.installed && state.progress > 0f) {
+            LinearProgressIndicator(
+                progress = { state.progress },
+                color = chapter.key,
+                trackColor = RegentColors.Track,
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+            )
+        }
+        if (!state.downloading && restriction != null) {
+            Text(restriction, style = RegentType.Caption, color = RegentColors.TextMuted)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.downloading || state.waitingForWifi) {
+                TextButton(onClick = { onCancel(id) }) {
+                    Text(if (state.waitingForWifi || state.verifying) "Cancel" else "Pause")
+                }
+            }
+            if (!state.downloading && state.installed) {
+                TextButton(enabled = restriction == null, onClick = { onCheck(id) }) { Text("Check files") }
+            } else if (!state.downloading) {
+                val action = when {
+                    state.waitingForWifi -> "Download anyway"
+                    state.failure != null -> "Retry download"
+                    state.installedBytes > 0 -> "Resume"
+                    else -> "Download"
+                }
+                TextButton(enabled = restriction == null, onClick = {
+                    if (network.readyForModelDownload) onDownload(id, DownloadNetworkPolicy.WIFI_ONLY)
+                    else confirmMetered = true
+                }) { Text("$action · $size") }
+                if (!network.readyForModelDownload && !state.waitingForWifi && restriction == null) {
+                    TextButton(onClick = { onWait(id) }) { Text("Wait for Wi-Fi") }
+                }
+            }
+        }
+        if (!state.installed && source != null) {
+            Text(source, color = chapter.key, style = RegentType.MonoSmall, modifier = Modifier.clickable { onOpenUrl(source) })
+        }
     }
 }

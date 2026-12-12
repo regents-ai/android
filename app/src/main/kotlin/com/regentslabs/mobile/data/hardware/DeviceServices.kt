@@ -76,6 +76,9 @@ class NetworkMonitor(context: Context) {
         val isDataSaverActive: Boolean = false,
         val isBandwidthConstrained: Boolean = false,
     ) {
+        val readyForModelDownload: Boolean
+            get() = isOnWifiOrEthernet && isUnmetered && posture == NetworkPosture.FAST_UNMETERED
+
         val statusPillLabel: String
             get() = when (posture) {
                 NetworkPosture.OFFLINE -> "Offline · Local AI ready"
@@ -450,6 +453,9 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val totalBytes: Long = 0L,
         val statusLabel: String = "Not downloaded",
         val checksumVerified: Boolean = false,
+        val waitingForWifi: Boolean = false,
+        val verifying: Boolean = false,
+        val failure: String? = null,
     )
 
     private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply { mkdirs() }
@@ -495,7 +501,9 @@ class OnDeviceInferenceEngine(private val context: Context) {
             return false
         }
         // M5: System Data Saver restricts metered cellular data, NOT unmetered Wi-Fi.
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+        return (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) &&
             !cm.isActiveNetworkMetered
     }
@@ -556,7 +564,6 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installedBytes = file.length(),
                 totalBytes = descriptor.sizeBytes ?: file.length(),
                 statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
-                checksumVerified = !descriptor.sha256.isNullOrBlank(),
             )
             part.exists() && part.length() > 0L -> {
                 val cpProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
@@ -845,6 +852,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
             ModelDownloadState(
                 modelId = descriptor.id,
                 downloading = true,
+                verifying = true,
                 progress = 0.99f,
                 installedBytes = downloaded,
                 totalBytes = total,
@@ -864,7 +872,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
             false
         }
 
-        if (target.exists()) target.delete()
+        currentCoroutineContext().ensureActive()
         if (!part.renameTo(target)) {
             throw IOException("Could not finalize downloaded model weights.")
         }
@@ -888,6 +896,15 @@ class OnDeviceInferenceEngine(private val context: Context) {
             )
         )
     }.flowOn(Dispatchers.IO)
+
+    suspend fun checkInstalledModel(descriptor: ModelDescriptor): ModelDownloadState = withContext(Dispatchers.IO) {
+        val expected = validateExpectedSha256(descriptor.sha256, false, descriptor.id)
+        val file = modelFile(descriptor.id, descriptor)
+        if (computeFileSha256(file) != expected) {
+            throw IOException("Checksum mismatch. Remove these weights and download again.")
+        }
+        inspectState(descriptor).copy(checksumVerified = true, statusLabel = "Installed · SHA-256 verified")
+    }
 
     fun deleteInstalledModel(modelId: String) {
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId) ?: return
@@ -1151,11 +1168,12 @@ class OnDeviceInferenceEngine(private val context: Context) {
             return null
         }
 
-        internal fun computeFileSha256(file: File): String {
+        internal suspend fun computeFileSha256(file: File): String {
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { stream ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val n = stream.read(buf)
                     if (n <= 0) break
                     digest.update(buf, 0, n)

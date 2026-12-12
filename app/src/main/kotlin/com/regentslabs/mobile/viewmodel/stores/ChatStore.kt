@@ -32,6 +32,8 @@ import com.regentslabs.mobile.core.qr.LanHostValidator
 import com.regentslabs.mobile.core.security.PrivacyShieldPolicy
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine.ModelDownloadState
+import com.regentslabs.mobile.data.hardware.WaitingForWifiException
 import com.regentslabs.mobile.data.local.ChatThreadEntity
 import com.regentslabs.mobile.data.local.LocalMemoryEntity
 import com.regentslabs.mobile.data.local.RegentsPreferences
@@ -41,13 +43,16 @@ import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -73,6 +78,7 @@ class ChatStore(
     private val outboxDrainInFlight = AtomicBoolean(false)
     private var streamingJob: Job? = null
     private var modelDownloadJob: Job? = null
+    private var wifiOnly = false
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
     private var pendingTripwireQueuedPrompt: QueuedOfflinePrompt? = null
 
@@ -98,9 +104,7 @@ class ChatStore(
         streamingJob = null
         activeStreamingThreadId = null
         _streamingOverlay.value = null
-        modelDownloadJob?.cancel()
-        modelDownloadJob = null
-        host.container.onDeviceInferenceEngine.cancelActiveDownload()
+        pendingModel?.let { cancelLocalModelDownload(it.modelId) }
         host.updateState { it.copy(isStreamingChat = false) }
     }
 
@@ -1249,99 +1253,125 @@ class ChatStore(
         }
     }
 
-    fun downloadLocalModel(
-        modelId: String,
-        networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
-    ) {
-        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
-        modelDownloadJob?.cancel()
-        host.container.onDeviceInferenceEngine.cancelActiveDownload()
-        modelDownloadJob = host.scope.launch {
-            try {
-                var finalVerified = false
-                host.container.onDeviceInferenceEngine.downloadModel(
-                    descriptor = descriptor,
-                    allowUnverifiedChecksum = false,
-                    networkPolicy = networkPolicy,
-                ).collect { progressState ->
-                    finalVerified = progressState.checksumVerified
-                    host.updateState { s ->
-                        s.copy(
-                            localModelStates = s.localModelStates.map { if (it.modelId == modelId) progressState else it }
-                        )
-                    }
-                    host.container.notificationCoordinator.updateModelDownloadProgress(
-                        modelId = modelId,
-                        progressPercent = (progressState.progress * 100).toInt(),
-                        statusText = progressState.statusLabel,
-                    )
-                }
-                host.container.notificationCoordinator.clearModelDownloadProgress()
-                host.postSnackbar(
-                    if (finalVerified) "Installed & verified $modelId locally"
-                    else "Installed $modelId (warning: unverified checksum)"
-                )
-            } catch (ce: CancellationException) {
-                host.container.notificationCoordinator.clearModelDownloadProgress()
-                refreshLocalModelStates()
-                throw ce
-            } catch (e: Exception) {
-                host.container.notificationCoordinator.clearModelDownloadProgress()
-                refreshLocalModelStates()
-                host.postSnackbar(e.message ?: "Download paused.")
-            } finally {
-                modelDownloadJob = null
+    private val pendingModel: ModelDownloadState?
+        get() = host.state.localModelStates.firstOrNull { it.downloading || it.waitingForWifi }
+
+    private fun showModel(next: ModelDownloadState) {
+        host.updateState { state ->
+            state.copy(localModelStates = state.localModelStates.map { if (it.modelId == next.modelId) next else it })
+        }
+    }
+
+    fun modelConnectionChanged() {
+        val model = pendingModel ?: return
+        if (model.verifying) return
+        val ready = host.state.networkStatus.readyForModelDownload
+        when {
+            host.state.preferences.privacyState.cloakLocalOnly -> cancelLocalModelDownload(model.modelId)
+            model.downloading && wifiOnly && !ready && modelDownloadJob?.isActive == true -> {
+                showModel(model.copy(waitingForWifi = true, statusLabel = "Pausing…"))
+                stopModelTransfer()
             }
+            model.waitingForWifi && ready && modelDownloadJob == null -> downloadLocalModel(model.modelId)
         }
     }
 
     fun waitForWifiModelDownload(modelId: String) {
-        host.container.onDeviceInferenceEngine.cancelActiveDownload()
-        modelDownloadJob?.cancel()
-        modelDownloadJob = null
-        host.container.notificationCoordinator.clearModelDownloadProgress()
-        refreshLocalModelStates()
-        host.updateState { s ->
-            s.copy(
-                localModelStates = s.localModelStates.map { st ->
-                    if (st.modelId == modelId && !st.installed) {
-                        st.copy(
-                            downloading = false,
-                            statusLabel = if (st.installedBytes > 0L) {
-                                "Waiting for Wi-Fi (${st.installedBytes / (1024 * 1024)} MB saved)"
-                            } else {
-                                "Waiting for Wi-Fi"
-                            },
-                        )
-                    } else st
-                }
-            )
-        }
-        host.postSnackbar("Waiting for Wi-Fi · Download paused with progress preserved")
+        if (modelDownloadJob != null || pendingModel != null || host.state.preferences.privacyState.cloakLocalOnly) return
+        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.installed } ?: return
+        showModel(model.copy(waitingForWifi = true, failure = null, statusLabel = "Waiting for Wi-Fi"))
+        modelConnectionChanged()
     }
 
-    fun cancelLocalModelDownload() {
-        host.container.onDeviceInferenceEngine.cancelActiveDownload()
+    fun downloadLocalModel(
+        modelId: String,
+        networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
+    ) {
+        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
+        if (model.installed || host.state.preferences.privacyState.cloakLocalOnly) return
+        runModelTransfer(model, networkPolicy)
+    }
+
+    fun checkLocalModel(modelId: String) {
+        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && it.installed } ?: return
+        runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY)
+    }
+
+    private fun runModelTransfer(model: ModelDownloadState, policy: DownloadNetworkPolicy) {
+        val modelId = model.modelId
+        if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true) return
+        val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
+        val engine = host.container.onDeviceInferenceEngine
+        wifiOnly = policy == DownloadNetworkPolicy.WIFI_ONLY
+        if (!model.installed && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
+            waitForWifiModelDownload(modelId)
+            return
+        }
+        showModel(model.copy(
+            downloading = true, waitingForWifi = false, failure = null, verifying = model.installed,
+            statusLabel = if (model.installed) "Verifying SHA-256…" else "Connecting…",
+        ))
+        // Keep ownership through cancellation so a late callback cannot reset another transfer.
+        val job = host.scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                if (model.installed) {
+                    showModel(engine.checkInstalledModel(descriptor))
+                } else {
+                    engine.downloadModel(descriptor, networkPolicy = policy).collect { progress ->
+                        ensureActive()
+                        showModel(progress)
+                        host.container.notificationCoordinator.updateModelDownloadProgress(
+                            modelId = descriptor.displayName,
+                            progressPercent = (progress.progress * 100).toInt(),
+                            statusText = progress.statusLabel,
+                        )
+                    }
+                }
+                host.postSnackbar("Verified ${descriptor.displayName}")
+            } catch (e: Exception) {
+                val saved = engine.inspectState(descriptor)
+                // A cancelled HTTP call may surface as an IOException.
+                val cancelled = !isActive || e is CancellationException
+                val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
+                val next = when {
+                    wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
+                    cancelled -> saved
+                    else -> saved.copy(failure = e.message ?: "Model operation failed.")
+                }
+                showModel(next)
+                if (e is CancellationException) throw e
+            } finally {
+                host.container.notificationCoordinator.clearModelDownloadProgress()
+                modelDownloadJob = null
+                if (!isActive) modelConnectionChanged()
+            }
+        }
+        modelDownloadJob = job
+        job.start()
+    }
+
+    private fun stopModelTransfer() {
         modelDownloadJob?.cancel()
-        modelDownloadJob = null
-        host.container.notificationCoordinator.clearModelDownloadProgress()
-        refreshLocalModelStates()
+        host.container.onDeviceInferenceEngine.cancelActiveDownload()
+    }
+
+    fun cancelLocalModelDownload(modelId: String) {
+        val current = pendingModel?.takeIf { it.modelId == modelId } ?: return
+        if (current.downloading) {
+            showModel(current.copy(waitingForWifi = false, statusLabel = "Stopping…"))
+            stopModelTransfer()
+        } else {
+            val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
+            showModel(host.container.onDeviceInferenceEngine.inspectState(descriptor))
+        }
     }
 
     fun deleteLocalModel(modelId: String) {
+        if (pendingModel?.modelId == modelId) return
+        val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
         host.container.onDeviceInferenceEngine.deleteInstalledModel(modelId)
-        refreshLocalModelStates()
+        showModel(host.container.onDeviceInferenceEngine.inspectState(descriptor))
         host.postSnackbar("Removed local model weights")
-    }
-
-    private fun refreshLocalModelStates() {
-        host.updateState {
-            it.copy(
-                localModelStates = DefaultModels.curatedModels
-                    .filter { m -> m.route == InferenceRoute.ON_DEVICE }
-                    .map { m -> host.container.onDeviceInferenceEngine.inspectState(m) }
-            )
-        }
     }
 
     fun clearExitDiagnostics() {

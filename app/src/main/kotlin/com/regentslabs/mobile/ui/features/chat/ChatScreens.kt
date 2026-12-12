@@ -154,6 +154,7 @@ fun ChatTabScreen(
     activeRoute: InferenceRoute,
     activeModelId: String = "",
     activeModelName: String,
+    modelStatus: String? = null,
     availableRamGb: Double? = null,
     hasLocalMemory: Boolean = false,
     privacyShieldEnabled: Boolean,
@@ -318,6 +319,12 @@ fun ChatTabScreen(
                         color = chapter.key,
                     )
                 }
+            }
+        }
+
+        if (modelStatus != null && !isShortViewport) {
+            TextButton(onClick = onOpenModelPicker, modifier = Modifier.fillMaxWidth()) {
+                Text("$activeModelName · $modelStatus", maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -1211,6 +1218,7 @@ fun ThreadListSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelPickerSheet(
+    modelControls: @Composable (String) -> Unit,
     models: List<ModelDescriptor>,
     activeRoute: InferenceRoute,
     activeModelId: String,
@@ -1254,14 +1262,15 @@ fun ModelPickerSheet(
                 )
             }
 
-            InferenceRoute.entries.forEach { route ->
-                val routeModels = grouped[route].orEmpty()
+            InferenceRoute.entries.sortedByDescending { it == activeRoute }.forEach { route ->
+                val routeModels = grouped[route].orEmpty().sortedByDescending { it.id == activeModelId }
                 if (routeModels.isNotEmpty()) {
                     item {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(text = route.displayName, style = RegentType.SectionHeader, color = chapter.key)
                             val badge = when (route) {
@@ -1287,9 +1296,9 @@ fun ModelPickerSheet(
                             borderColor = if (selected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
                             onClick = { onSelect(model.route, model.id); onDismiss() },
                         ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = model.displayName, style = RegentType.SemiBold, modifier = Modifier.weight(1f))
-                                if (model.isRecommended) {
+                            Text(text = model.displayName, style = RegentType.SemiBold)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (model.isRecommended && model.route != InferenceRoute.ON_DEVICE) {
                                     RegentStatusPill(label = "Recommended", color = chapter.key)
                                 }
                                 if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
@@ -1303,7 +1312,7 @@ fun ModelPickerSheet(
                                     val meetsTier = telemetry.totalRamGb >= minRamGb &&
                                         (minRamGb < DeviceTelemetry.MIN_ON_DEVICE_RAM_GB || telemetry.meetsLocalModelRamGate)
                                     RegentStatusPill(
-                                        label = if (meetsTier) tierLabel else "Needs $tierLabel",
+                                        label = "$tierLabel tier",
                                         color = if (meetsTier) RegentColors.Success else RegentColors.Warning,
                                     )
                                 } else if (model.isTeePrivate) {
@@ -1333,6 +1342,7 @@ fun ModelPickerSheet(
                                 style = RegentType.MonoSmall,
                                 color = RegentColors.TextSubtle,
                             )
+                            if (model.route == InferenceRoute.ON_DEVICE) modelControls(model.id)
                         }
                     }
                 }
@@ -1345,6 +1355,7 @@ fun ModelPickerSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CloakControlDeckSheet(
+    localModel: @Composable () -> Unit,
     pairedDevice: CloakPairedDevice?,
     controlStatus: CloakRemoteControlStatus?,
     meshModels: List<CloakMeshModel> = emptyList(),
@@ -1407,6 +1418,7 @@ fun CloakControlDeckSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
+                            modifier = Modifier.weight(1f),
                             text = "Cloak Desktop · Control Deck",
                             style = RegentType.Eyebrow,
                             color = RegentColors.MineralInkSecondary,
@@ -1673,6 +1685,7 @@ fun CloakControlDeckSheet(
             }
 
             if (pairedDevice == null) nearbyComputers()
+            item { localModel() }
 
             if (pairedDevice?.confirmed == true && incomingTranscripts.isNotEmpty()) {
                 item {

@@ -164,7 +164,7 @@ object DefaultModels {
             sizeBytes = 2_577_995_008L,
             minRamGb = 6.8,
             minAvailableRamGb = 2.0,
-            description = "Recommended looped-Transformer reasoning model (4.17B, Apache-2.0) — top open-weights reasoning under 20B with live thought traces for 8 GB+ phones.",
+            description = "Looped-Transformer reasoning model (4.17B, Apache-2.0) with live thought traces for 8 GB+ phones.",
             sha256 = "3ef5006df06268575ef2c7145967f990ceae50b420e6aee47db4597b9e1046f6",
             downloadUrl = "https://huggingface.co/mlboydaisuke/Nanbeige4.3-3B-LiteRT-LM/resolve/88b67fc9c2f93d2bb67168ef1295504087c8ab4c/Nanbeige4.3-3B_int4.litertlm",
         ),
