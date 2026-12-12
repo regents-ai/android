@@ -41,10 +41,11 @@ jobs:
       - name: Assemble Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Verify Release AAB + R8 Minification
+      - name: Verify unsigned release bundle and R8 minification
         env:
-          REGENTS_PRIVY_APP_ID: ${{ vars.REGENTS_PRIVY_APP_ID || 'ci-r8-verification-placeholder' }}
-        run: ./gradlew :app:bundleRelease --stacktrace
+          REGENTS_PRIVY_APP_ID: ci-r8-verification-placeholder
+          REGENTS_PRIVY_CLIENT_ID: ci-r8-client-placeholder
+        run: ./gradlew :app:bundleRelease -Pregents.allowUnsignedRelease=true --stacktrace
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --stacktrace
