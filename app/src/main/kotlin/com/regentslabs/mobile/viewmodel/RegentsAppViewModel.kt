@@ -454,6 +454,7 @@ class RegentsAppViewModel(
     fun waitForWifiModelDownload(modelId: String) = chatStore.waitForWifiModelDownload(modelId)
     fun cancelLocalModelDownload(modelId: String) = chatStore.cancelLocalModelDownload(modelId)
     fun checkLocalModel(modelId: String) = chatStore.checkLocalModel(modelId)
+    fun importLocalModel(modelId: String, uri: Uri) = chatStore.importLocalModel(modelId, uri)
     fun deleteLocalModel(modelId: String) = chatStore.deleteLocalModel(modelId)
     fun clearExitDiagnostics() = chatStore.clearExitDiagnostics()
 

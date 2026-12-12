@@ -102,7 +102,7 @@ enum class RegentHelpTopic(
         activeViewTag = "Android · Model Picker",
         summary = "Tap a model to select it for Chat. The selected model appears first. Download saves the model without changing your selection.",
         privacyNote = "On-device models run on your phone. Cloak Desktop uses your paired computer. Venice and Boundless process requests in the cloud.",
-        offlineNote = "Download a compatible model before going offline. Use Check files to verify it on your phone.",
+        offlineNote = "Use Import file to install a saved .litertlm file offline. Replace from file keeps your current model until the new file passes the size and SHA-256 checks.",
         tips = listOf(
             HelpTip("On-device models", "Choose Nanbeige 4.3 3B, Gemma 4 E2B or E4B, MiniCPM5 15B-A2.5B, or Qwen 2.5 1.5B. Check the RAM tier before downloading."),
             HelpTip("Reasoning", "Models marked Think enable reasoning automatically. Tap Reasoning on a reply to see it when available."),

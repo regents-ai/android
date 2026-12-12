@@ -605,6 +605,7 @@ internal fun LocalModelControls(
     onWait: (String) -> Unit,
     onCancel: (String) -> Unit,
     onCheck: (String) -> Unit,
+    onImport: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     val chapter = LocalRegentChapter.current
@@ -616,7 +617,7 @@ internal fun LocalModelControls(
     val restriction = when {
         otherTransfer -> "Finish or cancel the other model operation first."
         state.installed -> null
-        totalRamGb < minRam -> "Android reports ${"%.1f".format(Locale.US, totalRamGb)} GB of RAM. This model needs at least ${"%.1f".format(Locale.US, minRam)} GB."
+        totalRamGb < minRam -> "Android reports ${"%.1f".format(Locale.US, totalRamGb)} GB of RAM. This model needs at least ${"%.1f".format(Locale.US, minRam)} GB to run."
         localOnly -> "Downloads are off in Local-Only mode."
         !network.isOnline -> "Connect to the internet to download."
         source == null -> "No download available."
@@ -653,7 +654,7 @@ internal fun LocalModelControls(
         if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0) {
             Text(status, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = if (state.failure == null) RegentColors.Prose else RegentColors.Error)
         }
-        if (!state.installed && state.progress > 0f) {
+        if ((!state.installed || state.fromFile && state.downloading) && state.progress > 0f) {
             LinearProgressIndicator(
                 progress = { state.progress },
                 color = chapter.key,
@@ -664,10 +665,23 @@ internal fun LocalModelControls(
         if (!state.downloading && restriction != null) {
             Text(restriction, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
         }
+        if (state.installed && !state.downloading && source != null) {
+            Text(source.substringAfterLast('/'), style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr))
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.downloading || state.waitingForWifi) {
                 TextButton(onClick = { onCancel(id) }) {
-                    Text(if (state.waitingForWifi || state.verifying) "Cancel" else "Pause")
+                    Text(if (state.fromFile || state.waitingForWifi || state.verifying) "Cancel" else "Pause")
+                }
+            }
+            if (!state.downloading && !state.waitingForWifi) {
+                TextButton(enabled = !otherTransfer, onClick = { onImport(id) }) {
+                    val action = when {
+                        state.fromFile && state.failure != null -> "Retry import"
+                        state.installed -> "Replace from file"
+                        else -> "Import file"
+                    }
+                    Text(action)
                 }
             }
             if (!state.downloading && state.installed) {
@@ -675,7 +689,7 @@ internal fun LocalModelControls(
             } else if (!state.downloading) {
                 val action = when {
                     state.waitingForWifi -> "Download anyway"
-                    state.failure != null -> "Retry download"
+                    state.failure != null && !state.fromFile -> "Retry download"
                     state.installedBytes > 0 -> "Resume"
                     else -> "Download"
                 }

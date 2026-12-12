@@ -2,6 +2,7 @@ package com.regentslabs.mobile.data.hardware
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ContentResolver
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -10,6 +11,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -437,6 +439,8 @@ class WaitingForWifiException(
     message: String = "Waiting for Wi-Fi. Download paused with progress preserved.",
 ) : IOException(message)
 
+class ModelFileException(message: String) : IOException(message)
+
 /**
  * On-Device Model Manager + Inference Engine seam with resilient resumable HTTPS Range + `If-Range`/416
  * downloading, Build 23 Wait-for-Wi-Fi policy & parallel checkpoint preservation, live byte progress emission,
@@ -455,10 +459,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val checksumVerified: Boolean = false,
         val waitingForWifi: Boolean = false,
         val verifying: Boolean = false,
+        val fromFile: Boolean = false,
         val failure: String? = null,
     )
 
-    private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply { mkdirs() }
+    private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply {
+        mkdirs()
+        // This engine is created once per process. An interrupted import cannot resume a URI grant.
+        listFiles { _, name -> name.startsWith("import-") && name.endsWith(".tmp") }
+            ?.forEach { it.delete() }
+    }
     private val connectivityManager: ConnectivityManager? =
         runCatching { context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
             .getOrNull()
@@ -620,8 +630,6 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val part = partFile(descriptor.id)
         val checkpoint = checkpointFile(descriptor.id)
         val etagMeta = etagFile(descriptor.id)
-        val target = modelFile(descriptor.id, descriptor)
-
         val checkpointProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
         val hasParallelCheckpoint = checkpoint.exists() && checkpointProgress != null
         var existingBytes = checkpointProgress?.first ?: if (part.exists()) part.length() else 0L
@@ -629,18 +637,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
         // M14: Check available storage before starting a multi-GB weight download.
         val expectedBytes = checkpointProgress?.second ?: descriptor.sizeBytes ?: 0L
-        if (expectedBytes > 0L) {
-            val alreadyAllocated = if (part.exists()) part.length() else 0L
-            val neededBytes = (expectedBytes - alreadyAllocated).coerceAtLeast(0L) + (256L * 1024L * 1024L)
-            val usableBytes = modelsDir.usableSpace
-            if (usableBytes in 1L until neededBytes) {
-                val neededGb = neededBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-                val availGb = usableBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
-                throw IOException(
-                    "Not enough free storage for ${descriptor.displayName} (${"%.1f".format(Locale.US, neededGb)} GB needed, ${"%.1f".format(Locale.US, availGb)} GB free)."
-                )
-            }
-        }
+        if (expectedBytes > 0L) checkStorage(descriptor, (expectedBytes - part.length()).coerceAtLeast(0L))
 
         send(
             ModelDownloadState(
@@ -859,49 +856,103 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 statusLabel = if (expectedSha != null) "Verifying SHA-256…" else "Hashing weights…",
             )
         )
-        val actualSha = computeFileSha256(part)
-        val checksumVerified = if (expectedSha != null) {
-            if (actualSha != expectedSha) {
-                part.delete()
-                checkpoint.delete()
-                etagMeta.delete()
-                throw IOException("SHA-256 checksum mismatch for ${descriptor.id}.")
-            }
-            true
-        } else {
-            false
-        }
-
-        currentCoroutineContext().ensureActive()
-        if (!part.renameTo(target)) {
-            throw IOException("Could not finalize downloaded model weights.")
-        }
-        checkpoint.delete()
-        etagMeta.delete()
-        val sizeMb = target.length() / (1024 * 1024)
-        send(
-            ModelDownloadState(
-                modelId = descriptor.id,
-                installed = true,
-                downloading = false,
-                progress = 1f,
-                installedBytes = target.length(),
-                totalBytes = target.length(),
-                statusLabel = if (checksumVerified) {
-                    "Installed · Verified ($sizeMb MB)"
-                } else {
-                    "Installed · Unverified checksum ($sizeMb MB)"
-                },
-                checksumVerified = checksumVerified,
-            )
-        )
+        send(verifyAndInstall(descriptor, part, expectedSha))
     }.flowOn(Dispatchers.IO)
+
+    private fun checkStorage(descriptor: ModelDescriptor, bytes: Long) {
+        val needed = bytes + 256L * 1024 * 1024
+        val free = modelsDir.usableSpace
+        if (free in 1L until needed) {
+            throw ModelFileException(
+                "Not enough free storage for ${descriptor.displayName} (" +
+                    "${"%.1f".format(Locale.US, needed / 1e9)} GB needed, ${"%.1f".format(Locale.US, free / 1e9)} GB free)."
+            )
+        }
+    }
+
+    fun importModel(descriptor: ModelDescriptor, uri: Uri): Flow<ModelDownloadState> = flow {
+        val expected = requireNotNull(validateExpectedSha256(descriptor.sha256, false, descriptor.id))
+        val size = requireNotNull(descriptor.sizeBytes)
+        val mismatch = "Wrong file size for ${descriptor.displayName}."
+        val progress = inspectState(descriptor).copy(
+            downloading = true, fromFile = true, checksumVerified = false, totalBytes = size,
+        )
+        // Keep both the installed file and any resumable download until verification succeeds.
+        val staged = File.createTempFile("import-", ".tmp", modelsDir)
+        try {
+            require(uri.scheme == ContentResolver.SCHEME_CONTENT)
+            val asset = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw IOException()
+            asset.use {
+                val length = asset.length
+                if (length >= 0 && length != size) throw ModelFileException(mismatch)
+                checkStorage(descriptor, size)
+                asset.createInputStream().use { input ->
+                    staged.outputStream().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var copied = 0L
+                        var lastEmit = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            copied += count
+                            if (copied > size) throw ModelFileException(mismatch)
+                            output.write(buffer, 0, count)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastEmit >= 250L) {
+                                lastEmit = now
+                                val fraction = (copied.toFloat() / size).coerceAtMost(0.99f)
+                                emit(progress.copy(
+                                    progress = fraction,
+                                    installedBytes = copied,
+                                    statusLabel = "Importing · ${(fraction * 100).toInt()}%",
+                                ))
+                            }
+                        }
+                        if (copied != size) throw ModelFileException(mismatch)
+                        output.fd.sync()
+                    }
+                }
+            }
+            emit(progress.copy(verifying = true, progress = 0.99f, installedBytes = size, statusLabel = "Verifying SHA-256…"))
+            emit(verifyAndInstall(descriptor, staged, expected))
+        } finally {
+            staged.delete()
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private suspend fun verifyAndInstall(descriptor: ModelDescriptor, staged: File, expected: String?): ModelDownloadState {
+        val target = modelFile(descriptor.id, descriptor)
+        val part = partFile(descriptor.id)
+        val actual = computeFileSha256(staged)
+        if (expected != null && actual != expected) {
+            if (staged == part) {
+                part.delete()
+                checkpointFile(descriptor.id).delete()
+                etagFile(descriptor.id).delete()
+            }
+            throw ModelFileException("SHA-256 mismatch for ${descriptor.displayName}.")
+        }
+        currentCoroutineContext().ensureActive()
+        if (!staged.renameTo(target)) throw ModelFileException("Could not install ${descriptor.displayName}.")
+        if (staged != part) part.delete()
+        checkpointFile(descriptor.id).delete()
+        etagFile(descriptor.id).delete()
+        synchronized(engineLock) {
+            if (loadedModelPath == target.absolutePath) close()
+        }
+        val sizeMb = target.length() / (1024 * 1024)
+        return inspectState(descriptor).copy(
+            statusLabel = if (expected != null) "Installed · Verified ($sizeMb MB)" else "Installed · Unverified checksum ($sizeMb MB)",
+            checksumVerified = expected != null,
+        )
+    }
 
     suspend fun checkInstalledModel(descriptor: ModelDescriptor): ModelDownloadState = withContext(Dispatchers.IO) {
         val expected = validateExpectedSha256(descriptor.sha256, false, descriptor.id)
         val file = modelFile(descriptor.id, descriptor)
         if (computeFileSha256(file) != expected) {
-            throw IOException("Checksum mismatch. Remove these weights and download again.")
+            throw IOException("Checksum mismatch. Choose a matching file to replace this model.")
         }
         inspectState(descriptor).copy(checksumVerified = true, statusLabel = "Installed · SHA-256 verified")
     }

@@ -330,7 +330,7 @@ fun ChatTabScreen(
 
         if (modelStatus != null && !isShortViewport) {
             TextButton(onClick = onOpenModelPicker, modifier = Modifier.fillMaxWidth()) {
-                Text("$activeModelName · $modelStatus", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("$modelStatus · $activeModelName", maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
 

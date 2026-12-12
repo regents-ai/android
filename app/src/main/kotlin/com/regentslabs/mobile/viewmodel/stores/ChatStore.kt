@@ -31,6 +31,7 @@ import com.regentslabs.mobile.core.network.OpenAiToolDefinition
 import com.regentslabs.mobile.core.qr.LanHostValidator
 import com.regentslabs.mobile.core.security.PrivacyShieldPolicy
 import com.regentslabs.mobile.core.security.RedactionMap
+import com.regentslabs.mobile.data.hardware.ModelFileException
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine.ModelDownloadState
 import com.regentslabs.mobile.data.hardware.WaitingForWifiException
@@ -1264,7 +1265,7 @@ class ChatStore(
 
     fun modelConnectionChanged() {
         val model = pendingModel ?: return
-        if (model.verifying) return
+        if (model.verifying || model.fromFile) return
         val ready = host.state.networkStatus.readyForModelDownload
         when {
             host.state.preferences.privacyState.cloakLocalOnly -> cancelLocalModelDownload(model.modelId)
@@ -1279,7 +1280,7 @@ class ChatStore(
     fun waitForWifiModelDownload(modelId: String) {
         if (modelDownloadJob != null || pendingModel != null || host.state.preferences.privacyState.cloakLocalOnly) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.installed } ?: return
-        showModel(model.copy(waitingForWifi = true, failure = null, statusLabel = "Waiting for Wi-Fi"))
+        showModel(model.copy(waitingForWifi = true, fromFile = false, failure = null, statusLabel = "Waiting for Wi-Fi"))
         modelConnectionChanged()
     }
 
@@ -1297,31 +1298,51 @@ class ChatStore(
         runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY)
     }
 
-    private fun runModelTransfer(model: ModelDownloadState, policy: DownloadNetworkPolicy) {
+    fun importLocalModel(modelId: String, uri: Uri) {
+        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId }
+        if (model == null || pendingModel != null) {
+            host.postSnackbar("Reopen Models and choose the file again.")
+            return
+        }
+        runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY, uri)
+    }
+
+    private fun runModelTransfer(model: ModelDownloadState, policy: DownloadNetworkPolicy, uri: Uri? = null) {
         val modelId = model.modelId
         if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true) return
         val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
         val engine = host.container.onDeviceInferenceEngine
         wifiOnly = policy == DownloadNetworkPolicy.WIFI_ONLY
-        if (!model.installed && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
+        if (uri == null && !model.installed && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
             waitForWifiModelDownload(modelId)
             return
         }
         showModel(model.copy(
-            downloading = true, waitingForWifi = false, failure = null, verifying = model.installed,
-            statusLabel = if (model.installed) "Verifying SHA-256…" else "Connecting…",
+            downloading = true, waitingForWifi = false, failure = null,
+            fromFile = uri != null, verifying = model.installed && uri == null,
+            progress = if (uri != null) 0f else model.progress,
+            statusLabel = when {
+                uri != null -> "Opening file…"
+                model.installed -> "Verifying SHA-256…"
+                else -> "Connecting…"
+            },
         ))
         // Keep ownership through cancellation so a late callback cannot reset another transfer.
         val job = host.scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (model.installed) {
+                if (model.installed && uri == null) {
                     showModel(engine.checkInstalledModel(descriptor))
                 } else {
-                    engine.downloadModel(descriptor, networkPolicy = policy).collect { progress ->
+                    val transfer = if (uri != null) {
+                        engine.importModel(descriptor, uri)
+                    } else {
+                        engine.downloadModel(descriptor, networkPolicy = policy)
+                    }
+                    transfer.collect { progress ->
                         ensureActive()
                         showModel(progress)
                         host.container.notificationCoordinator.updateModelDownloadProgress(
-                            modelId = descriptor.displayName,
+                            title = if (uri != null) "Importing ${descriptor.displayName}" else "Downloading ${descriptor.displayName}",
                             progressPercent = (progress.progress * 100).toInt(),
                             statusText = progress.statusLabel,
                         )
@@ -1335,7 +1356,12 @@ class ChatStore(
                 val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
                 val next = when {
                     wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
+                    cancelled && uri != null -> model
                     cancelled -> saved
+                    uri != null -> {
+                        val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
+                        saved.copy(fromFile = true, failure = if (saved.installed) "$reason Existing model kept." else reason)
+                    }
                     else -> saved.copy(failure = e.message ?: "Model operation failed.")
                 }
                 showModel(next)

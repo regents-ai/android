@@ -1,5 +1,11 @@
 package com.regentslabs.mobile.ui.navigation
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -221,6 +227,16 @@ fun RegentsRootApp(
         state.localModelStates.any { it.installed }
     }
 
+    // A picker row can scroll out of composition while Files is open. Keep its target here.
+    var importTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val id = importTarget
+        importTarget = null
+        val uri = result.data?.data
+        if (id != null && result.resultCode == Activity.RESULT_OK && uri != null) {
+            viewModel.importLocalModel(id, uri)
+        }
+    }
     val pendingModel = state.localModelStates.firstOrNull { it.downloading || it.waitingForWifi }
     val selectedModel = state.localModelStates.firstOrNull {
         state.preferences.activeRoute == InferenceRoute.ON_DEVICE && it.modelId == state.preferences.activeModelId
@@ -243,6 +259,19 @@ fun RegentsRootApp(
                 onWait = viewModel::waitForWifiModelDownload,
                 onCancel = viewModel::cancelLocalModelDownload,
                 onCheck = viewModel::checkLocalModel,
+                onImport = { modelId ->
+                    importTarget = modelId
+                    try {
+                        importFile.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                        })
+                    } catch (_: ActivityNotFoundException) {
+                        importTarget = null
+                        Toast.makeText(context, "No file picker available.", Toast.LENGTH_LONG).show()
+                    }
+                },
                 onOpenUrl = viewModel::openExternalUrl,
             )
         }
@@ -379,16 +408,16 @@ fun RegentsRootApp(
                                         pendingAttachments = state.pendingAttachments,
                                         activeRoute = state.preferences.activeRoute,
                                         activeModelId = state.preferences.activeModelId,
-                                        activeModelName = activeModelName,
-                                        modelStatus = selectedModel?.takeIf { !it.installed }?.let { transfer ->
+                                        activeModelName = compactModelTitle,
+                                        modelStatus = selectedModel?.let { transfer ->
                                             val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
-                                            if ((state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model)) {
-                                                when {
-                                                    transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
-                                                    transfer.failure != null -> "Download failed · Retry in Models"
-                                                    else -> "Manage in Models"
-                                                }
-                                            } else null
+                                            when {
+                                                transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
+                                                transfer.failure != null -> "Retry in Models"
+                                                transfer.installed -> null
+                                                (state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
+                                                else -> null
+                                            }
                                         },
                                         availableRamGb = state.telemetry?.availableRamGb,
                                         hasLocalMemory = state.userMdContent.isNotBlank() || state.memoryMdContent.isNotBlank(),

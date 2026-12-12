@@ -69,19 +69,19 @@ class RegentsNotificationCoordinator(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun updateModelDownloadProgress(modelId: String, progressPercent: Int, statusText: String) {
+    fun updateModelDownloadProgress(title: String, progressPercent: Int, statusText: String) {
         if (!canNotify()) return
         val pct = progressPercent.coerceIn(0, 100)
         val nm = systemManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && nm != null) {
             runCatching {
-                val notif = buildAndroid16DownloadLiveUpdate(modelId, pct, statusText)
+                val notif = buildAndroid16DownloadLiveUpdate(title, pct, statusText)
                 nm.notify(NOTIF_ID_DOWNLOAD, notif)
             }.onSuccess { return }
         }
         val notif = NotificationCompat.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
             .setSmallIcon(R.drawable.ic_qs_regents_crown)
-            .setContentTitle("Downloading $modelId")
+            .setContentTitle(title)
             .setContentText(statusText)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(pct < 100)
@@ -94,7 +94,7 @@ class RegentsNotificationCoordinator(private val context: Context) {
 
     @RequiresApi(Build.VERSION_CODES.BAKLAVA)
     private fun buildAndroid16DownloadLiveUpdate(
-        modelId: String,
+        title: String,
         progressPercent: Int,
         statusText: String,
     ): Notification {
@@ -112,7 +112,7 @@ class RegentsNotificationCoordinator(private val context: Context) {
 
         return Notification.Builder(appContext, CHANNEL_LIVE_ACTIVITY)
             .setSmallIcon(R.drawable.ic_qs_regents_crown)
-            .setContentTitle("Downloading $modelId")
+            .setContentTitle(title)
             .setContentText(statusText)
             .setShortCriticalText("$progressPercent%")
             .setStyle(style)
