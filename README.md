@@ -29,9 +29,11 @@ Find the model in any of these places.
 **If something goes wrong**, keep the existing model in place.
 
 - **Wrong size or checksum during import** — Tap **Retry import** and choose the exact file for that model. Renaming a different file won’t work.
-- **Check files reports a mismatch** — Use **Replace from file** with a matching copy before using the model again.
+- **Check files reports a mismatch** — The warning stays with that installed copy across restarts. Use **Replace from file** with a matching copy before using the model again. A verified replacement, a successful recheck or removing the model clears the warning.
 - **File unavailable** — Save a readable copy locally and select it again.
-- **Cancelled or interrupted** — **Cancel** stops an import. After reopening Models, use **Check files** if a copy is installed. **Installed** alone means a file is present. To restart an import, select the file again. Imports start from the beginning.
+- **Cancelled or interrupted** — **Cancel** stops an import. Cancelling or choosing the wrong file leaves the installed copy and any previous warning in place. Choose the file again to restart the import from the beginning.
+
+**Installed** alone means a file is present. Use **Check files** to verify it offline, especially if Android could not save a previous warning.
 
 The app requires Android 11 or later on a 64-bit ARM device. Check the model’s RAM tier before importing. Even a verified model may be unable to run if memory is low or the phone is too hot.
 

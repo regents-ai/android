@@ -1360,8 +1360,10 @@ class ChatStore(
                     cancelled -> saved
                     uri != null -> {
                         val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
-                        saved.copy(fromFile = true, failure = if (saved.installed) "$reason Existing model kept." else reason)
+                        val previous = saved.failure ?: "Existing model kept."
+                        saved.copy(fromFile = true, failure = if (saved.installed) "$reason $previous" else reason)
                     }
+                    saved.failure != null -> saved
                     else -> saved.copy(failure = e.message ?: "Model operation failed.")
                 }
                 showModel(next)

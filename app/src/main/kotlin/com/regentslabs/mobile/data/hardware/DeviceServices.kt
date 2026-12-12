@@ -15,6 +15,9 @@ import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.AtomicFile
+import androidx.core.util.readText
+import androidx.core.util.writeText
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -83,7 +86,7 @@ class NetworkMonitor(context: Context) {
 
         val statusPillLabel: String
             get() = when (posture) {
-                NetworkPosture.OFFLINE -> "Offline · Local AI ready"
+                NetworkPosture.OFFLINE -> "Offline"
                 NetworkPosture.CONSTRAINED -> {
                     val reason = when {
                         isBandwidthConstrained -> "Constrained link"
@@ -555,6 +558,19 @@ class OnDeviceInferenceEngine(private val context: Context) {
         return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.etag")
     }
 
+    private fun mismatchMarker(file: File) =
+        AtomicFile(RegentsModelPathGuard.resolveInside(modelsDir, "${file.name}.sha256-mismatch"))
+
+    // A process may stop between replacing a file and deleting the old warning.
+    private fun copyStamp(file: File) = "${file.length()}:${file.lastModified()}"
+
+    private fun installedFailure(file: File): String? {
+        val marker = mismatchMarker(file)
+        return if (marker.baseFile.isFile && runCatching { marker.readText() }.getOrNull() == copyStamp(file)) {
+            CHECKSUM_MISMATCH
+        } else null
+    }
+
     fun cancelActiveDownload() {
         val snapshot = synchronized(activeDownloadCalls) {
             activeDownloadCalls.toList().also { activeDownloadCalls.clear() }
@@ -574,6 +590,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installedBytes = file.length(),
                 totalBytes = descriptor.sizeBytes ?: file.length(),
                 statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
+                failure = installedFailure(file),
             )
             part.exists() && part.length() > 0L -> {
                 val cpProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
@@ -875,7 +892,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val size = requireNotNull(descriptor.sizeBytes)
         val mismatch = "Wrong file size for ${descriptor.displayName}."
         val progress = inspectState(descriptor).copy(
-            downloading = true, fromFile = true, checksumVerified = false, totalBytes = size,
+            downloading = true, fromFile = true, checksumVerified = false, totalBytes = size, failure = null,
         )
         // Keep both the installed file and any resumable download until verification succeeds.
         val staged = File.createTempFile("import-", ".tmp", modelsDir)
@@ -935,6 +952,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
         currentCoroutineContext().ensureActive()
         if (!staged.renameTo(target)) throw ModelFileException("Could not install ${descriptor.displayName}.")
+        mismatchMarker(target).delete()
         if (staged != part) part.delete()
         checkpointFile(descriptor.id).delete()
         etagFile(descriptor.id).delete()
@@ -951,9 +969,18 @@ class OnDeviceInferenceEngine(private val context: Context) {
     suspend fun checkInstalledModel(descriptor: ModelDescriptor): ModelDownloadState = withContext(Dispatchers.IO) {
         val expected = validateExpectedSha256(descriptor.sha256, false, descriptor.id)
         val file = modelFile(descriptor.id, descriptor)
-        if (computeFileSha256(file) != expected) {
-            throw IOException("Checksum mismatch. Choose a matching file to replace this model.")
+        val actual = computeFileSha256(file)
+        currentCoroutineContext().ensureActive()
+        val marker = mismatchMarker(file)
+        if (actual != expected) {
+            try {
+                marker.writeText(copyStamp(file))
+            } catch (e: IOException) {
+                throw IOException("$CHECKSUM_MISMATCH Could not save this warning.", e)
+            }
+            throw IOException(CHECKSUM_MISMATCH)
         }
+        marker.delete()
         inspectState(descriptor).copy(checksumVerified = true, statusLabel = "Installed · SHA-256 verified")
     }
 
@@ -977,7 +1004,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
         }
         candidatePaths.forEach { file ->
-            file.takeIf { it.exists() }?.delete()
+            if (!file.exists() || file.delete()) mismatchMarker(file).delete()
         }
         runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
         runCatching { checkpointFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
@@ -1198,6 +1225,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }.flowOn(Dispatchers.Default)
 
     companion object {
+        private const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Choose a matching replacement."
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val LARGE_MODEL_BYTES_THRESHOLD = 2_000_000_000L
 
