@@ -28,6 +28,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -627,8 +628,18 @@ internal fun LocalModelControls(
     if (confirmMetered) {
         AlertDialog(
             onDismissRequest = { confirmMetered = false },
-            title = { Text("Download on this connection?") },
-            text = { Text(restriction ?: "${descriptor.displayName} ($size) may use mobile data or a limited connection.") },
+            title = {
+                Text(
+                    "Download on this connection?",
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                )
+            },
+            text = {
+                Text(
+                    restriction ?: "${descriptor.displayName} ($size) may use mobile data or a limited connection.",
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                )
+            },
             confirmButton = {
                 TextButton(enabled = restriction == null, onClick = {
                     confirmMetered = false
