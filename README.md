@@ -31,7 +31,7 @@ Find the model in any of these places.
 - **Wrong size or checksum during import** — Choose the exact file for that model using **Retry import**. If the installed copy also failed its check, use **Replace from file**. Rejecting an incoming file leaves the installed copy’s status unchanged.
 - **Check files reports a mismatch** — The warning stays with that copy across restarts. Chat keeps your draft and opens Models if you try to send with that model. Tap **Replace in Models** in Chat or find the model under **On this phone** in Control Deck. Choose **Replace from file** and select a matching copy. A verified replacement, a successful recheck or removal clears the warning.
 - **File unavailable** — Save a readable copy locally and select it again.
-- **Cancelled or interrupted** — **Cancel** stops an import. Cancelling or choosing the wrong file leaves the installed copy and any previous warning in place. Choose the file again to restart the import from the beginning.
+- **Cancelled or interrupted** — If the import stops before installation, the previous copy and any warning stay in place. Choose the file again to restart. If the verified file was already installed when you tapped **Cancel**, the new copy stays installed. Tap **Check files** to confirm.
 
 **Installed** alone means a file is present. Use **Check files** to verify it offline, especially if Android could not save a previous warning.
 
