@@ -463,8 +463,12 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val waitingForWifi: Boolean = false,
         val verifying: Boolean = false,
         val fromFile: Boolean = false,
-        val failure: String? = null,
-    )
+        val installedFailure: String? = null,
+        val transferFailure: String? = null,
+    ) {
+        val hasUsableFile: Boolean get() = installed && installedFailure == null
+        val failure: String? = if (downloading) null else transferFailure ?: installedFailure
+    }
 
     private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply {
         mkdirs()
@@ -590,7 +594,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installedBytes = file.length(),
                 totalBytes = descriptor.sizeBytes ?: file.length(),
                 statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
-                failure = installedFailure(file),
+                installedFailure = installedFailure(file),
             )
             part.exists() && part.length() > 0L -> {
                 val cpProgress = ParallelRangePlanner.inspectCheckpointBytes(checkpoint)
@@ -892,7 +896,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val size = requireNotNull(descriptor.sizeBytes)
         val mismatch = "Wrong file size for ${descriptor.displayName}."
         val progress = inspectState(descriptor).copy(
-            downloading = true, fromFile = true, checksumVerified = false, totalBytes = size, failure = null,
+            downloading = true, fromFile = true, checksumVerified = false, totalBytes = size,
         )
         // Keep both the installed file and any resumable download until verification succeeds.
         val staged = File.createTempFile("import-", ".tmp", modelsDir)
@@ -1100,6 +1104,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
             inferenceMutex.lock()
             synchronized(engineLock) { activeInferenceCount += 1 }
             try {
+                // Check files may have finished while this turn waited for the engine.
+                installedFailure(weightFile)?.let { throw ModelFileException(it) }
                 val systemText = messages.firstOrNull { it.role == "system" }?.content
                     ?.takeIf { it.isNotBlank() }
                     ?: "You are Regents, a concise private on-device AI assistant."
@@ -1225,7 +1231,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }.flowOn(Dispatchers.Default)
 
     companion object {
-        private const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Choose a matching replacement."
+        private const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Replace this model before using it."
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val LARGE_MODEL_BYTES_THRESHOLD = 2_000_000_000L
 

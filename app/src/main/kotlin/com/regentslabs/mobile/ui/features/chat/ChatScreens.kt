@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -87,8 +89,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -158,6 +161,7 @@ fun ChatTabScreen(
     streamingOverlayFlow: StateFlow<StreamingMessageOverlay?>,
     pendingAttachments: List<ChatAttachment>,
     activeRoute: InferenceRoute,
+    modifier: Modifier = Modifier,
     activeModelId: String = "",
     activeModelName: String,
     modelStatus: String? = null,
@@ -204,7 +208,9 @@ fun ChatTabScreen(
     onDismissTrioCard: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
-    val isShortViewport = LocalConfiguration.current.screenHeightDp < 480
+    val isShortViewport = with(LocalDensity.current) {
+        LocalWindowInfo.current.containerSize.height - WindowInsets.ime.getBottom(this) < 480.dp.roundToPx()
+    }
     val listState = rememberLazyListState()
     val streamingOverlay by streamingOverlayFlow.collectAsStateWithLifecycle()
     val messages = activeThread?.messages.orEmpty()
@@ -262,7 +268,7 @@ fun ChatTabScreen(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .imePadding(),
     ) {

@@ -677,6 +677,7 @@ internal fun LocalModelControls(
             if (!state.downloading && !state.waitingForWifi) {
                 TextButton(enabled = !otherTransfer, onClick = { onImport(id) }) {
                     val action = when {
+                        state.installedFailure != null -> "Replace from file"
                         state.fromFile && state.failure != null -> "Retry import"
                         state.installed -> "Replace from file"
                         else -> "Import file"

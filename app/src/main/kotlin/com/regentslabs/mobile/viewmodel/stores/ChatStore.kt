@@ -16,6 +16,7 @@ import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
 import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.ModelDescriptor
 import com.regentslabs.mobile.core.model.PreparedCloudRequest
 import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.model.RegentsToolContextSnapshot
@@ -505,6 +506,12 @@ class ChatStore(
 
         val prefs = state.preferences
         val route = prefs.activeRoute
+        if (route == InferenceRoute.ON_DEVICE &&
+            state.localModelStates.any { it.modelId == prefs.activeModelId && it.installedFailure != null }
+        ) {
+            host.updateState { it.copy(activeModal = ActiveModalSheet.ModelPicker) }
+            return
+        }
         val connectionsPolicy = prefs.privacyState.allowedConnectionsPolicy
         if (route.isCloud && !connectionsPolicy.allowsRemoteAi) {
             host.postSnackbar(connectionsPolicy.refusalMessage(route.displayName))
@@ -927,10 +934,7 @@ class ChatStore(
                 flushOverlay(force = true)
             }
 
-            suspend fun streamOnDeviceTier() {
-                val model = freshState.availableModels.firstOrNull {
-                    it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
-                } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
+            suspend fun streamOnDeviceTier(model: ModelDescriptor) {
                 actualRoute = InferenceRoute.ON_DEVICE
                 actualModelId = model.id
                 usedCloudRedaction = false
@@ -1071,8 +1075,11 @@ class ChatStore(
                         val onDeviceModel = freshState.availableModels.firstOrNull {
                             it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                         } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
-                        val onDeviceFile = host.container.onDeviceInferenceEngine.modelFile(onDeviceModel.id, onDeviceModel)
-                        val onDeviceInstalled = onDeviceFile.exists() && onDeviceFile.length() > 0L
+                        val local = host.container.onDeviceInferenceEngine.inspectState(onDeviceModel)
+                        // A failed check on the requested model must not redirect the prompt to a desktop.
+                        if (route == InferenceRoute.ON_DEVICE) {
+                            local.installedFailure?.let { throw ModelFileException(it) }
+                        }
                         val telemetry = host.container.deviceTelemetry.snapshot()
                         val onDeviceGateClear = OnDeviceInferenceEngine.checkLoadGate(onDeviceModel, telemetry) == null
                         val selectedCloakModel = targetModelId.takeIf {
@@ -1093,7 +1100,7 @@ class ChatStore(
                                     LanHostValidator.isTailscaleHttpsUrl(device.endpointUrl) ||
                                         (device.tailscaleUrl?.let { LanHostValidator.isTailscaleHttpsUrl(it) } == true)
                                     ),
-                                onDeviceWeightsInstalled = onDeviceInstalled,
+                                onDeviceWeightsInstalled = local.hasUsableFile,
                                 onDeviceLoadGateClear = onDeviceGateClear,
                                 veniceConfigured = freshState.veniceKeySaved || host.resolveVeniceAuth() != null,
                                 boundlessConfigured = freshState.boundlessKeySaved,
@@ -1127,7 +1134,7 @@ class ChatStore(
                                         )
                                     }
                                     HybridRouteTier.ON_DEVICE_LITERT -> {
-                                        streamOnDeviceTier()
+                                        streamOnDeviceTier(onDeviceModel)
                                     }
                                     HybridRouteTier.CLOUD_SHIELDED -> {
                                         val cloudRoute = cascadePlan.cloudEscalationRoute ?: continue
@@ -1141,7 +1148,7 @@ class ChatStore(
                             } catch (e: Exception) {
                                 lastCascadeError = e
                                 // Only cascade to the next tier if no tokens have streamed yet.
-                                if (rawAccumulatedText.isNotEmpty()) throw e
+                                if (e is ModelFileException || rawAccumulatedText.isNotEmpty()) throw e
                             }
                         }
                         if (!succeeded && lastCascadeError != null) {
@@ -1280,7 +1287,7 @@ class ChatStore(
     fun waitForWifiModelDownload(modelId: String) {
         if (modelDownloadJob != null || pendingModel != null || host.state.preferences.privacyState.cloakLocalOnly) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.installed } ?: return
-        showModel(model.copy(waitingForWifi = true, fromFile = false, failure = null, statusLabel = "Waiting for Wi-Fi"))
+        showModel(model.copy(waitingForWifi = true, fromFile = false, transferFailure = null, statusLabel = "Waiting for Wi-Fi"))
         modelConnectionChanged()
     }
 
@@ -1318,7 +1325,7 @@ class ChatStore(
             return
         }
         showModel(model.copy(
-            downloading = true, waitingForWifi = false, failure = null,
+            downloading = true, waitingForWifi = false, transferFailure = null,
             fromFile = uri != null, verifying = model.installed && uri == null,
             progress = if (uri != null) 0f else model.progress,
             statusLabel = when {
@@ -1361,10 +1368,10 @@ class ChatStore(
                     uri != null -> {
                         val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
                         val previous = saved.failure ?: "Existing model kept."
-                        saved.copy(fromFile = true, failure = if (saved.installed) "$reason $previous" else reason)
+                        saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
                     }
                     saved.failure != null -> saved
-                    else -> saved.copy(failure = e.message ?: "Model operation failed.")
+                    else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
                 }
                 showModel(next)
                 if (e is CancellationException) throw e

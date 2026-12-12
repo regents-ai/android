@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -224,7 +225,7 @@ fun RegentsRootApp(
     }
 
     val hasLocalModelInstalled = remember(state.localModelStates) {
-        state.localModelStates.any { it.installed }
+        state.localModelStates.any { it.hasUsableFile }
     }
 
     // A picker row can scroll out of composition while Files is open. Keep its target here.
@@ -241,8 +242,9 @@ fun RegentsRootApp(
     val selectedModel = state.localModelStates.firstOrNull {
         state.preferences.activeRoute == InferenceRoute.ON_DEVICE && it.modelId == state.preferences.activeModelId
     }
-    val deckModel = pendingModel ?: selectedModel ?: state.localModelStates.firstOrNull { it.failure != null }
-        ?: state.localModelStates.firstOrNull { it.installed } ?: state.localModelStates.firstOrNull()
+    val deckModel = pendingModel ?: selectedModel ?: state.localModelStates.firstOrNull { it.installedFailure != null }
+        ?: state.localModelStates.firstOrNull { it.failure != null }
+        ?: state.localModelStates.firstOrNull { it.hasUsableFile } ?: state.localModelStates.firstOrNull()
     val modelControls: @Composable (String) -> Unit = { id ->
         val transfer = state.localModelStates.firstOrNull { it.modelId == id }
         val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == id }
@@ -401,6 +403,7 @@ fun RegentsRootApp(
                             entry<RegentsNavKey.MainTabs> {
                                 when (selectedTabIndex) {
                                     0 -> ChatTabScreen(
+                                        modifier = Modifier.consumeWindowInsets(innerPadding),
                                         threads = state.threads,
                                         activeThread = state.activeThread,
                                         composerTextFlow = viewModel.composerText,
@@ -413,6 +416,7 @@ fun RegentsRootApp(
                                             val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
                                             when {
                                                 transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
+                                                transfer.installedFailure != null -> "Replace in Models"
                                                 transfer.failure != null -> "Retry in Models"
                                                 transfer.installed -> null
                                                 (state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
