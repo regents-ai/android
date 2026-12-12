@@ -1336,12 +1336,13 @@ class ChatStore(
         ))
         // Keep ownership through cancellation so a late callback cannot reset another transfer.
         val job = host.scope.launch(start = CoroutineStart.LAZY) {
+            var installedImport: ModelDownloadState? = null
             try {
                 if (model.installed && uri == null) {
                     showModel(engine.checkInstalledModel(descriptor))
                 } else {
                     val transfer = if (uri != null) {
-                        engine.importModel(descriptor, uri)
+                        engine.importModel(descriptor, uri) { installedImport = it }
                     } else {
                         engine.downloadModel(descriptor, networkPolicy = policy)
                     }
@@ -1363,7 +1364,7 @@ class ChatStore(
                 val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
                 val next = when {
                     wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
-                    cancelled && uri != null -> model
+                    cancelled && uri != null -> installedImport ?: model
                     cancelled -> saved
                     uri != null -> {
                         val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."

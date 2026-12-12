@@ -891,7 +891,11 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
     }
 
-    fun importModel(descriptor: ModelDescriptor, uri: Uri): Flow<ModelDownloadState> = flow {
+    fun importModel(
+        descriptor: ModelDescriptor,
+        uri: Uri,
+        onInstalled: (ModelDownloadState) -> Unit,
+    ): Flow<ModelDownloadState> = flow {
         val expected = requireNotNull(validateExpectedSha256(descriptor.sha256, false, descriptor.id))
         val size = requireNotNull(descriptor.sizeBytes)
         val mismatch = "Wrong file size for ${descriptor.displayName}."
@@ -936,7 +940,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 }
             }
             emit(progress.copy(verifying = true, progress = 0.99f, installedBytes = size, statusLabel = "Verifying SHA-256…"))
-            emit(verifyAndInstall(descriptor, staged, expected))
+            val installed = verifyAndInstall(descriptor, staged, expected)
+            // Cancellation can drop the final emission across flowOn after the file was replaced.
+            onInstalled(installed)
+            emit(installed)
         } finally {
             staged.delete()
         }
