@@ -24,6 +24,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -697,51 +698,56 @@ fun HelpAndFeedbackSheet(
 
                     // Message composer
                     RegentCard(modifier = Modifier.bringIntoViewRequester(feedbackCard)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 96.dp)
-                                .clip(RoundedCornerShape(RegentDimens.CardRadius))
-                                .background(RegentColors.Bg)
-                                .padding(12.dp),
-                        ) {
-                            if (message.isEmpty()) {
-                                Text(
-                                    text = "Share feedback, describe a bug on ${topic.screenTitle}, or suggest an improvement…",
-                                    style = RegentType.Body14,
-                                    color = RegentColors.TextMuted.copy(alpha = 0.72f),
-                                )
-                            }
-                            BasicTextField(
-                                value = message,
-                                onValueChange = { next ->
-                                    message = next.take(FeedbackSubmitter.MAX_MESSAGE_CHARACTERS)
-                                    if (detectedSecretKinds.isNotEmpty()) detectedSecretKinds = emptyList()
-                                    if (sendError != null) sendError = null
-                                },
-                                enabled = !isSending,
-                                textStyle = RegentType.Body14.copy(color = RegentColors.Prose),
-                                cursorBrush = SolidColor(chapter.key),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
+                        BasicTextField(
+                            value = message,
+                            onValueChange = { next ->
+                                message = next.take(FeedbackSubmitter.MAX_MESSAGE_CHARACTERS)
+                                if (detectedSecretKinds.isNotEmpty()) detectedSecretKinds = emptyList()
+                                if (sendError != null) sendError = null
+                            },
+                            enabled = !isSending,
+                            textStyle = RegentType.Body14.copy(color = RegentColors.Prose),
+                            cursorBrush = SolidColor(chapter.key),
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "View: ${topic.activeViewTag}",
-                                style = RegentType.Mono.copy(fontSize = 11.sp),
-                                color = RegentColors.TextMuted,
-                            )
-                            Text(
-                                text = "${message.length} / ${FeedbackSubmitter.MAX_MESSAGE_CHARACTERS}",
-                                style = RegentType.Mono.copy(fontSize = 11.sp),
-                                color = RegentColors.TextMuted,
-                            )
-                        }
+                            decorationBox = { input ->
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 96.dp)
+                                            .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                                            .background(RegentColors.Bg)
+                                            .padding(12.dp),
+                                    ) {
+                                        if (message.isEmpty()) {
+                                            Text(
+                                                text = "Share feedback or report a bug…",
+                                                style = RegentType.Body14,
+                                                color = RegentColors.TextMuted.copy(alpha = 0.72f),
+                                            )
+                                        }
+                                        input()
+                                    }
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = "View: ${topic.activeViewTag}",
+                                            modifier = Modifier.padding(end = 8.dp),
+                                            style = RegentType.Mono.copy(fontSize = 11.sp),
+                                            color = RegentColors.TextMuted,
+                                        )
+                                        Text(
+                                            text = "${message.length} / ${FeedbackSubmitter.MAX_MESSAGE_CHARACTERS}",
+                                            style = RegentType.Mono.copy(fontSize = 11.sp),
+                                            color = RegentColors.TextMuted,
+                                        )
+                                    }
+                                }
+                            },
+                        )
                     }
 
                     // Optional screenshot attachment card (current screen snapshot + photo picker)

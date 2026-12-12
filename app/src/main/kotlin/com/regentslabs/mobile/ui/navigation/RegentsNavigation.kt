@@ -1052,6 +1052,8 @@ private fun RegentsMainTopBar(
             when (selectedTabIndex) {
                 0 -> Row(
                     modifier = Modifier
+                        // Leave both 40 dp leading controls reachable when the model name grows.
+                        .padding(horizontal = 80.dp)
                         .widthIn(max = 196.dp)
                         .clip(CircleShape)
                         .background(RegentColors.Surface)
