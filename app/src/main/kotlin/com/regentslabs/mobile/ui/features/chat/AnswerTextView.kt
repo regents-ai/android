@@ -44,6 +44,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -92,7 +93,7 @@ fun AnswerTextView(
                     is MarkdownBlock.Paragraph -> {
                         Text(
                             text = buildInlineAnnotated(block.spans, chapter.key),
-                            style = RegentType.Body,
+                            style = RegentType.Body.copy(textDirection = TextDirection.Content),
                             color = RegentColors.Prose,
                         )
                     }
