@@ -11,6 +11,30 @@ Native Android companion app engineered for 1:1 visual, architectural, wire, and
 - **2.6× Faster Cold Launch (`657 ms` → `253 ms`):** Lazy `RegentsAppContainer` initialization, off-main-thread dynamic launcher shortcuts & local model disk inspection, and an embedded **ART Baseline Profile** (`app/src/main/baseline-prof.txt` compiled into `assets/dexopt/baseline.prof`) verified on signed R8 Release builds with `0` fatal exceptions, `0` ANRs, and `0` R8 reflection errors.
 - **GitHub Actions Android CI:** Verified **100% green** (`build-and-unit-tests` including `:core:test`, `:app:testDebugUnitTest`, `:app:lintDebug`, R8 `:app:bundleRelease`, plus Android 36 KVM `emulator-ui-tests`).
 
+## Upcoming · Import or replace an on-device model offline
+
+**Public beta 6 does not include this feature.** The upcoming Android app accepts one saved `.litertlm` file for Nanbeige 4.3 3B, Gemma 4 E2B, Gemma 4 E4B, MiniCPM5 15B-A2.5B or Qwen 2.5 1.5B Q8. iPhone model folders and other model formats are unsupported.
+
+Find the model in any of these places.
+
+- **Chat → tap the model name → Models → On-Device** lists all five models.
+- **Chat actions (⋯) → Settings → On-Device Model Manager** also shows total and free RAM.
+- **Chat actions (⋯) → Cloak Control Deck → On this phone** shows one model. Use Models or Settings for a different one.
+
+1. Before going offline, save the exact model file on your phone. A new model’s row shows the source link. An installed model’s row shows the expected filename. Leave room for another full copy plus 256 MiB of free space.
+2. Finish, pause or cancel any other transfer, including a wait for Wi-Fi. Tap **Import file** or **Replace from file** on the model’s row. Choose the local file in Android’s file picker. Chat attachments are separate.
+3. Wait for **Installed · Verified**. The app checks the byte count and SHA-256 checksum before replacing the current copy. To check it again offline, tap **Check files** and look for **Installed · SHA-256 verified**.
+4. To use the model in Chat, tap its card in **Models**. Importing leaves your Chat selection unchanged.
+
+**If something goes wrong**, keep the existing model in place.
+
+- **Wrong size or checksum during import** — Tap **Retry import** and choose the exact file for that model. Renaming a different file won’t work.
+- **Check files reports a mismatch** — Use **Replace from file** with a matching copy before using the model again.
+- **File unavailable** — Save a readable copy locally and select it again.
+- **Cancelled or interrupted** — **Cancel** stops an import. After reopening Models, use **Check files** if a copy is installed. **Installed** alone means a file is present. To restart an import, select the file again. Imports start from the beginning.
+
+The app requires Android 11 or later on a 64-bit ARM device. Check the model’s RAM tier before importing. Even a verified model may be unable to run if memory is low or the phone is too hot.
+
 ## Android-Exclusive 2026 Capabilities (Beyond iOS)
 
 Built specifically for Android 13–17 (`compileSdk 37.2`, `targetSdk 36`) while preserving Regents 3.0's restrained dark editorial design language:
