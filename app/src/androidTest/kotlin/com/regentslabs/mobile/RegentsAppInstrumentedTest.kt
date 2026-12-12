@@ -114,9 +114,9 @@ class RegentsAppInstrumentedTest {
         }
         composeRule.onNodeWithText("Cloak Control Deck").performClick()
         composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodesWithText("LAN & Tailscale desktop controls").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("LAN & Tailscale Mesh").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("LAN & Tailscale desktop controls").assertIsDisplayed()
+        composeRule.onNodeWithText("LAN & Tailscale Mesh").assertIsDisplayed()
         captureShot("02b_cloak_deck", dialog = true)
         dismissModalDialog()
 
