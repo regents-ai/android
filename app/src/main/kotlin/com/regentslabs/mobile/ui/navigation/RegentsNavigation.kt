@@ -74,8 +74,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -156,6 +158,7 @@ import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentTheme
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentApprovalTarget
@@ -256,12 +259,6 @@ fun RegentsRootApp(
         promptGuard.onResume(SystemClock.elapsedRealtime())
         notificationRefreshTick += 1
     }
-    LaunchedEffect(windowInfo.isWindowFocused) {
-        promptGuard.onWindowFocusChanged(windowInfo.isWindowFocused, SystemClock.elapsedRealtime())
-        if (windowInfo.isWindowFocused) {
-            notificationRefreshTick += 1
-        }
-    }
     var requestedNotificationsThisRun by rememberSaveable { mutableStateOf(false) }
     var promptedNotificationsThisSession by rememberSaveable { mutableStateOf(false) }
     var shownNotificationBlockedHint by rememberSaveable { mutableStateOf(false) }
@@ -278,6 +275,26 @@ fun RegentsRootApp(
             activity = activity,
             hasRequestedPermissionBefore = hasRequestedNotificationPermission,
         )
+    }
+    val latestNotificationAccessState by rememberUpdatedState(notificationAccessState)
+    val latestHasRequestedNotificationPermission by rememberUpdatedState(hasRequestedNotificationPermission)
+    LaunchedEffect(windowInfo) {
+        snapshotFlow { windowInfo.isWindowFocused }
+            .distinctUntilChanged()
+            .collect { hasFocus ->
+                val wasInFlight = promptGuard.inFlight
+                promptGuard.onWindowFocusChanged(hasFocus, SystemClock.elapsedRealtime())
+                if (hasFocus) {
+                    val stateChanged = RegentsNotificationCoordinator.currentAccessState(
+                        context = context,
+                        activity = activity,
+                        hasRequestedPermissionBefore = latestHasRequestedNotificationPermission,
+                    ) != latestNotificationAccessState
+                    if (wasInFlight || stateChanged) {
+                        notificationRefreshTick += 1
+                    }
+                }
+            }
     }
 
     fun openNotificationSettings() {
