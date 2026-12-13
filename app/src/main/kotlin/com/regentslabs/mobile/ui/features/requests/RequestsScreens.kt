@@ -40,11 +40,13 @@ import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
+import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentCardSlice
 import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentHairlineList
+import com.regentslabs.mobile.ui.components.RegentNotificationRecoveryNotice
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonSignalBars
@@ -68,6 +70,9 @@ fun RequestsTabScreen(
     hideBalances: Boolean,
     networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
     walletSnapshotCachedAtMs: Long? = null,
+    notificationAccessState: NotificationAccessState = NotificationAccessState.ENABLED,
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onOpenSignIn: () -> Unit,
     onViewAgents: () -> Unit,
     onRefresh: () -> Unit,
@@ -96,12 +101,28 @@ fun RequestsTabScreen(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
-            RegentEmptyState(
-                title = "You’re all caught up",
-                message = "When a paired agent requests USDC, you’ll see the amount and recipient here.",
-                actionLabel = "View Agents",
-                onAction = onViewAgents,
-            )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RegentEmptyState(
+                    title = "You’re all caught up",
+                    message = "When a paired agent requests USDC, you’ll see the amount and recipient here.",
+                    actionLabel = "View Agents",
+                    onAction = onViewAgents,
+                )
+                if (notificationAccessState != NotificationAccessState.ENABLED) {
+                    RegentNotificationRecoveryNotice(
+                        accessState = notificationAccessState,
+                        permissionMessage = "Approval alerts are off. Enable notifications for pending requests.",
+                        blockedMessage = "Approval alerts are blocked in Android Settings.",
+                        onEnable = onRequestNotificationPermission,
+                        onOpenSettings = onOpenNotificationSettings,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+            }
         }
         return
     }
@@ -164,6 +185,18 @@ fun RequestsTabScreen(
                         color = RegentColors.MineralInkSecondary,
                     )
                 }
+            }
+        }
+        if (notificationAccessState != NotificationAccessState.ENABLED) {
+            item {
+                RegentNotificationRecoveryNotice(
+                    accessState = notificationAccessState,
+                    permissionMessage = "Approval alerts are off.",
+                    blockedMessage = "Approval alerts are blocked in Android Settings.",
+                    onEnable = onRequestNotificationPermission,
+                    onOpenSettings = onOpenNotificationSettings,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
             }
         }
         if (networkStatus.posture.isLowBandwidth) {

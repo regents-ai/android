@@ -1032,6 +1032,9 @@ class OnDeviceInferenceEngine(private val context: Context) {
         currentCoroutineContext().ensureActive()
         val marker = mismatchMarker(file)
         if (actual != expected) {
+            synchronized(engineLock) {
+                if (loadedModelPath == file.absolutePath) close()
+            }
             try {
                 marker.writeText(copyStamp(file))
             } catch (e: IOException) {

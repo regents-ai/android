@@ -1349,11 +1349,17 @@ class ChatStore(
         return next
     }
 
+    private enum class LocalModelTransferMode {
+        DOWNLOAD,
+        CHECK,
+        IMPORT,
+    }
+
     fun waitForWifiModelDownload(modelId: String) {
         if (modelDownloadJob != null || pendingModel != null || modelId in deletingModelIds ||
             host.state.preferences.privacyState.cloakLocalOnly
         ) return
-        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.installed } ?: return
+        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.hasUsableFile } ?: return
         nextModelActionGeneration(modelId)
         showModel(model.copy(waitingForWifi = true, fromFile = false, transferFailure = null, statusLabel = "Waiting for Wi-Fi"))
         modelConnectionChanged()
@@ -1365,14 +1371,14 @@ class ChatStore(
     ) {
         if (modelId in deletingModelIds) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
-        if (model.installed || host.state.preferences.privacyState.cloakLocalOnly) return
-        runModelTransfer(model, networkPolicy)
+        if (model.hasUsableFile || host.state.preferences.privacyState.cloakLocalOnly) return
+        runModelTransfer(model, LocalModelTransferMode.DOWNLOAD, networkPolicy)
     }
 
     fun checkLocalModel(modelId: String) {
         if (modelId in deletingModelIds) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && it.installed } ?: return
-        runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY)
+        runModelTransfer(model, LocalModelTransferMode.CHECK, DownloadNetworkPolicy.WIFI_ONLY)
     }
 
     fun importLocalModel(modelId: String, uri: Uri) {
@@ -1381,27 +1387,40 @@ class ChatStore(
             host.postSnackbar("Reopen Models and choose the file again.")
             return
         }
-        runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY, uri)
+        runModelTransfer(model, LocalModelTransferMode.IMPORT, DownloadNetworkPolicy.WIFI_ONLY, uri)
     }
 
-    private fun runModelTransfer(model: ModelDownloadState, policy: DownloadNetworkPolicy, uri: Uri? = null) {
+    private fun runModelTransfer(
+        model: ModelDownloadState,
+        mode: LocalModelTransferMode,
+        policy: DownloadNetworkPolicy,
+        uri: Uri? = null,
+    ) {
         val modelId = model.modelId
         if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true || modelId in deletingModelIds) return
         val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
         val engine = host.container.onDeviceInferenceEngine
         wifiOnly = policy == DownloadNetworkPolicy.WIFI_ONLY
-        if (uri == null && !model.installed && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
+        if (mode == LocalModelTransferMode.DOWNLOAD && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
             waitForWifiModelDownload(modelId)
             return
         }
+        val replacingCorrupted = mode == LocalModelTransferMode.DOWNLOAD && model.installed && model.installedFailure != null
         nextModelActionGeneration(modelId)
         showModel(model.copy(
-            downloading = true, waitingForWifi = false, transferFailure = null,
-            fromFile = uri != null, verifying = model.installed && uri == null,
-            progress = if (uri != null) 0f else model.progress,
+            installed = if (replacingCorrupted) false else model.installed,
+            installedFailure = if (replacingCorrupted) null else model.installedFailure,
+            installedBytes = if (replacingCorrupted) 0L else model.installedBytes,
+            downloading = true,
+            waitingForWifi = false,
+            transferFailure = null,
+            fromFile = mode == LocalModelTransferMode.IMPORT,
+            verifying = mode == LocalModelTransferMode.CHECK,
+            progress = if (mode == LocalModelTransferMode.IMPORT || replacingCorrupted) 0f else model.progress,
             statusLabel = when {
-                uri != null -> "Opening file…"
-                model.installed -> "Verifying SHA-256…"
+                mode == LocalModelTransferMode.IMPORT -> "Opening file…"
+                mode == LocalModelTransferMode.CHECK -> "Verifying SHA-256…"
+                replacingCorrupted -> "Clearing corrupted weights…"
                 else -> "Connecting…"
             },
         ))
@@ -1409,14 +1428,15 @@ class ChatStore(
         val job = host.scope.launch(start = CoroutineStart.LAZY) {
             val promotedModel = AtomicReference<ModelDownloadState?>(null)
             try {
-                when {
-                    model.installed && uri == null -> {
+                when (mode) {
+                    LocalModelTransferMode.CHECK -> {
                         showModel(engine.checkInstalledModel(descriptor))
                     }
-                    uri != null -> {
+                    LocalModelTransferMode.IMPORT -> {
+                        val importUri = requireNotNull(uri)
                         val installed = engine.importModel(
                             descriptor = descriptor,
-                            uri = uri,
+                            uri = importUri,
                             onProgress = { progress ->
                                 ensureActive()
                                 showModel(progress)
@@ -1430,7 +1450,13 @@ class ChatStore(
                         )
                         showModel(installed)
                     }
-                    else -> {
+                    LocalModelTransferMode.DOWNLOAD -> {
+                        if (replacingCorrupted) {
+                            withContext(Dispatchers.IO) {
+                                engine.deleteInstalledModel(modelId)
+                            }
+                            ensureActive()
+                        }
                         engine.downloadModel(
                             descriptor = descriptor,
                             networkPolicy = policy,
@@ -1458,10 +1484,10 @@ class ChatStore(
                     val saved = withContext(NonCancellable + Dispatchers.IO) { engine.inspectState(descriptor) }
                     val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
                     when {
-                        wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
-                        cancelled && uri != null -> model
+                        wait && !saved.hasUsableFile -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
+                        cancelled && mode == LocalModelTransferMode.IMPORT -> model
                         cancelled -> saved
-                        uri != null -> {
+                        mode == LocalModelTransferMode.IMPORT -> {
                             val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
                             val previous = saved.failure ?: "Existing model kept."
                             saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)

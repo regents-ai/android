@@ -44,6 +44,7 @@ data class RegentsPreferences(
     val reducedMotionOverride: Boolean = false,
     val selectedTabIndex: Int = 0,
     val appearance: RegentAppearance = RegentAppearance.YUKON_PAPER,
+    val notificationPermissionRequested: Boolean = false,
 )
 
 class PreferencesRepository(
@@ -106,6 +107,7 @@ class PreferencesRepository(
             appearance = prefs[KEY_APPEARANCE]
                 ?.let { runCatching { RegentAppearance.valueOf(it) }.getOrNull() }
                 ?: RegentAppearance.YUKON_PAPER,
+            notificationPermissionRequested = prefs[KEY_NOTIFICATION_PERMISSION_REQUESTED] ?: false,
         )
     }.flowOn(Dispatchers.IO)
 
@@ -240,6 +242,10 @@ class PreferencesRepository(
         context.regentsDataStore.edit { it[KEY_APPEARANCE] = appearance.name }
     }
 
+    suspend fun setNotificationPermissionRequested(requested: Boolean) {
+        context.regentsDataStore.edit { it[KEY_NOTIFICATION_PERMISSION_REQUESTED] = requested }
+    }
+
     companion object {
         private const val AAD_CUSTOM_ENTITIES = "prefs:custom_private_entities_v1"
         private const val AAD_PAIRED_CLOAK = "prefs:paired_cloak_device_v1"
@@ -263,5 +269,6 @@ class PreferencesRepository(
         private val KEY_REDUCED_MOTION_OVERRIDE = booleanPreferencesKey("reduced_motion_override")
         private val KEY_SELECTED_TAB = stringPreferencesKey("selected_tab_index")
         private val KEY_APPEARANCE = stringPreferencesKey("regent_appearance_mode")
+        private val KEY_NOTIFICATION_PERMISSION_REQUESTED = booleanPreferencesKey("notification_permission_requested")
     }
 }

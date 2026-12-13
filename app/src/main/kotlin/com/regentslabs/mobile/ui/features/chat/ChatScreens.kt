@@ -124,6 +124,7 @@ import com.regentslabs.mobile.core.security.SecretTripwire
 import com.regentslabs.mobile.data.hardware.DeviceTelemetry
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
+import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.ui.components.LiveTokenPulseView
 import com.regentslabs.mobile.ui.components.RegentActionDisc
@@ -133,6 +134,7 @@ import com.regentslabs.mobile.ui.components.RegentDividerTone
 import com.regentslabs.mobile.ui.components.RegentEmblem
 import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentMetricRow
+import com.regentslabs.mobile.ui.components.RegentNotificationRecoveryNotice
 import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
@@ -1422,6 +1424,9 @@ fun CloakControlDeckSheet(
     onPullTranscript: (CloakTranscript) -> Unit,
     onOpenScreenshotSearch: () -> Unit,
     onUnpair: () -> Unit,
+    notificationAccessState: NotificationAccessState = NotificationAccessState.ENABLED,
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -1723,6 +1728,18 @@ fun CloakControlDeckSheet(
                             Text(text = note, style = RegentType.Caption, color = RegentColors.Warning)
                         }
                     }
+                }
+            }
+
+            if (pairedDevice != null && notificationAccessState != NotificationAccessState.ENABLED) {
+                item {
+                    RegentNotificationRecoveryNotice(
+                        accessState = notificationAccessState,
+                        permissionMessage = "Desktop approval alerts are off.",
+                        blockedMessage = "Desktop approval alerts are blocked in Android Settings.",
+                        onEnable = onRequestNotificationPermission,
+                        onOpenSettings = onOpenNotificationSettings,
+                    )
                 }
             }
 

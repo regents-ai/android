@@ -579,6 +579,11 @@ class RegentsAppViewModel(
         viewModelScope.launch { container.preferencesRepository.setAppearance(appearance) }
     }
 
+    fun markNotificationPermissionRequested() {
+        if (_uiState.value.preferences.notificationPermissionRequested) return
+        viewModelScope.launch { container.preferencesRepository.setNotificationPermissionRequested(true) }
+    }
+
     fun setActiveRouteAndModel(route: InferenceRoute, modelId: String) {
         val wasLocal = !_uiState.value.preferences.activeRoute.isCloud
         val switchingToCloudWithFiles = wasLocal && route.isCloud && _uiState.value.pendingAttachments.isNotEmpty()

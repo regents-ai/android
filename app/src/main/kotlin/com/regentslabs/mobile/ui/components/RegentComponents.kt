@@ -30,12 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,9 +63,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -71,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
+import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.ui.theme.LocalReduceMotion
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
@@ -893,6 +898,101 @@ fun RegentPrivacyCurtain(
                 accentColor = Color.White,
                 contentColor = Color(0xFF111113),
             )
+        }
+    }
+}
+
+/**
+ * Non-intrusive inline opt-in / double-denial recovery notice for Android notification access.
+ * Uses icon + color + text (WCAG 1.4.1), 48dp touch target, RTL-aware text direction, and
+ * stacks vertically on narrow screens or large accessibility font scales.
+ */
+@Composable
+fun RegentNotificationRecoveryNotice(
+    accessState: NotificationAccessState,
+    permissionMessage: String,
+    blockedMessage: String,
+    onEnable: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    enableActionLabel: String = "Enable alerts",
+    settingsActionLabel: String = "Open Settings",
+) {
+    if (accessState == NotificationAccessState.ENABLED) return
+    val chapter = LocalRegentChapter.current
+    val isBlocked = accessState == NotificationAccessState.BLOCKED_IN_SETTINGS
+    val message = if (isBlocked) blockedMessage else permissionMessage
+    val actionLabel = if (isBlocked) settingsActionLabel else enableActionLabel
+    val onAction = if (isBlocked) onOpenSettings else onEnable
+    val stackVertically = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.3f
+
+    RegentCard(
+        modifier = modifier.fillMaxWidth(),
+        borderColor = RegentColors.Warning.copy(alpha = 0.4f),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        if (stackVertically) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.NotificationsOff,
+                        contentDescription = null,
+                        tint = RegentColors.Warning,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp),
+                    )
+                    Text(
+                        text = message,
+                        style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                        color = RegentColors.Prose,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = RegentType.SemiBold.copy(fontSize = 13.sp, textDirection = TextDirection.Content),
+                        color = chapter.key,
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.NotificationsOff,
+                    contentDescription = null,
+                    tint = RegentColors.Warning,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = message,
+                    style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                    color = RegentColors.Prose,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = RegentType.SemiBold.copy(fontSize = 13.sp, textDirection = TextDirection.Content),
+                        color = chapter.key,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

@@ -4,10 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
@@ -61,8 +60,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +72,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,7 +104,10 @@ import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
+import com.regentslabs.mobile.core.qr.RegentUniversalQR
+import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
+import com.regentslabs.mobile.data.hardware.RegentsNotificationCoordinator
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.ui.components.CommandPaletteAction
 import com.regentslabs.mobile.ui.components.RegentBackdrop
@@ -144,8 +150,10 @@ import com.regentslabs.mobile.ui.features.wallet.UnifiedActivityScreen
 import com.regentslabs.mobile.ui.features.wallet.WalletTabScreen
 import com.regentslabs.mobile.ui.theme.RegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
+import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentTheme
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.launch
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentApprovalTarget
 import com.regentslabs.mobile.viewmodel.RegentFundingMode
@@ -232,19 +240,87 @@ fun RegentsRootApp(
         state.localModelStates.any { it.hasUsableFile }
     }
 
-    // Request POST_NOTIFICATIONS contextually only when a user initiates a model transfer (never in MainActivity.onCreate).
-    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    // Request POST_NOTIFICATIONS contextually only on user-initiated transfers, pairing, or explicit alert opt-ins
+    // (never in MainActivity.onCreate(), keeping API 36 cold launch completely prompt-free).
+    val coroutineScope = rememberCoroutineScope()
+    var notificationRefreshTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notificationRefreshTick += 1
+    }
+    var requestedNotificationsThisRun by rememberSaveable { mutableStateOf(false) }
+    var promptedNotificationsThisSession by rememberSaveable { mutableStateOf(false) }
+    var shownNotificationBlockedHint by rememberSaveable { mutableStateOf(false) }
+    val hasRequestedNotificationPermission =
+        requestedNotificationsThisRun || state.preferences.notificationPermissionRequested
+    val notificationAccessState = remember(
+        notificationRefreshTick,
+        hasRequestedNotificationPermission,
+    ) {
+        RegentsNotificationCoordinator.currentAccessState(
+            context = context,
+            activity = activity,
+            hasRequestedPermissionBefore = hasRequestedNotificationPermission,
+        )
+    }
+
+    fun openNotificationSettings() {
+        if (!RegentsNotificationCoordinator.openAppNotificationSettings(context)) {
+            Toast.makeText(context, "Open Android Settings to enable notifications for Regents.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun showNotificationBlockedRecoverySnackbar(force: Boolean = false) {
+        if (!force && shownNotificationBlockedHint) return
+        shownNotificationBlockedHint = true
+        coroutineScope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "Notifications are off. Enable them in Android Settings for progress & approval alerts.",
+                actionLabel = "Settings",
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                openNotificationSettings()
+            }
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* Permission result handled gracefully by RegentsNotificationCoordinator.canNotify() */ }
-    fun requestNotificationsForTransferIfNeeded() {
-        if (askedNotificationPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+    ) { granted ->
+        notificationRefreshTick += 1
         if (!granted) {
-            askedNotificationPermission = true
-            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            val updated = RegentsNotificationCoordinator.currentAccessState(
+                context = context,
+                activity = activity,
+                hasRequestedPermissionBefore = true,
+            )
+            if (updated == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+                showNotificationBlockedRecoverySnackbar(force = true)
+            }
         }
+    }
+
+    fun requestNotificationsIfNeeded(explicitUserTap: Boolean = false) {
+        val current = RegentsNotificationCoordinator.currentAccessState(
+            context = context,
+            activity = activity,
+            hasRequestedPermissionBefore = hasRequestedNotificationPermission,
+        )
+        if (current == NotificationAccessState.ENABLED) return
+        if (current == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+            if (explicitUserTap) {
+                openNotificationSettings()
+            } else {
+                showNotificationBlockedRecoverySnackbar(force = false)
+            }
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (!explicitUserTap && promptedNotificationsThisSession) return
+        promptedNotificationsThisSession = true
+        requestedNotificationsThisRun = true
+        viewModel.markNotificationPermissionRequested()
+        runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
 
     // A picker row can scroll out of composition while Files is open. Keep its target here.
@@ -254,7 +330,7 @@ fun RegentsRootApp(
         importTarget = null
         val uri = result.data?.data
         if (id != null && result.resultCode == Activity.RESULT_OK && uri != null) {
-            requestNotificationsForTransferIfNeeded()
+            requestNotificationsIfNeeded()
             viewModel.importLocalModel(id, uri)
         }
     }
@@ -278,10 +354,13 @@ fun RegentsRootApp(
                 totalRamGb = hardware.totalRamGb,
                 otherTransfer = pendingModel != null && pendingModel.modelId != id,
                 onDownload = { modelId, policy ->
-                    requestNotificationsForTransferIfNeeded()
+                    requestNotificationsIfNeeded()
                     viewModel.downloadLocalModel(modelId, policy)
                 },
-                onWait = viewModel::waitForWifiModelDownload,
+                onWait = { modelId ->
+                    requestNotificationsIfNeeded()
+                    viewModel.waitForWifiModelDownload(modelId)
+                },
                 onCancel = viewModel::cancelLocalModelDownload,
                 onCheck = viewModel::checkLocalModel,
                 onImport = { modelId ->
@@ -297,7 +376,10 @@ fun RegentsRootApp(
                         Toast.makeText(context, "No file picker available.", Toast.LENGTH_LONG).show()
                     }
                 },
+                onDelete = viewModel::deleteLocalModel,
                 onOpenUrl = viewModel::openExternalUrl,
+                notificationAccessState = notificationAccessState,
+                onOpenNotificationSettings = ::openNotificationSettings,
             )
         }
     }
@@ -372,7 +454,7 @@ fun RegentsRootApp(
                             containerColor = RegentColors.Surface,
                             contentColor = RegentColors.Chrome,
                             actionColor = activeChapter.key,
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(RegentDimens.CardRadius),
                         )
                     }
                 },
@@ -400,7 +482,10 @@ fun RegentsRootApp(
                             onOpenPairAgent = { viewModel.openModal(ActiveModalSheet.PairAgent()) },
                             onOpenAddAgentAddress = { viewModel.openModal(ActiveModalSheet.AddAgentAddress) },
                             onOpenGlobalGuardrails = { viewModel.openModal(ActiveModalSheet.AgentSpendPolicy(null)) },
-                            onRefreshRequests = viewModel::refreshAllLiveData,
+                            onRefreshRequests = {
+                                if (!state.isPreviewSession) requestNotificationsIfNeeded()
+                                viewModel.refreshAllLiveData()
+                            },
                             onOpenSettings = {
                                 if (backStack.lastOrNull() != RegentsNavKey.Settings) backStack.add(RegentsNavKey.Settings)
                             },
@@ -584,6 +669,9 @@ fun RegentsRootApp(
                                         hideBalances = state.preferences.privacyState.hideBalances,
                                         networkStatus = state.networkStatus,
                                         walletSnapshotCachedAtMs = state.walletSnapshotCachedAtMs,
+                                        notificationAccessState = notificationAccessState,
+                                        onRequestNotificationPermission = { requestNotificationsIfNeeded(explicitUserTap = true) },
+                                        onOpenNotificationSettings = ::openNotificationSettings,
                                         onOpenSignIn = { viewModel.openModal(ActiveModalSheet.SignIn) },
                                         onViewAgents = { viewModel.setSelectedTab(2) },
                                         onRefresh = viewModel::refreshAllLiveData,
@@ -625,7 +713,9 @@ fun RegentsRootApp(
                                     onSaveVeniceKey = viewModel::saveVeniceApiKey,
                                     onSaveBoundlessConfig = viewModel::saveBoundlessConfig,
                                     modelControls = modelControls,
-                                    onDeleteLocalModel = viewModel::deleteLocalModel,
+                                    notificationAccessState = notificationAccessState,
+                                    onRequestNotificationPermission = { requestNotificationsIfNeeded(explicitUserTap = true) },
+                                    onOpenNotificationSettings = ::openNotificationSettings,
                                     onClearDiagnostics = viewModel::clearExitDiagnostics,
                                     onOpenGuardian = {
                                         if (backStack.lastOrNull() != RegentsNavKey.GuardianVault) backStack.add(RegentsNavKey.GuardianVault)
@@ -755,7 +845,15 @@ fun RegentsRootApp(
                 ActiveModalSheet.UniversalScanner, is ActiveModalSheet.ScanCloak -> if (!state.isAppLocked) key(modal) {
                     UniversalQrScannerSheet(
                         targetComputer = (modal as? ActiveModalSheet.ScanCloak)?.computer,
-                        onPayloadScanned = { viewModel.handleScannerResult(modal, it) },
+                        onPayloadScanned = { payload ->
+                            val parsed = RegentUniversalQR.parse(payload)
+                            if (parsed is RegentUniversalQR.Payload.CloakPairing ||
+                                parsed is RegentUniversalQR.Payload.AgentPairing
+                            ) {
+                                requestNotificationsIfNeeded()
+                            }
+                            viewModel.handleScannerResult(modal, payload)
+                        },
                         onOpenHelp = { openHelpFor(RegentHelpTopic.TRIO_SETUP) },
                         onDismiss = viewModel::dismissModal,
                     )
@@ -858,8 +956,19 @@ fun RegentsRootApp(
                     incomingTranscripts = state.incomingCloakTranscripts,
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                    onCheckPairing = viewModel.cloakStore::refreshCompanionState,
-                    onPastePairingLink = viewModel::handleQrOrDeepLink,
+                    onCheckPairing = { device ->
+                        requestNotificationsIfNeeded()
+                        viewModel.cloakStore.refreshCompanionState(device)
+                    },
+                    onPastePairingLink = { raw ->
+                        val parsed = RegentUniversalQR.parse(raw)
+                        if (parsed is RegentUniversalQR.Payload.CloakPairing ||
+                            parsed is RegentUniversalQR.Payload.AgentPairing
+                        ) {
+                            requestNotificationsIfNeeded()
+                        }
+                        viewModel.handleQrOrDeepLink(raw)
+                    },
                     onOpenTrioSetup = { viewModel.openModal(ActiveModalSheet.TrioSetup) },
                     onSyncWallets = viewModel::syncCloakWallets,
                     onSyncGuardian = { viewModel.syncCloakGuardianVault(activity) },
@@ -875,6 +984,9 @@ fun RegentsRootApp(
                         if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
                     },
                     onUnpair = viewModel::unpairCloakDesktop,
+                    notificationAccessState = notificationAccessState,
+                    onRequestNotificationPermission = { requestNotificationsIfNeeded(explicitUserTap = true) },
+                    onOpenNotificationSettings = ::openNotificationSettings,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.CONTROL_DECK) },
                     onDismiss = viewModel::dismissModal,
                 )
@@ -1006,8 +1118,14 @@ fun RegentsRootApp(
                     generatedCode = state.generatedPairingCode,
                     pairingStatus = state.pairingCodeStatus,
                     isBusy = state.isSubmittingAction,
-                    onConfirmCode = viewModel::confirmAgentPairingCode,
-                    onGenerateCode = viewModel::generateAgentPairingCode,
+                    onConfirmCode = { code ->
+                        requestNotificationsIfNeeded()
+                        viewModel.confirmAgentPairingCode(code)
+                    },
+                    onGenerateCode = { name, kind ->
+                        requestNotificationsIfNeeded()
+                        viewModel.generateAgentPairingCode(name, kind)
+                    },
                     onDiscardCode = viewModel::discardActivePairingCode,
                     onOpenUrl = viewModel::openExternalUrl,
                     onOpenHelp = { openHelpFor(RegentHelpTopic.AGENTS) },

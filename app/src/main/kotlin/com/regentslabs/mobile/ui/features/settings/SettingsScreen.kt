@@ -29,6 +29,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -68,6 +70,7 @@ import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
+import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import com.regentslabs.mobile.data.local.RegentsPreferences
@@ -75,6 +78,7 @@ import com.regentslabs.mobile.system.RegentsPrivacyTileService
 import com.regentslabs.mobile.system.RegentsQuickChatTileService
 import com.regentslabs.mobile.ui.components.RegentCard
 import com.regentslabs.mobile.ui.components.RegentMetricRow
+import com.regentslabs.mobile.ui.components.RegentNotificationRecoveryNotice
 import com.regentslabs.mobile.ui.components.RegentPillPicker
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.theme.RegentAppearance
@@ -122,7 +126,9 @@ fun SettingsScreen(
     onSaveVeniceKey: (String) -> Unit,
     onSaveBoundlessConfig: (gatewayUrl: String, apiKey: String) -> Unit,
     modelControls: @Composable (String) -> Unit,
-    onDeleteLocalModel: (String) -> Unit,
+    notificationAccessState: NotificationAccessState = NotificationAccessState.ENABLED,
+    onRequestNotificationPermission: () -> Unit = {},
+    onOpenNotificationSettings: () -> Unit = {},
     onClearDiagnostics: () -> Unit,
     onOpenGuardian: () -> Unit,
     onOpenTrioSetup: () -> Unit = {},
@@ -467,13 +473,6 @@ fun SettingsScreen(
                         Spacer(Modifier.height(16.dp))
                         Text(descriptor.displayName, style = RegentType.SemiBold.copy(textDirection = TextDirection.Content))
                         modelControls(state.modelId)
-                        if (state.installed && !state.downloading && state.statusLabel != "Removing…") {
-                            TextButton(onClick = { onDeleteLocalModel(state.modelId) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = RegentColors.Error)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Remove model", color = RegentColors.Error)
-                            }
-                        }
                     }
                 }
             }
@@ -502,11 +501,55 @@ fun SettingsScreen(
                             mono = true,
                         )
                     }
+                    val isApi36LiveUpdates = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA
+                    val notificationStatusLabel = when (notificationAccessState) {
+                        NotificationAccessState.ENABLED -> if (isApi36LiveUpdates) "Active" else "Ongoing notification"
+                        NotificationAccessState.PERMISSION_NEEDED -> "Permission needed"
+                        NotificationAccessState.BLOCKED_IN_SETTINGS -> "Blocked in Settings"
+                    }
+                    val notificationStatusColor = when (notificationAccessState) {
+                        NotificationAccessState.ENABLED -> RegentColors.Success
+                        NotificationAccessState.PERMISSION_NEEDED,
+                        NotificationAccessState.BLOCKED_IN_SETTINGS,
+                        -> RegentColors.Warning
+                    }
                     RegentMetricRow(
-                        label = "Live Updates (API 36)",
-                        value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) "Active" else "Ongoing notification",
-                        valueColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) RegentColors.Success else RegentColors.TextMuted,
+                        label = if (isApi36LiveUpdates) "Live Updates (API 36)" else "Notifications",
+                        value = notificationStatusLabel,
+                        valueColor = notificationStatusColor,
                     )
+                    if (notificationAccessState != NotificationAccessState.ENABLED) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (notificationAccessState == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+                                "Notifications are turned off in Android Settings. Enable them for model download progress and biometric approval alerts."
+                            } else {
+                                "Allow notifications for model download progress, Wi-Fi auto-resume, and biometric approval alerts."
+                            },
+                            style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                            color = RegentColors.TextMuted,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        RegentSecondaryButton(
+                            text = if (notificationAccessState == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+                                "Open Notification Settings"
+                            } else {
+                                "Enable Notifications"
+                            },
+                            icon = if (notificationAccessState == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+                                Icons.Rounded.NotificationsOff
+                            } else {
+                                Icons.Rounded.NotificationsActive
+                            },
+                            onClick = if (notificationAccessState == NotificationAccessState.BLOCKED_IN_SETTINGS) {
+                                onOpenNotificationSettings
+                            } else {
+                                onRequestNotificationPermission
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     RegentMetricRow(
                         label = "Ask Regents Menu",
                         value = "Highlight text in any app",
@@ -623,7 +666,10 @@ internal fun LocalModelControls(
     onCancel: (String) -> Unit,
     onCheck: (String) -> Unit,
     onImport: (String) -> Unit,
+    onDelete: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    notificationAccessState: NotificationAccessState = NotificationAccessState.ENABLED,
+    onOpenNotificationSettings: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
     val id = state.modelId
@@ -631,17 +677,23 @@ internal fun LocalModelControls(
     val minRam = OnDeviceInferenceEngine.requiredTotalRamGb(descriptor)
     val size = descriptor.sizeBytes?.let { "%.2f GB".format(Locale.US, it / 1e9) }.orEmpty()
     var confirmMetered by remember(id, state.downloading, network.readyForModelDownload) { mutableStateOf(false) }
+    var confirmRemove by remember(id, state.installed, state.downloading) { mutableStateOf(false) }
     val isRemoving = state.statusLabel == "Removing…"
-    val restriction = when {
+    val operationRestriction = when {
         isRemoving -> "Removing local model weights…"
         otherTransfer -> "Finish or cancel the other model operation first."
-        state.installed -> null
+        else -> null
+    }
+    val downloadRestriction = when {
+        operationRestriction != null -> operationRestriction
+        state.hasUsableFile -> null
         totalRamGb < minRam -> "Android reports ${"%.1f".format(Locale.US, totalRamGb)} GB of RAM. This model needs at least ${"%.1f".format(Locale.US, minRam)} GB to run."
         localOnly -> "Downloads are off in Local-Only mode."
         !network.isOnline -> "Connect to the internet to download."
         source == null -> "No download available."
         else -> null
     }
+    val visibleRestriction = if (state.hasUsableFile) operationRestriction else downloadRestriction
 
     if (confirmMetered) {
         AlertDialog(
@@ -654,12 +706,12 @@ internal fun LocalModelControls(
             },
             text = {
                 Text(
-                    restriction ?: "${descriptor.displayName} ($size) may use mobile data or a limited connection.",
+                    downloadRestriction ?: "${descriptor.displayName} ($size) may use mobile data or a limited connection.",
                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                 )
             },
             confirmButton = {
-                TextButton(enabled = restriction == null, onClick = {
+                TextButton(enabled = downloadRestriction == null, onClick = {
                     confirmMetered = false
                     onDownload(id, DownloadNetworkPolicy.ALLOW_METERED)
                 }) { Text("Download anyway") }
@@ -670,18 +722,61 @@ internal fun LocalModelControls(
         )
     }
 
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = {
+                Text(
+                    "Remove ${descriptor.displayName}?",
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                )
+            },
+            text = {
+                Text(
+                    if (state.installedFailure != null) {
+                        "Delete the corrupted local model weights from this device so you can free space or download a verified copy."
+                    } else {
+                        "Delete the local model weights from this device. You can download or import them again anytime."
+                    },
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = operationRestriction == null,
+                    onClick = {
+                        confirmRemove = false
+                        onDelete(id)
+                    },
+                ) { Text("Remove", color = RegentColors.Error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (descriptor.isRecommended && totalRamGb >= minRam) {
             RegentStatusPill("Recommended", color = chapter.key)
         }
         val status = when {
+            isRemoving -> state.statusLabel
+            state.waitingForWifi && !state.downloading -> when {
+                state.installedFailure != null -> "Waiting for Wi-Fi · will replace corrupted copy"
+                state.installedBytes > 0 -> "Waiting for Wi-Fi · ${state.installedBytes / (1024 * 1024)} MB saved"
+                else -> state.statusLabel
+            }
             state.failure != null -> state.failure
-            state.waitingForWifi && !state.downloading && state.installedBytes > 0 ->
-                "Waiting for Wi-Fi · ${state.installedBytes / (1024 * 1024)} MB saved"
             else -> state.statusLabel
         }
+        val showFailureColor = !isRemoving && state.failure != null && !(state.waitingForWifi && !state.downloading)
         if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0) {
-            Text(status, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = if (state.failure == null) RegentColors.Prose else RegentColors.Error)
+            Text(
+                text = status,
+                style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                color = if (showFailureColor) RegentColors.Error else RegentColors.Prose,
+            )
         }
         if ((!state.installed || state.fromFile && state.downloading) && state.progress > 0f) {
             LinearProgressIndicator(
@@ -691,14 +786,26 @@ internal fun LocalModelControls(
                 modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
             )
         }
-        if (!state.downloading && restriction != null) {
-            Text(restriction, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
+        if (!state.downloading && visibleRestriction != null) {
+            Text(visibleRestriction, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
         }
-        if (state.installed && !state.downloading && source != null) {
+        if (state.hasUsableFile && !state.downloading && source != null) {
             Text(
                 text = source.substringAfterLast('/'),
                 style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr),
                 color = RegentColors.TextMuted,
+            )
+        }
+        if ((state.downloading || state.waitingForWifi) &&
+            notificationAccessState == NotificationAccessState.BLOCKED_IN_SETTINGS
+        ) {
+            RegentNotificationRecoveryNotice(
+                accessState = notificationAccessState,
+                permissionMessage = "",
+                blockedMessage = "Progress notifications are blocked in Android Settings.",
+                onEnable = onOpenNotificationSettings,
+                onOpenSettings = onOpenNotificationSettings,
+                modifier = Modifier.padding(top = 4.dp),
             )
         }
         FlowRow(
@@ -718,29 +825,46 @@ internal fun LocalModelControls(
                         state.installed -> "Replace from file"
                         else -> "Import file"
                     }
-                    Text(action)
+                    Text(action, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
                 }
             }
-            if (!state.downloading && !isRemoving && state.installed) {
-                TextButton(enabled = restriction == null, onClick = { onCheck(id) }) { Text("Check files") }
+            if (!state.downloading && !isRemoving && state.hasUsableFile) {
+                TextButton(enabled = operationRestriction == null, onClick = { onCheck(id) }) {
+                    Text("Check files", style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                }
             } else if (!state.downloading && !isRemoving) {
                 val action = when {
                     state.waitingForWifi -> "Download anyway"
+                    state.installedFailure != null -> "Retry download"
                     state.failure != null && !state.fromFile -> "Retry download"
                     state.installedBytes > 0 -> "Resume"
                     else -> "Download"
                 }
                 val downloadLabel = if (size.isNotEmpty()) "$action · $size" else action
-                TextButton(enabled = restriction == null, onClick = {
+                TextButton(enabled = downloadRestriction == null, onClick = {
                     if (network.readyForModelDownload) onDownload(id, DownloadNetworkPolicy.WIFI_ONLY)
                     else confirmMetered = true
-                }) { Text(downloadLabel) }
-                if (!network.readyForModelDownload && !state.waitingForWifi && restriction == null) {
-                    TextButton(onClick = { onWait(id) }) { Text("Wait for Wi-Fi") }
+                }) { Text(downloadLabel, style = LocalTextStyle.current.copy(textDirection = TextDirection.Content)) }
+                if (!network.readyForModelDownload && !state.waitingForWifi && downloadRestriction == null) {
+                    TextButton(onClick = { onWait(id) }) {
+                        Text("Wait for Wi-Fi", style = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+                    }
+                }
+            }
+            if (state.installed && !state.downloading && !state.waitingForWifi && !isRemoving) {
+                val deleteTint = if (operationRestriction == null) RegentColors.Error else RegentColors.TextSubtle
+                TextButton(enabled = operationRestriction == null, onClick = { confirmRemove = true }) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = deleteTint)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Remove model",
+                        color = deleteTint,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                    )
                 }
             }
         }
-        if (!state.installed && source != null) {
+        if (!state.hasUsableFile && source != null) {
             ModelSourceRow(
                 sourceUrl = source,
                 onOpenUrl = onOpenUrl,
@@ -772,7 +896,7 @@ private fun ModelSourceRow(
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = sourceTitle,
@@ -784,15 +908,15 @@ private fun ModelSourceRow(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClickLabel = "Open source URL") { onOpenUrl(sourceUrl) }
-                    .heightIn(min = 32.dp)
-                    .padding(vertical = 4.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -806,9 +930,9 @@ private fun ModelSourceRow(
                 )
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = "Open source link",
+                    contentDescription = null,
                     tint = chapter.key,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             val copyColor = if (copied) RegentColors.Success else RegentColors.Chrome
@@ -820,16 +944,16 @@ private fun ModelSourceRow(
                         copied = true
                         copyTick += 1
                     }
-                    .heightIn(min = 32.dp)
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
                     imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy download URL",
+                    contentDescription = null,
                     tint = copyColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(14.dp),
                 )
                 Text(
                     text = if (copied) "Copied" else "Copy URL",

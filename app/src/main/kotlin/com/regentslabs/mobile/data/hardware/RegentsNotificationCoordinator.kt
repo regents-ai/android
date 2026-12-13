@@ -2,6 +2,7 @@ package com.regentslabs.mobile.data.hardware
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,12 +14,25 @@ import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.annotation.RequiresApi
+import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.MainActivity
 import com.regentslabs.mobile.R
+
+enum class NotificationAccessState {
+    /** Runtime permission granted (API 33+) and Android app notifications enabled. */
+    ENABLED,
+
+    /** API 33+: POST_NOTIFICATIONS is not granted yet and Android can still present the system prompt. */
+    PERMISSION_NEEDED,
+
+    /** Permanently denied ("Don't ask again") on API 33+, or turned off in Android Settings (API 30+). */
+    BLOCKED_IN_SETTINGS,
+}
 
 /**
  * Android ongoing live-progress & approval notification coordinator leveraging
@@ -57,16 +71,8 @@ class RegentsNotificationCoordinator(private val context: Context) {
         nm.createNotificationChannel(approvalsChannel)
     }
 
-    private fun canNotify(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                return false
-            }
-        }
-        return manager.areNotificationsEnabled()
-    }
+    private fun canNotify(): Boolean =
+        isRuntimePermissionGranted(appContext) && manager.areNotificationsEnabled()
 
     @SuppressLint("MissingPermission")
     fun updateModelDownloadProgress(title: String, progressPercent: Int, statusText: String) {
@@ -214,5 +220,75 @@ class RegentsNotificationCoordinator(private val context: Context) {
         private const val NOTIF_ID_OFFLINE_SYNC = 3003
         private val COLOR_LILAC = Color.rgb(0x96, 0x8E, 0xF1)
         private val COLOR_MINT = Color.rgb(0xAB, 0xFA, 0xF2)
+
+        fun isRuntimePermissionGranted(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+        fun resolveAccessState(
+            sdkInt: Int,
+            runtimePermissionGranted: Boolean,
+            areNotificationsEnabled: Boolean,
+            hasRequestedPermissionBefore: Boolean,
+            shouldShowRationale: Boolean,
+        ): NotificationAccessState {
+            if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+                return if (areNotificationsEnabled) {
+                    NotificationAccessState.ENABLED
+                } else {
+                    NotificationAccessState.BLOCKED_IN_SETTINGS
+                }
+            }
+            if (runtimePermissionGranted && areNotificationsEnabled) {
+                return NotificationAccessState.ENABLED
+            }
+            if (runtimePermissionGranted) {
+                return NotificationAccessState.BLOCKED_IN_SETTINGS
+            }
+            return if (hasRequestedPermissionBefore && !shouldShowRationale) {
+                NotificationAccessState.BLOCKED_IN_SETTINGS
+            } else {
+                NotificationAccessState.PERMISSION_NEEDED
+            }
+        }
+
+        fun currentAccessState(
+            context: Context,
+            activity: Activity?,
+            hasRequestedPermissionBefore: Boolean,
+        ): NotificationAccessState {
+            val runtimeGranted = isRuntimePermissionGranted(context)
+            val enabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            val shouldShowRationale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && activity != null) {
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                false
+            }
+            return resolveAccessState(
+                sdkInt = Build.VERSION.SDK_INT,
+                runtimePermissionGranted = runtimeGranted,
+                areNotificationsEnabled = enabled,
+                hasRequestedPermissionBefore = hasRequestedPermissionBefore,
+                shouldShowRationale = shouldShowRationale,
+            )
+        }
+
+        fun openAppNotificationSettings(context: Context): Boolean {
+            val needsNewTask = context !is Activity
+            val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(notificationIntent) }.isSuccess) {
+                return true
+            }
+            val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching { context.startActivity(detailsIntent) }.isSuccess
+        }
     }
 }
