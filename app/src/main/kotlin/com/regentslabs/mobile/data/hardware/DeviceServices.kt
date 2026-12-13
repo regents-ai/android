@@ -466,11 +466,22 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val waitingForWifi: Boolean = false,
         val verifying: Boolean = false,
         val fromFile: Boolean = false,
+        val hasResidualFiles: Boolean = false,
         val installedFailure: String? = null,
         val transferFailure: String? = null,
     ) {
         val hasUsableFile: Boolean get() = installed && installedFailure == null
         val failure: String? = if (downloading) null else transferFailure ?: installedFailure
+    }
+
+    data class DeleteModelResult(
+        val primaryWeightsRemoved: Boolean,
+        val deferredEngineClose: Boolean = false,
+        val remainingWeightFiles: List<String> = emptyList(),
+        val remainingResidualFiles: List<String> = emptyList(),
+        val failureMessage: String? = null,
+    ) {
+        val deleted: Boolean get() = primaryWeightsRemoved && remainingResidualFiles.isEmpty()
     }
 
     // Avoid synchronous disk I/O or multi-GB temp cleanup in the constructor (which may run on Main).
@@ -610,6 +621,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val file = modelFile(descriptor.id, descriptor)
         val part = partFile(descriptor.id)
         val checkpoint = checkpointFile(descriptor.id)
+        val etag = etagFile(descriptor.id)
+        val hasResidual = part.exists() || checkpoint.exists() || etag.exists()
         return when {
             file.exists() && file.length() > 0L -> ModelDownloadState(
                 modelId = descriptor.id,
@@ -618,6 +631,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installedBytes = file.length(),
                 totalBytes = descriptor.sizeBytes ?: file.length(),
                 statusLabel = "Installed (${file.length() / (1024 * 1024)} MB)",
+                hasResidualFiles = hasResidual,
                 installedFailure = installedFailure(file),
             )
             part.exists() && part.length() > 0L -> {
@@ -631,6 +645,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                     installedBytes = downloaded,
                     totalBytes = total,
                     statusLabel = "Paused (${downloaded / (1024 * 1024)} MB downloaded)",
+                    hasResidualFiles = true,
                 )
             }
             else -> ModelDownloadState(
@@ -638,6 +653,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 installed = false,
                 totalBytes = descriptor.sizeBytes ?: 0L,
                 statusLabel = if (descriptor.downloadUrl != null) "Ready to download" else "Manual import",
+                hasResidualFiles = hasResidual,
             )
         }
     }
@@ -1047,18 +1063,24 @@ class OnDeviceInferenceEngine(private val context: Context) {
         inspectState(descriptor).copy(checksumVerified = true, statusLabel = "Installed · SHA-256 verified")
     }
 
-    fun deleteInstalledModel(modelId: String) {
+    fun deleteInstalledModel(modelId: String): DeleteModelResult {
         val dir = ensureModelsDir()
-        val safe = RegentsModelPathGuard.validateModelIdStem(modelId) ?: return
+        val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
+            ?: return DeleteModelResult(
+                primaryWeightsRemoved = false,
+                failureMessage = "Invalid model identifier.",
+            )
         val candidatePaths = listOf("litertlm", "task", "bin").mapNotNull { ext ->
             runCatching { RegentsModelPathGuard.resolveInside(dir, "$safe.$ext") }.getOrNull()
         }
+        var deferredClose = false
         synchronized(engineLock) {
             // M14 + M8: Exact path match (not substring `.contains(safe)`) and defer close if actively generating.
             val matchesLoaded = loadedModelPath != null && candidatePaths.any { it.absolutePath == loadedModelPath }
             if (matchesLoaded) {
                 if (activeInferenceCount > 0) {
                     pendingEngineClose = true
+                    deferredClose = true
                 } else {
                     runCatching { loadedEngine?.close() }
                     loadedEngine = null
@@ -1067,12 +1089,45 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 }
             }
         }
+        val remainingWeights = mutableListOf<String>()
         candidatePaths.forEach { file ->
-            if (!file.exists() || file.delete()) mismatchMarker(file).delete()
+            if (file.exists()) {
+                val removed = runCatching { file.delete() }.getOrDefault(false)
+                if (removed || !file.exists()) {
+                    mismatchMarker(file).delete()
+                } else {
+                    remainingWeights += file.name
+                }
+            } else {
+                mismatchMarker(file).delete()
+            }
         }
-        runCatching { partFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
-        runCatching { checkpointFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
-        runCatching { etagFile(modelId) }.getOrNull()?.takeIf { it.exists() }?.delete()
+        val remainingResidual = mutableListOf<String>()
+        listOfNotNull(
+            runCatching { partFile(modelId) }.getOrNull(),
+            runCatching { checkpointFile(modelId) }.getOrNull(),
+            runCatching { etagFile(modelId) }.getOrNull(),
+        ).forEach { residual ->
+            if (residual.exists()) {
+                val removed = runCatching { residual.delete() }.getOrDefault(false)
+                if (!removed && residual.exists()) {
+                    remainingResidual += residual.name
+                }
+            }
+        }
+        val primaryRemoved = remainingWeights.isEmpty()
+        val failureMessage = when {
+            !primaryRemoved -> "Could not remove local model weights from storage. Close any active reply and try again."
+            remainingResidual.isNotEmpty() -> "Removed model weights, but a partial download file could not be cleared. Tap 'Clear partial download' to retry."
+            else -> null
+        }
+        return DeleteModelResult(
+            primaryWeightsRemoved = primaryRemoved,
+            deferredEngineClose = deferredClose,
+            remainingWeightFiles = remainingWeights,
+            remainingResidualFiles = remainingResidual,
+            failureMessage = failureMessage,
+        )
     }
 
     fun close() {

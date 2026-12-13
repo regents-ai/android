@@ -56,16 +56,21 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -413,22 +418,39 @@ fun ChatTabScreen(
                         label = "${pairedCloak.resolvedPlatform.shortLabel} Auto",
                         color = if (isAuto) chapter.key else RegentColors.TextMuted,
                         onClick = { onSelectCloakMeshModel(null) },
+                        selected = isAuto,
+                        leadingIcon = if (isAuto) Icons.Rounded.Check else null,
+                        stateDescription = if (isAuto) "Selected" else null,
                     )
                 }
                 items(cloakMeshModels, key = { "mesh_${it.id}" }) { model ->
                     val isSelected = activeRoute == InferenceRoute.CLOAK_DESKTOP && activeModelId == model.id
-                    val suffix = buildString {
-                        if (model.loaded) append(" ●")
-                        if (model.quant.isNotBlank()) append(" · ${model.quant}")
+                    val suffix = if (model.quant.isNotBlank()) " · ${model.quant}" else ""
+                    val icon = when {
+                        isSelected -> Icons.Rounded.Check
+                        model.openface?.hasSecurityCaution == true -> Icons.Rounded.WarningAmber
+                        model.loaded -> Icons.Rounded.Memory
+                        else -> null
                     }
+                    val pillStateDesc = buildList {
+                        if (isSelected) add("Selected")
+                        if (model.loaded) add("Loaded on desktop")
+                        if (model.openface?.hasSecurityCaution == true) {
+                            model.openface?.securityCautionLabel?.let { add(it) }
+                        }
+                    }.joinToString(", ").takeIf { it.isNotEmpty() }
                     RegentStatusPill(
                         label = "${model.name.ifBlank { model.id }.take(18)}$suffix",
                         color = when {
                             isSelected -> chapter.key
+                            model.openface?.hasSecurityCaution == true -> RegentColors.Warning
                             model.loaded -> RegentColors.Success
                             else -> RegentColors.TextMuted
                         },
                         onClick = { onSelectCloakMeshModel(model.id) },
+                        selected = isSelected,
+                        leadingIcon = icon,
+                        stateDescription = pillStateDesc,
                     )
                 }
             }
@@ -1258,9 +1280,11 @@ fun ModelPickerSheet(
     onSelect: (InferenceRoute, String) -> Unit,
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
+    cloakMeshModels: List<CloakMeshModel> = emptyList(),
 ) {
     val chapter = LocalRegentChapter.current
     val grouped = remember(models) { models.groupBy { it.route } }
+    val meshById = remember(cloakMeshModels) { cloakMeshModels.associateBy { it.id } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1327,6 +1351,7 @@ fun ModelPickerSheet(
 
                     items(routeModels, key = { "${it.route}_${it.id}" }) { model ->
                         val isSelected = model.route == activeRoute && model.id == activeModelId
+                        val meshModel = if (model.route == InferenceRoute.CLOAK_DESKTOP) meshById[model.id] else null
                         RegentCard(
                             modifier = Modifier.semantics { selected = isSelected },
                             containerColor = if (isSelected) chapter.keyTintFill else RegentColors.Surface,
@@ -1339,9 +1364,47 @@ fun ModelPickerSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                if (isSelected) RegentStatusPill(label = "Selected", color = chapter.key)
+                                if (isSelected) {
+                                    RegentStatusPill(
+                                        label = "Selected",
+                                        color = chapter.key,
+                                        leadingIcon = Icons.Rounded.Check,
+                                    )
+                                }
                                 if (model.isRecommended && model.route != InferenceRoute.ON_DEVICE) {
                                     RegentStatusPill(label = "Recommended", color = chapter.key)
+                                }
+                                if (meshModel != null) {
+                                    val provenance = meshModel.openface
+                                    val primaryBadge: Triple<String, Color, ImageVector>? = when {
+                                        provenance?.hasSecurityCaution == true -> Triple(
+                                            provenance.securityCautionLabel ?: "Caution",
+                                            RegentColors.Warning,
+                                            Icons.Rounded.WarningAmber,
+                                        )
+                                        provenance != null -> when (provenance.normalizedTrustState) {
+                                            "verified_witness" -> {
+                                                val w = provenance.sanitizedVerifiedWitnessCount
+                                                val lbl = if (w > 0) "OpenFace · $w witness${if (w == 1) "" else "es"}" else "OpenFace Verified"
+                                                Triple(lbl, RegentColors.Success, Icons.Rounded.VerifiedUser)
+                                            }
+                                            "publisher_signed" -> Triple("Publisher signed", RegentColors.Success, Icons.Rounded.VerifiedUser)
+                                            "regents_curated" -> Triple("Curated", RegentColors.Success, Icons.Rounded.VerifiedUser)
+                                            "valid_unapproved_signer" -> Triple("Unapproved signer · HTTPS", RegentColors.Warning, Icons.Rounded.WarningAmber)
+                                            "custom_mirror" -> Triple("Custom mirror · HTTPS", RegentColors.TextMuted, Icons.Rounded.Public)
+                                            "unsigned" -> Triple("Unsigned", RegentColors.TextMuted, Icons.Rounded.Info)
+                                            else -> null
+                                        }
+                                        meshModel.loaded -> Triple("Loaded on desktop", RegentColors.Success, Icons.Rounded.Memory)
+                                        else -> null
+                                    }
+                                    primaryBadge?.let { (badgeLabel, badgeColor, badgeIcon) ->
+                                        RegentStatusPill(
+                                            label = badgeLabel,
+                                            color = badgeColor,
+                                            leadingIcon = badgeIcon,
+                                        )
+                                    }
                                 }
                                 if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
                                     val minRamGb = model.minRamGb!!
@@ -1363,26 +1426,48 @@ fun ModelPickerSheet(
                                     RegentStatusPill(label = model.privacyTier, color = RegentColors.Success)
                                 }
                             }
-                            if (model.description.isNotBlank()) {
+                            if (model.description.isNotBlank() && meshModel == null) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(text = model.description, style = RegentType.Caption.copy(textDirection = TextDirection.Content))
                             }
                             Spacer(Modifier.height(4.dp))
-                            val pricing = if (model.inputUsdPerMillion != null && model.outputUsdPerMillion != null) {
-                                " · $${"%.2f".format(Locale.US, model.inputUsdPerMillion)}/$${"%.2f".format(Locale.US, model.outputUsdPerMillion)} /1M"
-                            } else ""
-                            val capabilities = buildList {
-                                if (model.supportsVision) add("Vision")
-                                if (model.supportsTools) add("Tools")
-                                if (model.supportsThinking) add("Think")
-                            }.takeIf { it.isNotEmpty() && model.route == InferenceRoute.ON_DEVICE }
-                                ?.joinToString(" · ")
-                                ?.let { " · $it" }
-                                .orEmpty()
-                            Text(
-                                text = "Context: ${model.contextWindow / 1024}K" +
+                            val metadataLine = if (meshModel != null) {
+                                buildList {
+                                    val quantLabel = meshModel.quant.ifBlank { meshModel.hardwareFit?.recommendedQuant.orEmpty() }
+                                    if (quantLabel.isNotBlank()) add(quantLabel)
+                                    if (meshModel.sizeBytes > 0L) add("${"%.2f".format(Locale.US, meshModel.sizeBytes / 1e9)} GB")
+                                    meshModel.sanitizedTokPerSec?.let { add("${"%.1f".format(Locale.US, it)} tok/s") }
+                                    meshModel.sanitizedContextWindow?.let { add("${it / 1024}K ctx") }
+                                    val desktopShort = pairedCloak?.resolvedPlatform?.shortLabel ?: "Desktop"
+                                    meshModel.hardwareFit?.compactFitLabel(desktopShort)?.let { add(it) }
+                                    val prov = meshModel.openface
+                                    if (prov?.isEndangeredSwarm == true) {
+                                        val seeds = prov.sanitizedSeedCount
+                                        add(if (seeds != null) "Endangered ($seeds seed${if (seeds == 1) "" else "s"})" else "Endangered swarm")
+                                    }
+                                    if (prov?.isActivelySeeding == true) add("Seeding")
+                                }.joinToString(" · ").ifBlank {
+                                    "Context: ${model.contextWindow / 1024}K" +
+                                        (model.sizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "")
+                                }
+                            } else {
+                                val pricing = if (model.inputUsdPerMillion != null && model.outputUsdPerMillion != null) {
+                                    " · $${"%.2f".format(Locale.US, model.inputUsdPerMillion)}/$${"%.2f".format(Locale.US, model.outputUsdPerMillion)} /1M"
+                                } else ""
+                                val capabilities = buildList {
+                                    if (model.supportsVision) add("Vision")
+                                    if (model.supportsTools) add("Tools")
+                                    if (model.supportsThinking) add("Think")
+                                }.takeIf { it.isNotEmpty() && model.route == InferenceRoute.ON_DEVICE }
+                                    ?.joinToString(" · ")
+                                    ?.let { " · $it" }
+                                    .orEmpty()
+                                "Context: ${model.contextWindow / 1024}K" +
                                     (model.sizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "") +
-                                    capabilities + pricing,
+                                    capabilities + pricing
+                            }
+                            Text(
+                                text = metadataLine,
                                 style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content),
                                 color = RegentColors.TextSubtle,
                             )
@@ -1524,6 +1609,9 @@ fun CloakControlDeckSheet(
                                     label = "Desktop Auto",
                                     color = if (isAuto) chapter.key else RegentColors.TextMuted,
                                     onClick = { onSelectMeshModel(null); onDismiss() },
+                                    selected = isAuto,
+                                    leadingIcon = if (isAuto) Icons.Rounded.Check else null,
+                                    stateDescription = if (isAuto) "Selected" else null,
                                 )
                                 meshModels.forEach { model ->
                                     val selected = activeRoute == InferenceRoute.CLOAK_DESKTOP &&
@@ -1531,19 +1619,30 @@ fun CloakControlDeckSheet(
                                     val sizeLabel = if (model.sizeBytes > 0L) {
                                         " · ${"%.1f".format(Locale.US, model.sizeBytes / 1e9)}G"
                                     } else ""
-                                    val tag = when {
-                                        model.loaded -> " ●"
-                                        model.pinned -> " ★"
-                                        else -> ""
+                                    val icon = when {
+                                        selected -> Icons.Rounded.Check
+                                        model.openface?.hasSecurityCaution == true -> Icons.Rounded.WarningAmber
+                                        model.loaded -> Icons.Rounded.Memory
+                                        model.pinned -> Icons.Rounded.Star
+                                        else -> null
                                     }
+                                    val deckStateDesc = buildList {
+                                        if (selected) add("Selected")
+                                        if (model.loaded) add("Loaded on desktop")
+                                        else if (model.pinned) add("Pinned on desktop")
+                                    }.joinToString(", ").takeIf { it.isNotEmpty() }
                                     RegentStatusPill(
-                                        label = "${model.name.ifBlank { model.id }.take(20)}$tag$sizeLabel",
+                                        label = "${model.name.ifBlank { model.id }.take(20)}$sizeLabel",
                                         color = when {
                                             selected -> chapter.key
+                                            model.openface?.hasSecurityCaution == true -> RegentColors.Warning
                                             model.loaded -> RegentColors.Success
                                             else -> RegentColors.TextMuted
                                         },
                                         onClick = { onSelectMeshModel(model.id); onDismiss() },
+                                        selected = selected,
+                                        leadingIcon = icon,
+                                        stateDescription = deckStateDesc,
                                     )
                                 }
                             }
@@ -1579,7 +1678,8 @@ fun CloakControlDeckSheet(
                             RegentStatusPill(
                                 label = if (controlStatus.appsPaused) "Start Apps" else "Stop Apps",
                                 color = if (controlStatus.appsPaused) RegentColors.Success else RegentColors.Warning,
-                                onClick = if (!isBusy) ({ onToggleAppsPaused(!controlStatus.appsPaused) }) else null,
+                                onClick = { onToggleAppsPaused(!controlStatus.appsPaused) },
+                                enabled = !isBusy,
                             )
                         }
 
@@ -1614,7 +1714,8 @@ fun CloakControlDeckSheet(
                                     RegentStatusPill(
                                         label = if (provider.isServing) "Stop" else "Start",
                                         color = if (provider.isServing) RegentColors.Error else RegentColors.Success,
-                                        onClick = if (!isBusy) ({ onToggleEarnServing(provider.id, !provider.isServing) }) else null,
+                                        onClick = { onToggleEarnServing(provider.id, !provider.isServing) },
+                                        enabled = !isBusy,
                                     )
                                 }
                             }

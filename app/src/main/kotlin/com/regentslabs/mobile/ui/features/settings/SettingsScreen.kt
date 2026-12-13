@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Shield
@@ -54,7 +55,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDirection
@@ -723,20 +727,28 @@ internal fun LocalModelControls(
     }
 
     if (confirmRemove) {
+        val clearingResidualOnly = !state.installed && state.hasResidualFiles
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = {
                 Text(
-                    "Remove ${descriptor.displayName}?",
+                    if (clearingResidualOnly) {
+                        "Clear partial download for ${descriptor.displayName}?"
+                    } else {
+                        "Remove ${descriptor.displayName}?"
+                    },
                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                 )
             },
             text = {
                 Text(
-                    if (state.installedFailure != null) {
-                        "Delete the corrupted local model weights from this device so you can free space or download a verified copy."
-                    } else {
-                        "Delete the local model weights from this device. You can download or import them again anytime."
+                    when {
+                        clearingResidualOnly ->
+                            "Delete leftover partial download files for ${descriptor.displayName} to reclaim storage."
+                        state.installedFailure != null ->
+                            "Delete the corrupted local model weights from this device so you can free space or download a verified copy."
+                        else ->
+                            "Delete the local model weights from this device. You can download or import them again anytime."
                     },
                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                 )
@@ -748,7 +760,7 @@ internal fun LocalModelControls(
                         confirmRemove = false
                         onDelete(id)
                     },
-                ) { Text("Remove", color = RegentColors.Error) }
+                ) { Text(if (clearingResidualOnly) "Clear" else "Remove", color = RegentColors.Error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmRemove = false }) { Text("Cancel") }
@@ -771,12 +783,43 @@ internal fun LocalModelControls(
             else -> state.statusLabel
         }
         val showFailureColor = !isRemoving && state.failure != null && !(state.waitingForWifi && !state.downloading)
-        if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0) {
-            Text(
-                text = status,
-                style = RegentType.Caption.copy(textDirection = TextDirection.Content),
-                color = if (showFailureColor) RegentColors.Error else RegentColors.Prose,
-            )
+        val distinctInstalledFailure = state.installedFailure
+            ?.takeIf { inst -> showFailureColor && state.transferFailure != null && !state.transferFailure.contains(inst) }
+        if (state.installed || state.downloading || state.waitingForWifi || state.failure != null || state.installedBytes > 0 || state.hasResidualFiles) {
+            if (showFailureColor) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = RegentColors.Error,
+                        modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = status,
+                            style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                            color = RegentColors.Error,
+                        )
+                        if (distinctInstalledFailure != null) {
+                            Text(
+                                text = distinctInstalledFailure,
+                                style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                                color = RegentColors.Error,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = status,
+                    style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+                    color = RegentColors.Prose,
+                )
+            }
         }
         if ((!state.installed || state.fromFile && state.downloading) && state.progress > 0f) {
             LinearProgressIndicator(
@@ -851,13 +894,13 @@ internal fun LocalModelControls(
                     }
                 }
             }
-            if (state.installed && !state.downloading && !state.waitingForWifi && !isRemoving) {
+            if ((state.installed || state.hasResidualFiles) && !state.downloading && !state.waitingForWifi && !isRemoving) {
                 val deleteTint = if (operationRestriction == null) RegentColors.Error else RegentColors.TextSubtle
                 TextButton(enabled = operationRestriction == null, onClick = { confirmRemove = true }) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = deleteTint)
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Remove model",
+                        text = if (state.installed) "Remove model" else "Clear partial download",
                         color = deleteTint,
                         style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                     )

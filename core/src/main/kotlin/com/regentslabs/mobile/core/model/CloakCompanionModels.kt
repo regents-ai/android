@@ -753,6 +753,170 @@ data class CloakChatTurnResponse(
 
 // MARK: - Cloak Mesh Remote Models (`GET /v1/models`) & SSE Streaming (`POST /v1/chat/stream`)
 
+/**
+ * Desktop-verified provenance for OpenFace v0.3.7 / ModelTorrent / HF models.
+ * Always computed locally by paired Cloak Desktop; never trusted from an unverified mirror.
+ */
+@Serializable
+data class CloakOpenFaceProvenance(
+    val mirrorHost: String = "",
+    val repoId: String = "",
+    val revision: String = "",
+    val trustState: String = "unsigned",
+    val verifiedWitnessCount: Int = 0,
+    val validSignatureCount: Int = 0,
+    val signatureVersion: String = "v1",
+    val transport: String = "https",
+    val swarmHealth: String? = null,
+    val seedCount: Int? = null,
+    val securityAuditStatus: String? = null,
+    val licenseSpdx: String? = null,
+    val sharingState: String? = null,
+    val artifactId: String? = null,
+    val infohashV2: String? = null,
+) {
+    val sanitizedVerifiedWitnessCount: Int get() = verifiedWitnessCount.coerceAtLeast(0)
+    val sanitizedValidSignatureCount: Int get() = validSignatureCount.coerceAtLeast(0)
+    val sanitizedSeedCount: Int? get() = seedCount?.takeIf { it >= 0 }
+
+    val normalizedTrustState: String
+        get() = when (trustState.trim().lowercase(Locale.US)) {
+            "verified_witness" -> "verified_witness"
+            "publisher_signed" -> "publisher_signed"
+            "regents_curated" -> "regents_curated"
+            "valid_unapproved_signer" -> "valid_unapproved_signer"
+            "custom_mirror" -> "custom_mirror"
+            "unsigned" -> "unsigned"
+            else -> "unknown"
+        }
+
+    val normalizedSecurityAuditStatus: String?
+        get() = when (securityAuditStatus?.trim()?.lowercase(Locale.US)) {
+            null, "" -> null
+            "safe" -> "safe"
+            "caution_pickle" -> "caution_pickle"
+            "caution_python_code" -> "caution_python_code"
+            "caution_pickle_and_code" -> "caution_pickle_and_code"
+            else -> "unknown"
+        }
+
+    val hasSecurityCaution: Boolean
+        get() = normalizedSecurityAuditStatus in setOf(
+            "caution_pickle",
+            "caution_python_code",
+            "caution_pickle_and_code",
+        )
+
+    val securityCautionLabel: String?
+        get() = when (normalizedSecurityAuditStatus) {
+            "caution_pickle" -> "Caution: Pickle"
+            "caution_python_code" -> "Caution: Python"
+            "caution_pickle_and_code" -> "Caution: Pickle + Python"
+            else -> null
+        }
+
+    val isEndangeredSwarm: Boolean
+        get() = swarmHealth?.trim()?.equals("endangered", ignoreCase = true) == true
+
+    val isActivelySeeding: Boolean
+        get() = sharingState?.trim()?.equals("active", ignoreCase = true) == true
+
+    fun redactionViolations(): List<String> = buildList {
+        val rawStrings = listOfNotNull(
+            mirrorHost,
+            repoId,
+            revision,
+            trustState,
+            signatureVersion,
+            transport,
+            swarmHealth,
+            securityAuditStatus,
+            licenseSpdx,
+            sharingState,
+        )
+        rawStrings.forEach { value ->
+            addAll(CloakRedactionGuard.findViolations(value))
+            if (value.contains("..")) {
+                add("Path traversal sequence rejected in OpenFace provenance metadata.")
+            }
+        }
+        val trimmedHost = mirrorHost.trim()
+        if (trimmedHost.isNotEmpty() &&
+            (trimmedHost.contains("://") || trimmedHost.contains('/') || trimmedHost.contains('@') ||
+                trimmedHost.contains('?') || trimmedHost.contains('#') || trimmedHost.any { it.isWhitespace() })
+        ) {
+            add("Invalid OpenFace mirrorHost format: must be a bare host without scheme, credentials, or path.")
+        }
+        val trimmedRev = revision.trim()
+        if (trimmedRev.isNotEmpty() && !HEX_40_REGEX.matches(trimmedRev)) {
+            add("Invalid OpenFace revision: expected 40-character hex commit SHA.")
+        }
+        artifactId?.trim()?.takeIf { it.isNotEmpty() }?.let { art ->
+            if (!SHA256_ARTIFACT_ID_REGEX.matches(art)) {
+                addAll(CloakRedactionGuard.findViolations(art))
+                add("Invalid OpenFace artifactId format: expected sha256:<64-hex>.")
+            }
+        }
+        infohashV2?.trim()?.takeIf { it.isNotEmpty() }?.let { hash ->
+            if (!HEX_64_REGEX.matches(hash)) {
+                addAll(CloakRedactionGuard.findViolations(hash))
+                add("Invalid OpenFace infohashV2 format: expected 64-character hex digest.")
+            }
+        }
+    }
+
+    companion object {
+        private val HEX_40_REGEX = Regex("^[0-9a-fA-F]{40}$")
+        private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val SHA256_ARTIFACT_ID_REGEX = Regex("^sha256:[0-9a-fA-F]{64}$", RegexOption.IGNORE_CASE)
+    }
+}
+
+/**
+ * Hardware-fit assessment scoped strictly to the PAIRED DESKTOP's RAM/VRAM (never phone RAM).
+ */
+@Serializable
+data class CloakDesktopHardwareFit(
+    val status: String = "unknown",
+    val recommendedQuant: String? = null,
+    val estimatedMemoryBytes: Long? = null,
+    val desktopHardwareLabel: String? = null,
+    val selectiveQuantInclude: String? = null,
+) {
+    val normalizedStatus: String
+        get() = when (status.trim().lowercase(Locale.US)) {
+            "optimal" -> "optimal"
+            "fits" -> "fits"
+            "tight" -> "tight"
+            "too_large" -> "too_large"
+            else -> "unknown"
+        }
+
+    val sanitizedEstimatedMemoryBytes: Long? get() = estimatedMemoryBytes?.takeIf { it >= 0L }
+
+    fun compactFitLabel(desktopShortLabel: String = "Desktop"): String? {
+        val target = desktopHardwareLabel?.trim()?.takeIf { it.isNotEmpty() } ?: desktopShortLabel
+        return when (normalizedStatus) {
+            "optimal" -> "Optimal on $target"
+            "fits" -> "Fits $target"
+            "tight" -> "Tight on $target"
+            "too_large" -> "Too large for $target"
+            else -> null
+        }
+    }
+
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(status, recommendedQuant, desktopHardwareLabel, selectiveQuantInclude).forEach { value ->
+            addAll(CloakRedactionGuard.findViolations(value))
+        }
+        selectiveQuantInclude?.trim()?.takeIf { it.isNotEmpty() }?.let { pattern ->
+            if (pattern.contains("..") || pattern.startsWith("/") || pattern.startsWith("\\")) {
+                add("Unsafe selectiveQuantInclude pattern: relative globs only.")
+            }
+        }
+    }
+}
+
 @Serializable
 data class CloakMeshModel(
     val id: String,
@@ -763,14 +927,27 @@ data class CloakMeshModel(
     val pinned: Boolean = false,
     val capabilities: List<String> = emptyList(),
     val quant: String = "",
+    val contextWindow: Int? = null,
+    val commitSha: String? = null,
+    val verifiedChecks: List<String> = emptyList(),
+    val measuredTokPerSec: Double? = null,
+    val sourceKind: String? = null,
+    val openface: CloakOpenFaceProvenance? = null,
+    val hardwareFit: CloakDesktopHardwareFit? = null,
 ) {
+    val sanitizedContextWindow: Int? get() = contextWindow?.takeIf { it > 0 }
+    val sanitizedTokPerSec: Double? get() = measuredTokPerSec?.takeIf { it.isFinite() && it > 0.0 }
+
     fun toModelDescriptor(): ModelDescriptor = ModelDescriptor(
         id = id,
         displayName = name.ifBlank { id },
         route = InferenceRoute.CLOAK_DESKTOP,
-        contextWindow = 65_536,
+        contextWindow = sanitizedContextWindow ?: 65_536,
         supportsTools = true,
         supportsVision = capabilities.any { it.equals("vision", ignoreCase = true) },
+        supportsThinking = capabilities.any {
+            it.equals("thinking", ignoreCase = true) || it.equals("reasoning", ignoreCase = true)
+        },
         privacyTier = "local",
         sizeBytes = sizeBytes.takeIf { it > 0L },
         description = buildList {
@@ -782,8 +959,14 @@ data class CloakMeshModel(
         }.joinToString(" · ").ifBlank { "Paired Cloak Desktop / GPU Rig model" },
     )
 
-    fun redactionViolations(): List<String> =
-        listOf(id, name, family, quant).flatMap { CloakRedactionGuard.findViolations(it) }
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(id, name, family, quant, commitSha, sourceKind)
+            .forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        capabilities.forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        verifiedChecks.forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        openface?.let { addAll(it.redactionViolations()) }
+        hardwareFit?.let { addAll(it.redactionViolations()) }
+    }
 }
 
 @Serializable

@@ -1452,8 +1452,13 @@ class ChatStore(
                     }
                     LocalModelTransferMode.DOWNLOAD -> {
                         if (replacingCorrupted) {
-                            withContext(Dispatchers.IO) {
+                            val preDelete = withContext(Dispatchers.IO) {
                                 engine.deleteInstalledModel(modelId)
+                            }
+                            if (!preDelete.primaryWeightsRemoved) {
+                                throw ModelFileException(
+                                    preDelete.failureMessage ?: "Could not remove corrupted model before re-downloading."
+                                )
                             }
                             ensureActive()
                         }
@@ -1492,6 +1497,9 @@ class ChatStore(
                             val previous = saved.failure ?: "Existing model kept."
                             saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
                         }
+                        saved.installedFailure != null -> saved.copy(
+                            transferFailure = combineModelFailure(e.message, saved.installedFailure),
+                        )
                         saved.failure != null -> saved
                         else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
                     }
@@ -1544,19 +1552,38 @@ class ChatStore(
         deletingModelIds += modelId
         showModel(current.copy(downloading = false, waitingForWifi = false, transferFailure = null, statusLabel = "Removing…"))
         host.scope.launch {
-            val next = try {
-                withContext(Dispatchers.IO) {
+            var deleteResult: OnDeviceInferenceEngine.DeleteModelResult? = null
+            var inspectedState: OnDeviceInferenceEngine.ModelDownloadState? = null
+            var failure: Throwable? = null
+            try {
+                val (result, inspected) = withContext(Dispatchers.IO) {
                     val engine = host.container.onDeviceInferenceEngine
-                    engine.deleteInstalledModel(modelId)
-                    engine.inspectState(descriptor)
+                    val del = engine.deleteInstalledModel(modelId)
+                    del to engine.inspectState(descriptor)
+                }
+                deleteResult = result
+                inspectedState = inspected
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                failure = e
+                inspectedState = withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { host.container.onDeviceInferenceEngine.inspectState(descriptor) }.getOrNull()
                 }
             } finally {
                 deletingModelIds -= modelId
             }
             if (modelActionGeneration[modelId] == gen) {
+                val (next, snackbar) = resolveDeleteModelOutcome(
+                    descriptorName = descriptor.displayName,
+                    current = current,
+                    result = deleteResult,
+                    inspected = inspectedState,
+                    error = failure,
+                )
                 showModel(next)
+                host.postSnackbar(snackbar)
             }
-            host.postSnackbar("Removed local model weights")
         }
     }
 
@@ -1566,6 +1593,55 @@ class ChatStore(
 
     companion object {
         private const val STREAM_UI_FLUSH_INTERVAL_MS = 50L
+
+        internal fun combineModelFailure(reason: String?, installedFailure: String?): String {
+            val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() } ?: "Model operation failed."
+            val cleanInstalled = installedFailure?.trim()?.takeIf { it.isNotEmpty() } ?: return cleanReason
+            return if (cleanReason == cleanInstalled || cleanReason.contains(cleanInstalled)) {
+                cleanReason
+            } else {
+                "$cleanReason ($cleanInstalled)"
+            }
+        }
+
+        internal fun resolveDeleteModelOutcome(
+            descriptorName: String,
+            current: OnDeviceInferenceEngine.ModelDownloadState,
+            result: OnDeviceInferenceEngine.DeleteModelResult?,
+            inspected: OnDeviceInferenceEngine.ModelDownloadState?,
+            error: Throwable?,
+        ): Pair<OnDeviceInferenceEngine.ModelDownloadState, String> {
+            val base = inspected ?: current.copy(
+                downloading = false,
+                waitingForWifi = false,
+                statusLabel = if (current.installed) "Installed" else "Not installed",
+            )
+            if (error != null) {
+                val reason = error.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "Could not remove $descriptorName. Check storage and try again."
+                val combined = combineModelFailure(reason, base.installedFailure)
+                return base.copy(downloading = false, waitingForWifi = false, transferFailure = combined) to
+                    "Could not remove $descriptorName: $reason"
+            }
+            val del = result
+            val filesStillPresent = (del != null && !del.deleted) || base.installed || base.hasResidualFiles
+            if (filesStillPresent) {
+                val reason = del?.failureMessage?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: if (base.installed) {
+                        "Local model file is still on disk. Close any active reply and try again."
+                    } else {
+                        "Partial download file is still on disk. Tap 'Clear partial download' to retry."
+                    }
+                val combined = combineModelFailure(reason, base.installedFailure)
+                return base.copy(downloading = false, waitingForWifi = false, transferFailure = combined) to reason
+            }
+            val snackbar = if (del?.deferredEngineClose == true) {
+                "Removed $descriptorName; active reply will release memory when finished."
+            } else {
+                "Removed $descriptorName"
+            }
+            return base.copy(downloading = false, waitingForWifi = false, transferFailure = null) to snackbar
+        }
 
         internal fun redactCloudToolOutput(
             rawOutput: String,

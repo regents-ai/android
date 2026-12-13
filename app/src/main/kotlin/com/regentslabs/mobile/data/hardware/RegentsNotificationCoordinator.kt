@@ -35,6 +35,88 @@ enum class NotificationAccessState {
 }
 
 /**
+ * Pure, in-memory guard for an in-flight Android `POST_NOTIFICATIONS` system dialog.
+ *
+ * Kept strictly in `remember` (never `rememberSaveable`) so process death or activity recreation
+ * cannot resurrect a wedged lock, while `promptedNotificationsThisSession` stays in `rememberSaveable`
+ * to preserve session suppression across configuration changes.
+ *
+ * Recovers cleanly without calling `markNotificationPermissionRequested()` when:
+ * 1. Activity transitions `ON_PAUSE -> ON_RESUME` without an ActivityResult callback,
+ * 2. Window focus transitions `false -> true` (API 29+ split-screen / multi-resume), or
+ * 3. Conservative `MAX_IN_FLIGHT_MS` (20s) safety ceiling elapses with no lifecycle/focus event.
+ */
+class NotificationPromptGuard(
+    private val staleResumeTimeoutMs: Long = STALE_RESUME_TIMEOUT_MS,
+    private val maxInFlightMs: Long = MAX_IN_FLIGHT_MS,
+) {
+    var inFlight: Boolean = false
+        private set
+    var sawPauseWhileInFlight: Boolean = false
+        private set
+    var sawWindowFocusLossWhileInFlight: Boolean = false
+        private set
+    var launchedAtElapsedMs: Long = 0L
+        private set
+
+    fun isInFlight(nowMs: Long): Boolean {
+        if (inFlight && nowMs - launchedAtElapsedMs >= maxInFlightMs) {
+            clear()
+        }
+        return inFlight
+    }
+
+    fun beginLaunch(nowMs: Long) {
+        inFlight = true
+        sawPauseWhileInFlight = false
+        sawWindowFocusLossWhileInFlight = false
+        launchedAtElapsedMs = nowMs
+    }
+
+    fun onLaunchFailed() {
+        clear()
+    }
+
+    fun onPause() {
+        if (inFlight) {
+            sawPauseWhileInFlight = true
+        }
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean, nowMs: Long) {
+        if (!inFlight) return
+        if (!hasFocus) {
+            sawWindowFocusLossWhileInFlight = true
+        } else if (sawWindowFocusLossWhileInFlight || nowMs - launchedAtElapsedMs >= staleResumeTimeoutMs) {
+            clear()
+        }
+    }
+
+    fun onResume(nowMs: Long) {
+        if (!inFlight) return
+        if (sawPauseWhileInFlight || sawWindowFocusLossWhileInFlight || nowMs - launchedAtElapsedMs >= staleResumeTimeoutMs) {
+            clear()
+        }
+    }
+
+    fun onResultCallback() {
+        clear()
+    }
+
+    private fun clear() {
+        inFlight = false
+        sawPauseWhileInFlight = false
+        sawWindowFocusLossWhileInFlight = false
+        launchedAtElapsedMs = 0L
+    }
+
+    companion object {
+        const val STALE_RESUME_TIMEOUT_MS = 1_500L
+        const val MAX_IN_FLIGHT_MS = 20_000L
+    }
+}
+
+/**
  * Android ongoing live-progress & approval notification coordinator leveraging
  * **Android 16 (API 36) `Notification.ProgressStyle` Live Updates** for multi-segment
  * model downloads and offline chat outbox syncing, with clean fallbacks on API 30–35.

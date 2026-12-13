@@ -16,6 +16,7 @@ import com.regentslabs.mobile.core.network.ParallelRangePlanner
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
+import com.regentslabs.mobile.data.hardware.NotificationPromptGuard
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.ui.components.formatCount
 import com.regentslabs.mobile.ui.components.middleTruncateFileName
@@ -356,5 +357,129 @@ class RegentsParityPolicyTest {
         assertEquals("2 linked wallets", pluralize(2, "linked wallet"))
         assertEquals("0 notes", pluralize(0, "note"))
         assertEquals("1 note", pluralize(1, "note"))
+    }
+
+    @Test
+    fun `NotificationPromptGuard blocks double-taps and recovers across ON_RESUME, split-screen focus, and ceiling`() {
+        val guard = NotificationPromptGuard()
+        assertFalse(guard.isInFlight(1_000L))
+
+        // 1. Double-tap blocked while in-flight, cleared on normal callback
+        guard.beginLaunch(1_000L)
+        assertTrue(guard.isInFlight(1_100L))
+        guard.onPause()
+        guard.onResultCallback()
+        assertFalse(guard.isInFlight(1_200L))
+
+        // 2. Missing ActivityResultCallback after ON_PAUSE -> ON_RESUME clears inFlight
+        guard.beginLaunch(2_000L)
+        guard.onPause()
+        assertTrue(guard.isInFlight(2_100L))
+        guard.onResume(2_200L)
+        assertFalse(guard.isInFlight(2_200L))
+
+        // 3. API 29+ split-screen/multi-resume: no ON_PAUSE/ON_RESUME, recovers on window focus loss -> regain
+        guard.beginLaunch(5_000L)
+        guard.onWindowFocusChanged(hasFocus = false, nowMs = 5_050L)
+        assertTrue(guard.isInFlight(5_100L))
+        guard.onWindowFocusChanged(hasFocus = true, nowMs = 5_200L)
+        assertFalse(guard.isInFlight(5_200L))
+
+        // 4. Conservative 20s upper bound auto-expires even if zero lifecycle/focus events arrive
+        guard.beginLaunch(10_000L)
+        assertTrue(guard.isInFlight(20_000L))
+        assertFalse(guard.isInFlight(30_000L))
+
+        // 5. Synchronous launch failure clears immediately
+        guard.beginLaunch(40_000L)
+        guard.onLaunchFailed()
+        assertFalse(guard.isInFlight(40_010L))
+    }
+
+    @Test
+    fun `ChatStore delete and transfer error helpers preserve CHECKSUM_MISMATCH and reject false-success snackbars`() {
+        val mismatch = "Saved model failed its SHA-256 verification."
+        val combined = ChatStore.combineModelFailure("Could not remove corrupted copy.", mismatch)
+        assertTrue(combined.contains("Could not remove corrupted copy."))
+        assertTrue(combined.contains(mismatch))
+        assertEquals(mismatch, ChatStore.combineModelFailure(mismatch, mismatch))
+
+        val corruptedState = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = true,
+            statusLabel = "Installed (2800 MB)",
+            installedFailure = mismatch,
+        )
+
+        // 1. Exception during delete: exits "Removing…", preserves CHECKSUM_MISMATCH, emits error snackbar
+        val (errState, errSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = null,
+            inspected = corruptedState,
+            error = IOException("Permission denied"),
+        )
+        assertFalse(errState.downloading)
+        assertTrue(errState.failure!!.contains("Permission denied"))
+        assertTrue(errState.failure.contains(mismatch))
+        assertTrue(errSnackbar.startsWith("Could not remove Nanbeige 4.3 3B"))
+        assertFalse(errSnackbar.startsWith("Removed"))
+
+        // 2. Primary weights fail File.delete() == false: preserves CHECKSUM_MISMATCH, never posts success snackbar
+        val (keptState, keptSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(
+                primaryWeightsRemoved = false,
+                remainingWeightFiles = listOf("nanbeige-4.3-3b.litertlm"),
+                failureMessage = "Could not remove local model weights from storage.",
+            ),
+            inspected = corruptedState,
+            error = null,
+        )
+        assertTrue(keptState.failure!!.contains(mismatch))
+        assertTrue(keptState.failure.contains("Could not remove local model weights"))
+        assertFalse(keptSnackbar.startsWith("Removed local"))
+
+        // 3. Partial delete: primary weights removed, stubborn .part remains -> retains hasResidualFiles + warning
+        val residualInspected = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = false,
+            installedBytes = 1024L,
+            statusLabel = "Paused (0 MB downloaded)",
+            hasResidualFiles = true,
+        )
+        val (partialState, partialSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(
+                primaryWeightsRemoved = true,
+                remainingResidualFiles = listOf("nanbeige-4.3-3b.part"),
+                failureMessage = "Removed model weights, but a partial download file could not be cleared. Tap 'Clear partial download' to retry.",
+            ),
+            inspected = residualInspected,
+            error = null,
+        )
+        assertTrue(partialState.hasResidualFiles)
+        assertNotNull(partialState.transferFailure)
+        assertTrue(partialSnackbar.contains("Clear partial download"))
+
+        // 4. Clean delete (and deferred engine close)
+        val cleanInspected = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = false,
+            statusLabel = "Ready to download",
+            hasResidualFiles = false,
+        )
+        val (cleanState, cleanSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(primaryWeightsRemoved = true, deferredEngineClose = true),
+            inspected = cleanInspected,
+            error = null,
+        )
+        assertNull(cleanState.transferFailure)
+        assertTrue(cleanSnackbar.contains("Removed Nanbeige 4.3 3B"))
+        assertTrue(cleanSnackbar.contains("release memory"))
     }
 }

@@ -358,6 +358,7 @@ class CloakCompanionClient(
             method = "GET",
             bearerToken = bearerToken,
             requireHmacSignature = true,
+            expectedFingerprint = device.fingerprint,
             allowTailscale = allowTailscale,
         )
         val parsed = runCatching { json.decodeFromString<CloakMeshModelsResponse>(raw).resolvedModels }
@@ -725,8 +726,18 @@ class CloakCompanionClient(
                 throw ce
             } catch (sig: CloakSignatureException) {
                 throw sig
+            } catch (api: RegentsApiException) {
+                // Deterministic desktop policy/client status codes (e.g. 403 emergency_local_lock_active,
+                // 404 unsupported endpoint, 409 listing_changed_rebrowse) must never be retried against
+                // a secondary Tailscale URL or overwritten by a network timeout/UnknownHostException.
+                if (api.statusCode in TERMINAL_DESKTOP_HTTP_CODES) {
+                    throw api
+                }
+                lastError = api
             } catch (e: Exception) {
-                lastError = e
+                if (lastError !is RegentsApiException) {
+                    lastError = e
+                }
             }
         }
         throw lastError ?: IOException("Cloak Desktop is unreachable.")
@@ -908,5 +919,7 @@ class CloakCompanionClient(
             val code = obj?.get("code")?.jsonPrimitive?.contentOrNull
             return CloakStreamEvent.Error(message = message.ifBlank { "Cloak stream error" }, code = code)
         }
+
+        private val TERMINAL_DESKTOP_HTTP_CODES = setOf(400, 401, 403, 404, 409, 422)
     }
 }
