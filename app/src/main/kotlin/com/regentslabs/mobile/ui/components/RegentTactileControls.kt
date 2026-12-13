@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,11 +45,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.ui.theme.LocalReduceMotion
@@ -91,12 +94,14 @@ fun RegentHoldToConfirmButton(
         onDispose { am?.removeTouchExplorationStateChangeListener(listener) }
     }
     val talkBackEnabled = talkBackEnabledState.value
+    val currentOnConfirm by rememberUpdatedState(onConfirm)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     if (reduceMotion || talkBackEnabled) {
         RegentSecondaryButton(
             text = label,
             enabled = enabled,
-            onClick = onConfirm,
+            onClick = { currentOnConfirm() },
             borderColor = tint.copy(alpha = 0.45f),
             textColor = tint,
             modifier = modifier.fillMaxWidth(),
@@ -122,7 +127,7 @@ fun RegentHoldToConfirmButton(
                 // M6: Expose accessible click action for Switch Access & Voice Access users.
                 onClick(label = label) {
                     if (enabled) {
-                        onConfirm()
+                        currentOnConfirm()
                         true
                     } else {
                         false
@@ -143,7 +148,7 @@ fun RegentHoldToConfirmButton(
                                 )
                                 if (fillProgress.value >= 0.99f) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onConfirm()
+                                    currentOnConfirm()
                                 }
                             } catch (_: CancellationException) {
                                 // Cancelled because finger lifted early
@@ -153,21 +158,21 @@ fun RegentHoldToConfirmButton(
                         isHolding = false
                         if (job.isActive) {
                             job.cancel()
-                            scope.launch {
-                                fillProgress.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
-                            }
+                        }
+                        scope.launch {
+                            fillProgress.animateTo(0f, tween(durationMillis = 180, easing = FastOutSlowInEasing))
                         }
                     },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
-        // GPU-composited hold fill sweep
+        // GPU-composited hold fill sweep (RTL-aware)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    transformOrigin = TransformOrigin(if (isRtl) 1f else 0f, 0.5f)
                     scaleX = fillProgress.value
                 }
                 .background(tint.copy(alpha = 0.24f)),

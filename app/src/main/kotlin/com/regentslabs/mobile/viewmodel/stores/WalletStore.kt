@@ -67,12 +67,22 @@ class WalletStore(
     }
 
     fun onAppForegrounded() {
+        val bgTimestamp = lastBackgroundTimestampMs
+        lastBackgroundTimestampMs = 0L
         val prefs = host.state.preferences
         val lockRequired = prefs.biometricAppLockEnabled ||
             prefs.privacyState.isMasterEnabled ||
             prefs.privacyState.appSwitcherCurtain
-        if (!lockRequired || lastBackgroundTimestampMs == 0L || !BiometricGate.isAvailable(host.container.application)) return
-        val elapsed = System.currentTimeMillis() - lastBackgroundTimestampMs
+        val canAuth = BiometricGate.isAvailable(host.container.application)
+        if (!canAuth) {
+            // If the user removed their device screen lock while locked, do not permanently trap them.
+            if (host.state.isAppLocked) {
+                host.updateState { it.copy(isAppLocked = false) }
+            }
+            return
+        }
+        if (!lockRequired || bgTimestamp == 0L) return
+        val elapsed = System.currentTimeMillis() - bgTimestamp
         if (elapsed >= RegentUniversalPrivacyMode.BACKGROUND_LOCK_GRACE_MS) {
             host.updateState { it.copy(isAppLocked = true) }
         }
@@ -82,6 +92,7 @@ class WalletStore(
         host.scope.launch {
             when (val res = BiometricGate.authenticate(activity, "Unlock Regents", "Confirm identity to continue")) {
                 BiometricGate.Result.Authenticated -> {
+                    lastBackgroundTimestampMs = 0L
                     host.updateState { it.copy(isAppLocked = false) }
                     onAppUnlocked()
                 }

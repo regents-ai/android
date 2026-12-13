@@ -59,6 +59,7 @@ fun CloakVaultGuardianScreen(
 ) {
     val chapter = LocalRegentChapter.current
     var showRestoreQr by remember { mutableStateOf(false) }
+    val bundleVerification = remember(bundle) { bundle?.verify() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -136,8 +137,7 @@ fun CloakVaultGuardianScreen(
                     )
                 }
             } else {
-                val verification = bundle.verify()
-                val valid = verification is CloakVaultGuardianBundle.VerificationResult.Valid
+                val valid = bundleVerification is CloakVaultGuardianBundle.VerificationResult.Valid
                 item {
                     RegentCard(
                         borderColor = if (valid) RegentColors.Success.copy(alpha = 0.45f) else RegentColors.Error.copy(alpha = 0.45f),

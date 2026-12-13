@@ -48,6 +48,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +74,9 @@ import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -95,6 +100,7 @@ fun UniversalQrScannerSheet(
 ) {
     val context = LocalContext.current
     val chapter = LocalRegentChapter.current
+    val scope = rememberCoroutineScope()
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
@@ -142,30 +148,37 @@ fun UniversalQrScannerSheet(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val image = InputImage.fromFilePath(context, uri)
-            val scanner = BarcodeScanning.getClient(
-                BarcodeScannerOptions.Builder()
-                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                    .build()
-            )
-            scanner.process(image)
-                .addOnSuccessListener { barcodes ->
-                    val value = barcodes.firstOrNull()?.rawValue
-                    if (!value.isNullOrBlank()) {
-                        deliverOnce(value)
-                    } else {
-                        statusMessage = "No QR code detected in the selected photo."
+        scope.launch {
+            val image = runCatching {
+                withContext(Dispatchers.IO) { InputImage.fromFilePath(context, uri) }
+            }.getOrElse {
+                statusMessage = "Failed to open selected photo."
+                return@launch
+            }
+            runCatching {
+                val scanner = BarcodeScanning.getClient(
+                    BarcodeScannerOptions.Builder()
+                        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                        .build()
+                )
+                scanner.process(image)
+                    .addOnSuccessListener { barcodes ->
+                        val value = barcodes.firstOrNull()?.rawValue
+                        if (!value.isNullOrBlank()) {
+                            deliverOnce(value)
+                        } else {
+                            statusMessage = "No QR code detected in the selected photo."
+                        }
                     }
-                }
-                .addOnFailureListener {
-                    statusMessage = "Could not inspect that image for a QR code."
-                }
-                .addOnCompleteListener {
-                    runCatching { scanner.close() }
-                }
-        }.onFailure {
-            statusMessage = "Failed to open selected photo."
+                    .addOnFailureListener {
+                        statusMessage = "Could not inspect that image for a QR code."
+                    }
+                    .addOnCompleteListener {
+                        runCatching { scanner.close() }
+                    }
+            }.onFailure {
+                statusMessage = "Failed to open selected photo."
+            }
         }
     }
 
@@ -344,6 +357,9 @@ private fun CameraQrPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnQrDetected by rememberUpdatedState(onQrDetected)
+    val currentOnCameraBound by rememberUpdatedState(onCameraBound)
+    val currentOnUnavailable by rememberUpdatedState(onUnavailable)
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val barcodeScanner = remember {
         BarcodeScanning.getClient(
@@ -376,7 +392,7 @@ private fun CameraQrPreview(
                 {
                     if (analysisExecutor.isShutdown) return@addListener
                     val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrElse {
-                        onUnavailable()
+                        currentOnUnavailable()
                         return@addListener
                     }
                     boundCameraProvider.value = cameraProvider
@@ -393,20 +409,24 @@ private fun CameraQrPreview(
                                     imageProxy.close()
                                     return@setAnalyzer
                                 }
-                                val input = InputImage.fromMediaImage(
-                                    mediaImage,
-                                    imageProxy.imageInfo.rotationDegrees,
-                                )
-                                barcodeScanner.process(input)
-                                    .addOnSuccessListener { codes ->
-                                        val first = codes.firstOrNull()?.rawValue
-                                        if (!first.isNullOrBlank()) {
-                                            onQrDetected(first)
+                                try {
+                                    val input = InputImage.fromMediaImage(
+                                        mediaImage,
+                                        imageProxy.imageInfo.rotationDegrees,
+                                    )
+                                    barcodeScanner.process(input)
+                                        .addOnSuccessListener { codes ->
+                                            val first = codes.firstOrNull()?.rawValue
+                                            if (!first.isNullOrBlank()) {
+                                                currentOnQrDetected(first)
+                                            }
                                         }
-                                    }
-                                    .addOnCompleteListener {
-                                        imageProxy.close()
-                                    }
+                                        .addOnCompleteListener {
+                                            imageProxy.close()
+                                        }
+                                } catch (_: Throwable) {
+                                    imageProxy.close()
+                                }
                             }
                         }
 
@@ -418,8 +438,8 @@ private fun CameraQrPreview(
                             preview,
                             imageAnalysis,
                         )
-                        onCameraBound(camera)
-                    }.onFailure { onUnavailable() }
+                        currentOnCameraBound(camera)
+                    }.onFailure { currentOnUnavailable() }
                 },
                 ContextCompat.getMainExecutor(ctx),
             )

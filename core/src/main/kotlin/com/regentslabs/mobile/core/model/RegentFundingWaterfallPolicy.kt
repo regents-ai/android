@@ -83,9 +83,17 @@ object RegentFundingWaterfallPolicy {
             )
         }
 
-        // Round suggested onramp up to nearest $5 minimum ($10 floor for smooth hosted checkout).
+        // Round suggested onramp up to nearest $5 minimum ($10 floor for smooth hosted checkout),
+        // saturating safely at BaseUSDC.MAX so extreme shortfalls never overflow Long.
         val minOnramp = BaseUSDC.TEN_DOLLARS
-        val roundedDollars = ((shortfall.microUnits + 4_999_999L) / 5_000_000L) * 5_000_000L
+        val step = 5_000_000L
+        val quotient = shortfall.microUnits / step
+        val remainder = shortfall.microUnits % step
+        val roundedDollars = when {
+            remainder == 0L -> shortfall.microUnits
+            quotient >= Long.MAX_VALUE / step -> Long.MAX_VALUE
+            else -> (quotient + 1L) * step
+        }
         val suggested = BaseUSDC(maxOf(minOnramp.microUnits, roundedDollars))
 
         return FundingPlan.FundViaOnramp(

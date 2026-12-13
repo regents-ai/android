@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.os.PowerManager
 import android.os.StatFs
 import android.os.SystemClock
@@ -44,8 +45,10 @@ import com.regentslabs.mobile.core.security.RegentsModelPathGuard
 import com.regentslabs.mobile.data.local.ExitDiagnosticDao
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +58,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -204,21 +208,17 @@ class DeviceTelemetry(private val context: Context) {
         val totalGb = memInfo.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
         val availGb = memInfo.availMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
 
-        val (thermalLabel, thermalSevere) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            when (pm.currentThermalStatus) {
-                PowerManager.THERMAL_STATUS_NONE -> "Nominal" to false
-                PowerManager.THERMAL_STATUS_LIGHT -> "Warm" to false
-                PowerManager.THERMAL_STATUS_MODERATE -> "Moderate" to false
-                PowerManager.THERMAL_STATUS_SEVERE -> "Severe" to true
-                PowerManager.THERMAL_STATUS_CRITICAL -> "Critical" to true
-                PowerManager.THERMAL_STATUS_EMERGENCY,
-                PowerManager.THERMAL_STATUS_SHUTDOWN,
-                -> "Emergency" to true
-                else -> "Nominal" to false
-            }
-        } else {
-            "Nominal" to false
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val (thermalLabel, thermalSevere) = when (pm.currentThermalStatus) {
+            PowerManager.THERMAL_STATUS_NONE -> "Nominal" to false
+            PowerManager.THERMAL_STATUS_LIGHT -> "Warm" to false
+            PowerManager.THERMAL_STATUS_MODERATE -> "Moderate" to false
+            PowerManager.THERMAL_STATUS_SEVERE -> "Severe" to true
+            PowerManager.THERMAL_STATUS_CRITICAL -> "Critical" to true
+            PowerManager.THERMAL_STATUS_EMERGENCY,
+            PowerManager.THERMAL_STATUS_SHUTDOWN,
+            -> "Emergency" to true
+            else -> "Nominal" to false
         }
 
         return DeviceTelemetrySnapshot(
@@ -233,7 +233,6 @@ class DeviceTelemetry(private val context: Context) {
     }
 
     suspend fun ingestHistoricalExitReasons(dao: ExitDiagnosticDao) = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val reasons = runCatching {
             am.getHistoricalProcessExitReasons(context.packageName, 0, 15)
@@ -521,12 +520,11 @@ class OnDeviceInferenceEngine(private val context: Context) {
     )
     private val activeDownloadCalls: MutableSet<Call> = Collections.synchronizedSet(mutableSetOf())
     private val inferenceMutex = kotlinx.coroutines.sync.Mutex()
-    private val engineLock = Any()
-    private var loadedModelPath: String? = null
-    private var loadedMaxTokens: Int = 0
-    private var loadedEngine: Engine? = null
-    private var activeInferenceCount: Int = 0
-    private var pendingEngineClose: Boolean = false
+    private val engineCloseScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val engineSlot = LiteRtEngineSlot<Engine>(
+        isReady = { it.isInitialized() },
+        closeHandle = { it.close() },
+    )
 
     private fun isUnmeteredNetwork(): Boolean {
         val cm = connectivityManager ?: return false
@@ -594,7 +592,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
     private fun installedFailure(file: File): String? {
         val marker = mismatchMarker(file)
-        return if (marker.baseFile.isFile && runCatching { marker.readText() }.getOrNull() == copyStamp(file)) {
+        if (!hasAtomicMarkerOrBackup(marker.baseFile)) return null
+        return if (runCatching { marker.readText() }.getOrNull() == copyStamp(file)) {
             CHECKSUM_MISMATCH
         } else null
     }
@@ -878,6 +877,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
                                     }
                                 }
                             }
+                            out.fd.sync()
+                        }
+                        if (total > 0L && downloaded != total) {
+                            throw IOException("Model download ended early ($downloaded of $total bytes received).")
                         }
                         attempt = 2 // completed
                     }
@@ -943,6 +946,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 val length = asset.length
                 if (length >= 0 && length != size) throw ModelFileException(mismatch)
                 checkStorage(descriptor, size)
+                val digest = MessageDigest.getInstance("SHA-256")
                 asset.createInputStream().use { input ->
                     staged.outputStream().use { output ->
                         val buffer = ByteArray(128 * 1024)
@@ -954,6 +958,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                             if (count < 0) break
                             copied += count
                             if (copied > size) throw ModelFileException(mismatch)
+                            digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastEmit >= 250L) {
@@ -971,15 +976,16 @@ class OnDeviceInferenceEngine(private val context: Context) {
                         output.fd.sync()
                     }
                 }
+                val verifyingState = progress.copy(
+                    verifying = true,
+                    progress = 0.99f,
+                    installedBytes = size,
+                    statusLabel = "Verifying SHA-256…",
+                )
+                withContext(Dispatchers.Main.immediate) { onProgress(verifyingState) }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(Locale.US, it) }
+                return@withContext verifyAndInstall(descriptor, staged, expected, onPromoted, precomputedSha256 = actualSha)
             }
-            val verifyingState = progress.copy(
-                verifying = true,
-                progress = 0.99f,
-                installedBytes = size,
-                statusLabel = "Verifying SHA-256…",
-            )
-            withContext(Dispatchers.Main.immediate) { onProgress(verifyingState) }
-            verifyAndInstall(descriptor, staged, expected, onPromoted)
         } finally {
             activeStagedImports.remove(staged)
             if (staged.exists()) staged.delete()
@@ -991,10 +997,11 @@ class OnDeviceInferenceEngine(private val context: Context) {
         staged: File,
         expected: String?,
         onPromoted: (ModelDownloadState) -> Unit = {},
+        precomputedSha256: String? = null,
     ): ModelDownloadState {
         val target = modelFile(descriptor.id, descriptor)
         val part = partFile(descriptor.id)
-        val actual = computeFileSha256(staged)
+        val actual = precomputedSha256 ?: computeFileSha256(staged)
         if (expected != null && actual != expected) {
             if (staged == part) {
                 part.delete()
@@ -1012,9 +1019,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
             if (staged != part) part.delete()
             checkpointFile(descriptor.id).delete()
             etagFile(descriptor.id).delete()
-            synchronized(engineLock) {
-                if (loadedModelPath == target.absolutePath) close()
-            }
+            engineSlot.closeNow(setOf(target.absolutePath))
             val sizeMb = target.length() / (1024 * 1024)
             val verified = inspectState(descriptor).copy(
                 statusLabel = if (expected != null) "Installed · Verified ($sizeMb MB)" else "Installed · Unverified checksum ($sizeMb MB)",
@@ -1037,9 +1042,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
             } catch (e: IOException) {
                 throw IOException("$CHECKSUM_MISMATCH Could not save this warning.", e)
             } finally {
-                synchronized(engineLock) {
-                    if (loadedModelPath == file.absolutePath) close()
-                }
+                engineSlot.closeNow(setOf(file.absolutePath))
             }
             throw IOException(CHECKSUM_MISMATCH)
         }
@@ -1053,20 +1056,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val candidatePaths = listOf("litertlm", "task", "bin").mapNotNull { ext ->
             runCatching { RegentsModelPathGuard.resolveInside(dir, "$safe.$ext") }.getOrNull()
         }
-        synchronized(engineLock) {
-            // M14 + M8: Exact path match (not substring `.contains(safe)`) and defer close if actively generating.
-            val matchesLoaded = loadedModelPath != null && candidatePaths.any { it.absolutePath == loadedModelPath }
-            if (matchesLoaded) {
-                if (activeInferenceCount > 0) {
-                    pendingEngineClose = true
-                } else {
-                    runCatching { loadedEngine?.close() }
-                    loadedEngine = null
-                    loadedModelPath = null
-                    loadedMaxTokens = 0
-                }
-            }
-        }
+        // M14 + M8: Exact path match (not substring `.contains(safe)`) and defer close if actively generating.
+        engineSlot.closeNow(candidatePaths.mapTo(HashSet()) { it.absolutePath })
         candidatePaths.forEach { file ->
             if (!file.exists() || file.delete()) mismatchMarker(file).delete()
         }
@@ -1076,18 +1067,18 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     fun close() {
-        synchronized(engineLock) {
-            // M8: Never rip native LiteRT-LM engine out from under an active conversation.
-            if (activeInferenceCount > 0) {
-                pendingEngineClose = true
-                return
-            }
-            runCatching { loadedEngine?.close() }
-            loadedEngine = null
-            loadedModelPath = null
-            loadedMaxTokens = 0
-            pendingEngineClose = false
+        val detached = engineSlot.detachForClose() ?: return
+        val onMainThread = runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+        if (onMainThread) {
+            engineCloseScope.launch { runCatching { detached.close() } }
+        } else {
+            runCatching { detached.close() }
         }
+    }
+
+    fun closeAsync() {
+        val detached = engineSlot.detachForClose() ?: return
+        engineCloseScope.launch { runCatching { detached.close() } }
     }
 
     private fun tryInitializeEngine(
@@ -1115,30 +1106,25 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
     }
 
-    private fun getOrCreateLiteRtEngine(modelFile: File, maxTokens: Int): Engine = synchronized(engineLock) {
+    private fun getOrCreateLiteRtEngine(modelFile: File, maxTokens: Int): Engine {
         val path = modelFile.absolutePath
         val cappedTokens = maxTokens.coerceIn(512, 4096)
-        // M14: Recreate engine if requested maxTokens increased beyond the cached engine's configured window.
-        loadedEngine?.takeIf {
-            loadedModelPath == path && loadedMaxTokens >= cappedTokens && it.isInitialized()
-        }?.let { return it }
-
-        runCatching { loadedEngine?.close() }
-        loadedEngine = null
-        loadedModelPath = null
-        loadedMaxTokens = 0
-
         val cachePath = File(context.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
-
-        val engine = tryInitializeEngine(path, Backend.GPU(), cappedTokens, cachePath)
-            ?: tryInitializeEngine(path, Backend.CPU(), cappedTokens, cachePath)
-            ?: throw IOException("Failed to initialize LiteRT-LM engine on GPU and CPU backends.")
-
-        loadedEngine = engine
-        loadedModelPath = path
-        loadedMaxTokens = cappedTokens
-        pendingEngineClose = false
-        engine
+        return engineSlot.acquireOrCreate(
+            path = path,
+            maxTokens = cappedTokens,
+            create = {
+                tryInitializeEngine(path, Backend.GPU(), cappedTokens, cachePath)
+                    ?: tryInitializeEngine(path, Backend.CPU(), cappedTokens, cachePath)
+                    ?: throw IOException("Failed to initialize LiteRT-LM engine on GPU and CPU backends.")
+            },
+            verifyStillValidAfterCreate = {
+                if (!modelFile.exists() || modelFile.length() <= 0L) {
+                    throw ModelFileException("Selected model was removed while loading.")
+                }
+                installedFailure(modelFile)?.let { throw ModelFileException(it) }
+            },
+        )
     }
 
     fun streamLocalReply(
@@ -1161,7 +1147,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
 
             // M8: Serialize concurrent on-device generations and pin the native Engine against mid-stream trim closes.
             inferenceMutex.lock()
-            synchronized(engineLock) { activeInferenceCount += 1 }
+            engineSlot.beginInference()
             try {
                 // Check files may have finished while this turn waited for the engine.
                 installedFailure(weightFile)?.let { throw ModelFileException(it) }
@@ -1232,19 +1218,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 )
             } catch (e: LiteRtLmJniException) {
                 // A native failure must not leave the same engine cached for the next attempt.
-                close()
+                engineSlot.detachForClose()
                 throw IOException("On-device inference failed. Try again or choose a smaller model.", e)
             } finally {
-                synchronized(engineLock) {
-                    activeInferenceCount = (activeInferenceCount - 1).coerceAtLeast(0)
-                    if (activeInferenceCount == 0 && pendingEngineClose) {
-                        runCatching { loadedEngine?.close() }
-                        loadedEngine = null
-                        loadedModelPath = null
-                        loadedMaxTokens = 0
-                        pendingEngineClose = false
-                    }
-                }
+                engineSlot.endInference()
                 inferenceMutex.unlock()
             }
             return@flow
@@ -1259,10 +1236,13 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }.flowOn(Dispatchers.Default)
 
     companion object {
-        private const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Replace this model before using it."
+        internal const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Replace this model before using it."
         private const val STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val LARGE_MODEL_BYTES_THRESHOLD = 2_000_000_000L
+
+        internal fun hasAtomicMarkerOrBackup(baseFile: File): Boolean =
+            baseFile.isFile || File("${baseFile.path}.bak").isFile
 
         internal fun hasEnoughStorage(freeBytes: Long, totalBytes: Long, neededBytes: Long): Boolean {
             if (totalBytes <= 0L) return true
@@ -1340,5 +1320,131 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
             return null
         }
+    }
+}
+
+/**
+ * Lock-minimal lifecycle state machine for a native LiteRT-LM engine handle.
+ * Never holds its monitor across slow native initialization or teardown, preventing
+ * Main-thread ANRs when `onTrimMemory()` fires during multi-GB model loading, while
+ * guaranteeing zero native handle leaks and zero use-after-close during active inference.
+ */
+internal class LiteRtEngineSlot<T>(
+    private val isReady: (T) -> Boolean,
+    private val closeHandle: (T) -> Unit,
+) {
+    private val lock = Any()
+    private var loadedEngine: T? = null
+    private var loadedModelPath: String? = null
+    private var loadedMaxTokens: Int = 0
+    private var initializingModelPath: String? = null
+    private var activeInferenceCount: Int = 0
+    private var pendingEngineClose: Boolean = false
+    private var generation: Long = 0L
+
+    fun beginInference() {
+        synchronized(lock) {
+            activeInferenceCount += 1
+        }
+    }
+
+    fun endInference() {
+        val toClose = synchronized(lock) {
+            activeInferenceCount = (activeInferenceCount - 1).coerceAtLeast(0)
+            if (activeInferenceCount == 0 && pendingEngineClose) {
+                detachLoadedLocked()
+            } else {
+                null
+            }
+        }
+        if (toClose != null) runCatching { closeHandle(toClose) }
+    }
+
+    fun acquireOrCreate(
+        path: String,
+        maxTokens: Int,
+        create: () -> T,
+        verifyStillValidAfterCreate: () -> Unit = {},
+    ): T {
+        val (reused, staleToClose, genBeforeInit) = synchronized(lock) {
+            val current = loadedEngine
+            if (current != null && loadedModelPath == path && loadedMaxTokens >= maxTokens && isReady(current)) {
+                Triple(current, null, generation)
+            } else {
+                val old = loadedEngine
+                loadedEngine = null
+                loadedModelPath = null
+                loadedMaxTokens = 0
+                initializingModelPath = path
+                Triple(null, old, generation)
+            }
+        }
+        if (reused != null) return reused
+        if (staleToClose != null) runCatching { closeHandle(staleToClose) }
+
+        val created = try {
+            create()
+        } catch (t: Throwable) {
+            synchronized(lock) {
+                if (initializingModelPath == path) initializingModelPath = null
+            }
+            throw t
+        }
+
+        val invalidatedDuringInit = synchronized(lock) {
+            if (initializingModelPath == path) initializingModelPath = null
+            generation != genBeforeInit
+        }
+        if (invalidatedDuringInit) {
+            try {
+                verifyStillValidAfterCreate()
+            } catch (t: Throwable) {
+                runCatching { closeHandle(created) }
+                throw t
+            }
+        }
+
+        val displaced = synchronized(lock) {
+            val prev = loadedEngine
+            loadedEngine = created
+            loadedModelPath = path
+            loadedMaxTokens = maxTokens
+            if (generation != genBeforeInit) {
+                pendingEngineClose = true
+            }
+            prev
+        }
+        if (displaced != null && displaced !== created) {
+            runCatching { closeHandle(displaced) }
+        }
+        return created
+    }
+
+    fun detachForClose(pathFilter: Set<String>? = null): T? = synchronized(lock) {
+        val matches = pathFilter == null ||
+            (loadedModelPath != null && loadedModelPath in pathFilter) ||
+            (initializingModelPath != null && initializingModelPath in pathFilter)
+        if (!matches) return@synchronized null
+        generation += 1
+        if (activeInferenceCount > 0) {
+            pendingEngineClose = true
+            null
+        } else {
+            detachLoadedLocked()
+        }
+    }
+
+    fun closeNow(pathFilter: Set<String>? = null) {
+        val toClose = detachForClose(pathFilter) ?: return
+        runCatching { closeHandle(toClose) }
+    }
+
+    private fun detachLoadedLocked(): T? {
+        val engine = loadedEngine
+        loadedEngine = null
+        loadedModelPath = null
+        loadedMaxTokens = 0
+        pendingEngineClose = false
+        return engine
     }
 }

@@ -191,8 +191,13 @@ object BiometricGate {
                         finish(Answer.Unavailable)
                         return@execute
                     }
-                    activity.lifecycle.addObserver(activityGone)
-                    prompt = BiometricPrompt(activity, executor, callback).apply(start)
+                    runCatching {
+                        activity.lifecycle.addObserver(activityGone)
+                        prompt = BiometricPrompt(activity, executor, callback).apply(start)
+                    }.onFailure { err ->
+                        runCatching { prompt?.cancelAuthentication() }
+                        finish(Answer.Failed(err.message ?: "Biometric prompt failed to start."))
+                    }
                 }
 
                 cont.invokeOnCancellation {

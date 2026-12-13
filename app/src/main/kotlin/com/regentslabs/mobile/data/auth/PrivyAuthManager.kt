@@ -100,15 +100,21 @@ class PrivyAuthManager(
             runCatching { instance.getAuthState() }
             instance.authState.collect { state ->
                 when (state) {
+                    is AuthState.NotReady -> {
+                        // Keep Loading while Privy SDK initializes and checks its stored session.
+                        _authStatus.value = RegentsAuthStatus.Loading
+                    }
                     is AuthState.Authenticated -> {
                         val user = state.user
-                        ensureEthereumWallet(user)
+                        val ensuredAddress = ensureEthereumWallet(user)
                         _authStatus.value = RegentsAuthStatus.Authenticated(
-                            account = mapUserToAccount(user),
+                            account = mapUserToAccount(user, fallbackWalletAddress = ensuredAddress),
                             isPreviewSession = false,
                         )
                     }
-                    else -> {
+                    is AuthState.Unauthenticated,
+                    is AuthState.AuthenticatedUnverified,
+                    -> {
                         // When Privy is configured, never fall back to demo preview sessions.
                         _authStatus.value = RegentsAuthStatus.SignedOut
                     }
@@ -151,8 +157,11 @@ class PrivyAuthManager(
         }
         return sdk.passkey.login("https://regents.sh", activity)
             .map { user ->
-                ensureEthereumWallet(user)
-                _authStatus.value = RegentsAuthStatus.Authenticated(mapUserToAccount(user), isPreviewSession = false)
+                val ensuredAddress = ensureEthereumWallet(user)
+                _authStatus.value = RegentsAuthStatus.Authenticated(
+                    mapUserToAccount(user, fallbackWalletAddress = ensuredAddress),
+                    isPreviewSession = false,
+                )
             }
     }
 
@@ -162,8 +171,11 @@ class PrivyAuthManager(
         )
         return sdk.oAuth.login(oAuthProvider = OAuthProvider.Google, appUrlScheme = "regentsmobile")
             .map { user ->
-                ensureEthereumWallet(user)
-                _authStatus.value = RegentsAuthStatus.Authenticated(mapUserToAccount(user), isPreviewSession = false)
+                val ensuredAddress = ensureEthereumWallet(user)
+                _authStatus.value = RegentsAuthStatus.Authenticated(
+                    mapUserToAccount(user, fallbackWalletAddress = ensuredAddress),
+                    isPreviewSession = false,
+                )
             }
     }
 
@@ -176,8 +188,11 @@ class PrivyAuthManager(
         val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.email.loginWithCode(code = code, email = email)
             .map { user ->
-                ensureEthereumWallet(user)
-                _authStatus.value = RegentsAuthStatus.Authenticated(mapUserToAccount(user), isPreviewSession = false)
+                val ensuredAddress = ensureEthereumWallet(user)
+                _authStatus.value = RegentsAuthStatus.Authenticated(
+                    mapUserToAccount(user, fallbackWalletAddress = ensuredAddress),
+                    isPreviewSession = false,
+                )
             }
     }
 
@@ -190,8 +205,11 @@ class PrivyAuthManager(
         val sdk = privy ?: return Result.failure(IllegalStateException("Wallet sign-in is unavailable in this build."))
         return sdk.sms.loginWithCode(code = code, phoneNumber = phoneNumber)
             .map { user ->
-                ensureEthereumWallet(user)
-                _authStatus.value = RegentsAuthStatus.Authenticated(mapUserToAccount(user), isPreviewSession = false)
+                val ensuredAddress = ensureEthereumWallet(user)
+                _authStatus.value = RegentsAuthStatus.Authenticated(
+                    mapUserToAccount(user, fallbackWalletAddress = ensuredAddress),
+                    isPreviewSession = false,
+                )
             }
     }
 
@@ -275,13 +293,16 @@ class PrivyAuthManager(
             ?: user.createEthereumWallet(allowAdditional = false).getOrThrow()
     }
 
-    private suspend fun ensureEthereumWallet(user: PrivyUser) {
-        if (user.embeddedEthereumWallets.isEmpty()) {
-            runCatching { user.createEthereumWallet(allowAdditional = false) }
-        }
+    private suspend fun ensureEthereumWallet(user: PrivyUser): String? {
+        user.embeddedEthereumWallets.firstOrNull()?.address?.let { return it }
+        val created = runCatching { user.createEthereumWallet(allowAdditional = false).getOrNull() }.getOrNull()
+        return created?.address ?: privy?.getUser()?.embeddedEthereumWallets?.firstOrNull()?.address
     }
 
-    private fun mapUserToAccount(user: PrivyUser): RegentsAccountSummary {
+    private fun mapUserToAccount(
+        user: PrivyUser,
+        fallbackWalletAddress: String? = null,
+    ): RegentsAccountSummary {
         var email: String? = null
         var phone: String? = null
         for (linked in user.linkedAccounts) {
@@ -291,7 +312,7 @@ class PrivyAuthManager(
                 else -> Unit
             }
         }
-        val evmAddress = user.embeddedEthereumWallets.firstOrNull()?.address
+        val evmAddress = user.embeddedEthereumWallets.firstOrNull()?.address ?: fallbackWalletAddress
         return RegentsAccountSummary(
             handle = email?.substringBefore('@') ?: "regent",
             displayName = email ?: phone,

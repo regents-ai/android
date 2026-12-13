@@ -159,6 +159,9 @@ class CloakNsdDiscovery(context: Context) {
             }
         }
 
+        // Avoid registering a stale listener if `stopDiscovery()` already raced while acquiring the multicast lock.
+        if (synchronized(lock) { discoveryListener !== listener }) return
+
         val started = runCatching {
             manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
         }

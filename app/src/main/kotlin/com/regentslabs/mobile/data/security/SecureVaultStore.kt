@@ -1,7 +1,6 @@
 package com.regentslabs.mobile.data.security
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -206,10 +205,8 @@ class SecureVaultStore(private val context: Context) {
             .setUserAuthenticationRequired(true)
             .setInvalidatedByBiometricEnrollment(true)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Timeout 0 = require per-use BiometricPrompt.CryptoObject unlock on every encrypt/decrypt.
-            specBuilder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-        }
+        // Timeout 0 = require per-use BiometricPrompt.CryptoObject unlock on every encrypt/decrypt (minSdk is 30 / R).
+        specBuilder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
 
         keyGenerator.init(specBuilder.build())
         keyGenerator.generateKey()

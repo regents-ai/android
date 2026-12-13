@@ -1493,6 +1493,15 @@ class ChatStore(
                             saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
                         }
                         saved.failure != null -> saved
+                        mode == LocalModelTransferMode.CHECK &&
+                            e.message?.startsWith(OnDeviceInferenceEngine.CHECKSUM_MISMATCH) == true -> {
+                            // Keep mismatch failure in memory even when disk marker write fails so
+                            // sendChatPrompt keeps drafts local instead of running a corrupted file.
+                            saved.copy(
+                                installedFailure = OnDeviceInferenceEngine.CHECKSUM_MISMATCH,
+                                transferFailure = e.message,
+                            )
+                        }
                         else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
                     }
                 }

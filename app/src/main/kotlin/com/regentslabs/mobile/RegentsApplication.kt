@@ -55,7 +55,7 @@ class RegentsAppContainer(val application: Application) {
 
     fun closeInferenceEngineIfInitialized() {
         if (onDeviceEngineLazy.isInitialized()) {
-            onDeviceEngineLazy.value.close()
+            onDeviceEngineLazy.value.closeAsync()
         }
     }
 }

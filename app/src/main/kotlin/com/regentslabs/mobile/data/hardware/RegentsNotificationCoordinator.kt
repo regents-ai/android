@@ -10,7 +10,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -218,8 +217,8 @@ class RegentsNotificationCoordinator(private val context: Context) {
         private const val NOTIF_ID_DOWNLOAD = 3001
         private const val NOTIF_ID_APPROVALS = 3002
         private const val NOTIF_ID_OFFLINE_SYNC = 3003
-        private val COLOR_LILAC = Color.rgb(0x96, 0x8E, 0xF1)
-        private val COLOR_MINT = Color.rgb(0xAB, 0xFA, 0xF2)
+        private const val COLOR_LILAC = 0xFF968EF1.toInt()
+        private const val COLOR_MINT = 0xFFABFAF2.toInt()
 
         fun isRuntimePermissionGranted(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true

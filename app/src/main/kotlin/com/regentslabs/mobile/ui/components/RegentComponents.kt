@@ -63,8 +63,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -924,7 +924,9 @@ fun RegentNotificationRecoveryNotice(
     val message = if (isBlocked) blockedMessage else permissionMessage
     val actionLabel = if (isBlocked) settingsActionLabel else enableActionLabel
     val onAction = if (isBlocked) onOpenSettings else onEnable
-    val stackVertically = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.3f
+    val density = LocalDensity.current
+    val containerWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val stackVertically = containerWidthDp < 360.dp || density.fontScale >= 1.3f
 
     RegentCard(
         modifier = modifier.fillMaxWidth(),

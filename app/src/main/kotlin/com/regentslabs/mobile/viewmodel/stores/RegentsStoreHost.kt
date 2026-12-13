@@ -45,7 +45,7 @@ class RegentsStoreHost(
     }
 
     fun endAction() {
-        actionsInFlight.decrementAndGet()
+        actionsInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
         uiState.update { it.copy(isSubmittingAction = actionsInFlight.get() > 0) }
     }
 

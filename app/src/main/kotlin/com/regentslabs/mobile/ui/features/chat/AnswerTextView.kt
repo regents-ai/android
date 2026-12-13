@@ -85,7 +85,7 @@ fun AnswerTextView(
                         }
                         Text(
                             text = buildInlineAnnotated(block.spans, chapter.key),
-                            style = style,
+                            style = style.copy(textDirection = TextDirection.Content),
                             color = if (block.level <= 2) chapter.key else RegentColors.Chrome,
                         )
                     }
@@ -110,7 +110,7 @@ fun AnswerTextView(
                                     )
                                     Text(
                                         text = buildInlineAnnotated(item, chapter.key),
-                                        style = RegentType.Body,
+                                        style = RegentType.Body.copy(textDirection = TextDirection.Content),
                                         color = RegentColors.Prose,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -131,7 +131,7 @@ fun AnswerTextView(
                                     )
                                     Text(
                                         text = buildInlineAnnotated(item, chapter.key),
-                                        style = RegentType.Body,
+                                        style = RegentType.Body.copy(textDirection = TextDirection.Content),
                                         color = RegentColors.Prose,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -157,7 +157,7 @@ fun AnswerTextView(
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = buildInlineAnnotated(block.spans, chapter.key),
-                                style = RegentType.Body,
+                                style = RegentType.Body.copy(textDirection = TextDirection.Content),
                                 color = RegentColors.TextMuted,
                                 modifier = Modifier.weight(1f),
                             )
@@ -184,7 +184,7 @@ fun AnswerTextView(
                         ) {
                             Text(
                                 text = formatPrettyMath(block.expression),
-                                style = RegentType.Mono.copy(fontSize = 14.sp),
+                                style = RegentType.Mono.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr),
                                 color = RegentColors.Prose,
                             )
                         }
@@ -261,7 +261,7 @@ private fun CodeBlockCard(language: String?, code: String) {
         ) {
             Text(
                 text = code,
-                style = RegentType.Mono,
+                style = RegentType.Mono.copy(textDirection = TextDirection.Ltr),
                 color = RegentColors.MineralInkPrimary,
             )
         }
@@ -285,7 +285,7 @@ private fun PipeTableCard(headers: List<String>, rows: List<List<String>>) {
                 headers.forEach { header ->
                     Text(
                         text = header,
-                        style = RegentType.SemiBold.copy(fontSize = 13.sp),
+                        style = RegentType.SemiBold.copy(fontSize = 13.sp, textDirection = TextDirection.Content),
                         color = chapter.key,
                         modifier = Modifier.width(120.dp),
                     )
@@ -297,7 +297,7 @@ private fun PipeTableCard(headers: List<String>, rows: List<List<String>>) {
                     headers.indices.forEach { idx ->
                         Text(
                             text = row.getOrElse(idx) { "" },
-                            style = RegentType.Body.copy(fontSize = 13.sp),
+                            style = RegentType.Body.copy(fontSize = 13.sp, textDirection = TextDirection.Content),
                             color = RegentColors.Prose,
                             modifier = Modifier.width(120.dp),
                         )

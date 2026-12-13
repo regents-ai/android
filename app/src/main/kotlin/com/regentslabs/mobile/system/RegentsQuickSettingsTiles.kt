@@ -54,9 +54,13 @@ class RegentsPrivacyTileService : TileService() {
     override fun onClick() {
         super.onClick()
         // S8: Require unlocking the device before toggling Privacy Mode from the Quick Settings shade.
+        val app = application as? RegentsApplication ?: return
+        val appCtx = applicationContext
         unlockAndRun {
-            serviceScope.launch {
-                val container = (application as? RegentsApplication)?.container ?: return@launch
+            // Run on an application-lifetime IO scope so tile unbind/destroy on shade dismiss or
+            // lock-screen transition never cancels the privacy toggle or blocks Main on Tink decryption.
+            tileActionScope.launch {
+                val container = app.container
                 // S7: Atomic updatePrivacyState so rapid consecutive switches never race.
                 val updated = container.preferencesRepository.updatePrivacyState { current ->
                     current.withMasterEnabled(!current.isMasterEnabled)
@@ -73,7 +77,7 @@ class RegentsPrivacyTileService : TileService() {
                 val formattedBal = cachedSnapshot?.smartAccountUsdc?.formattedDollars() ?: "$0.00"
                 val pendingCount = cachedSnapshot?.paymentRequests?.count { it.isWaiting } ?: 0
                 RegentsWalletWidgetProvider.updateSnapshot(
-                    context = applicationContext,
+                    context = appCtx,
                     formattedBalance = formattedBal,
                     maskWidgets = updated.maskWidgets,
                     pendingApprovals = pendingCount,
@@ -88,6 +92,10 @@ class RegentsPrivacyTileService : TileService() {
         tile.label = "Regents Privacy"
         tile.subtitle = "$activeCount/4 shields on"
         tile.updateTile()
+    }
+
+    companion object {
+        private val tileActionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }
 
