@@ -1090,8 +1090,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
             }
         }
         val remainingWeights = mutableListOf<String>()
+        var hadAnyWeightFiles = false
         candidatePaths.forEach { file ->
             if (file.exists()) {
+                hadAnyWeightFiles = true
                 val removed = runCatching { file.delete() }.getOrDefault(false)
                 if (removed || !file.exists()) {
                     mismatchMarker(file).delete()
@@ -1118,7 +1120,8 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val primaryRemoved = remainingWeights.isEmpty()
         val failureMessage = when {
             !primaryRemoved -> "Could not remove local model weights from storage. Close any active reply and try again."
-            remainingResidual.isNotEmpty() -> "Removed model weights, but a partial download file could not be cleared. Tap 'Clear partial download' to retry."
+            remainingResidual.isNotEmpty() && hadAnyWeightFiles -> "Removed model weights, but a partial download file could not be cleared. Tap 'Clear partial download' to retry."
+            remainingResidual.isNotEmpty() -> "Could not clear partial download file from storage. Tap 'Clear partial download' to retry."
             else -> null
         }
         return DeleteModelResult(

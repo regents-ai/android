@@ -429,21 +429,21 @@ fun ChatTabScreen(
                     val icon = when {
                         isSelected -> Icons.Rounded.Check
                         model.openface?.hasSecurityCaution == true -> Icons.Rounded.WarningAmber
+                        model.openface?.normalizedTrustState == "valid_unapproved_signer" -> Icons.Rounded.WarningAmber
                         model.loaded -> Icons.Rounded.Memory
                         else -> null
                     }
-                    val pillStateDesc = buildList {
-                        if (isSelected) add("Selected")
-                        if (model.loaded) add("Loaded on desktop")
-                        if (model.openface?.hasSecurityCaution == true) {
-                            model.openface?.securityCautionLabel?.let { add(it) }
-                        }
-                    }.joinToString(", ").takeIf { it.isNotEmpty() }
+                    val pillStateDesc = cloakMeshPillStateDescription(
+                        model = model,
+                        isSelected = isSelected,
+                        includePinned = false,
+                    )
                     RegentStatusPill(
                         label = "${model.name.ifBlank { model.id }.take(18)}$suffix",
                         color = when {
                             isSelected -> chapter.key
                             model.openface?.hasSecurityCaution == true -> RegentColors.Warning
+                            model.openface?.normalizedTrustState == "valid_unapproved_signer" -> RegentColors.Warning
                             model.loaded -> RegentColors.Success
                             else -> RegentColors.TextMuted
                         },
@@ -1352,6 +1352,7 @@ fun ModelPickerSheet(
                     items(routeModels, key = { "${it.route}_${it.id}" }) { model ->
                         val isSelected = model.route == activeRoute && model.id == activeModelId
                         val meshModel = if (model.route == InferenceRoute.CLOAK_DESKTOP) meshById[model.id] else null
+                        val meshBadgeSpec = meshModel?.let { resolveCloakMeshPrimaryBadge(it) }
                         RegentCard(
                             modifier = Modifier.semantics { selected = isSelected },
                             containerColor = if (isSelected) chapter.keyTintFill else RegentColors.Surface,
@@ -1374,37 +1375,19 @@ fun ModelPickerSheet(
                                 if (model.isRecommended && model.route != InferenceRoute.ON_DEVICE) {
                                     RegentStatusPill(label = "Recommended", color = chapter.key)
                                 }
-                                if (meshModel != null) {
-                                    val provenance = meshModel.openface
-                                    val primaryBadge: Triple<String, Color, ImageVector>? = when {
-                                        provenance?.hasSecurityCaution == true -> Triple(
-                                            provenance.securityCautionLabel ?: "Caution",
-                                            RegentColors.Warning,
-                                            Icons.Rounded.WarningAmber,
-                                        )
-                                        provenance != null -> when (provenance.normalizedTrustState) {
-                                            "verified_witness" -> {
-                                                val w = provenance.sanitizedVerifiedWitnessCount
-                                                val lbl = if (w > 0) "OpenFace · $w witness${if (w == 1) "" else "es"}" else "OpenFace Verified"
-                                                Triple(lbl, RegentColors.Success, Icons.Rounded.VerifiedUser)
-                                            }
-                                            "publisher_signed" -> Triple("Publisher signed", RegentColors.Success, Icons.Rounded.VerifiedUser)
-                                            "regents_curated" -> Triple("Curated", RegentColors.Success, Icons.Rounded.VerifiedUser)
-                                            "valid_unapproved_signer" -> Triple("Unapproved signer · HTTPS", RegentColors.Warning, Icons.Rounded.WarningAmber)
-                                            "custom_mirror" -> Triple("Custom mirror · HTTPS", RegentColors.TextMuted, Icons.Rounded.Public)
-                                            "unsigned" -> Triple("Unsigned", RegentColors.TextMuted, Icons.Rounded.Info)
-                                            else -> null
-                                        }
-                                        meshModel.loaded -> Triple("Loaded on desktop", RegentColors.Success, Icons.Rounded.Memory)
-                                        else -> null
+                                if (meshBadgeSpec != null) {
+                                    val (badgeColor, badgeIcon) = when (meshBadgeSpec.tone) {
+                                        CloakMeshBadgeTone.WARNING -> RegentColors.Warning to Icons.Rounded.WarningAmber
+                                        CloakMeshBadgeTone.VERIFIED -> RegentColors.Success to Icons.Rounded.VerifiedUser
+                                        CloakMeshBadgeTone.LOADED -> RegentColors.Success to Icons.Rounded.Memory
+                                        CloakMeshBadgeTone.MIRROR -> RegentColors.TextMuted to Icons.Rounded.Public
+                                        CloakMeshBadgeTone.NEUTRAL -> RegentColors.TextMuted to Icons.Rounded.Info
                                     }
-                                    primaryBadge?.let { (badgeLabel, badgeColor, badgeIcon) ->
-                                        RegentStatusPill(
-                                            label = badgeLabel,
-                                            color = badgeColor,
-                                            leadingIcon = badgeIcon,
-                                        )
-                                    }
+                                    RegentStatusPill(
+                                        label = meshBadgeSpec.label,
+                                        color = badgeColor,
+                                        leadingIcon = badgeIcon,
+                                    )
                                 }
                                 if (model.route == InferenceRoute.ON_DEVICE && model.minRamGb != null) {
                                     val minRamGb = model.minRamGb!!
@@ -1432,24 +1415,13 @@ fun ModelPickerSheet(
                             }
                             Spacer(Modifier.height(4.dp))
                             val metadataLine = if (meshModel != null) {
-                                buildList {
-                                    val quantLabel = meshModel.quant.ifBlank { meshModel.hardwareFit?.recommendedQuant.orEmpty() }
-                                    if (quantLabel.isNotBlank()) add(quantLabel)
-                                    if (meshModel.sizeBytes > 0L) add("${"%.2f".format(Locale.US, meshModel.sizeBytes / 1e9)} GB")
-                                    meshModel.sanitizedTokPerSec?.let { add("${"%.1f".format(Locale.US, it)} tok/s") }
-                                    meshModel.sanitizedContextWindow?.let { add("${it / 1024}K ctx") }
-                                    val desktopShort = pairedCloak?.resolvedPlatform?.shortLabel ?: "Desktop"
-                                    meshModel.hardwareFit?.compactFitLabel(desktopShort)?.let { add(it) }
-                                    val prov = meshModel.openface
-                                    if (prov?.isEndangeredSwarm == true) {
-                                        val seeds = prov.sanitizedSeedCount
-                                        add(if (seeds != null) "Endangered ($seeds seed${if (seeds == 1) "" else "s"})" else "Endangered swarm")
-                                    }
-                                    if (prov?.isActivelySeeding == true) add("Seeding")
-                                }.joinToString(" · ").ifBlank {
-                                    "Context: ${model.contextWindow / 1024}K" +
-                                        (model.sizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "")
-                                }
+                                formatCloakMeshMetadataLine(
+                                    meshModel = meshModel,
+                                    fallbackContextWindow = model.contextWindow,
+                                    fallbackSizeBytes = model.sizeBytes,
+                                    desktopShortLabel = pairedCloak?.resolvedPlatform?.shortLabel ?: "Desktop",
+                                    showsLoadedBadge = meshBadgeSpec?.tone == CloakMeshBadgeTone.LOADED,
+                                )
                             } else {
                                 val pricing = if (model.inputUsdPerMillion != null && model.outputUsdPerMillion != null) {
                                     " · $${"%.2f".format(Locale.US, model.inputUsdPerMillion)}/$${"%.2f".format(Locale.US, model.outputUsdPerMillion)} /1M"
@@ -1622,20 +1594,22 @@ fun CloakControlDeckSheet(
                                     val icon = when {
                                         selected -> Icons.Rounded.Check
                                         model.openface?.hasSecurityCaution == true -> Icons.Rounded.WarningAmber
+                                        model.openface?.normalizedTrustState == "valid_unapproved_signer" -> Icons.Rounded.WarningAmber
                                         model.loaded -> Icons.Rounded.Memory
                                         model.pinned -> Icons.Rounded.Star
                                         else -> null
                                     }
-                                    val deckStateDesc = buildList {
-                                        if (selected) add("Selected")
-                                        if (model.loaded) add("Loaded on desktop")
-                                        else if (model.pinned) add("Pinned on desktop")
-                                    }.joinToString(", ").takeIf { it.isNotEmpty() }
+                                    val deckStateDesc = cloakMeshPillStateDescription(
+                                        model = model,
+                                        isSelected = selected,
+                                        includePinned = true,
+                                    )
                                     RegentStatusPill(
                                         label = "${model.name.ifBlank { model.id }.take(20)}$sizeLabel",
                                         color = when {
                                             selected -> chapter.key
                                             model.openface?.hasSecurityCaution == true -> RegentColors.Warning
+                                            model.openface?.normalizedTrustState == "valid_unapproved_signer" -> RegentColors.Warning
                                             model.loaded -> RegentColors.Success
                                             else -> RegentColors.TextMuted
                                         },
@@ -1988,4 +1962,87 @@ fun InferenceInspectorSheet(
             }
         }
     }
+}
+
+internal enum class CloakMeshBadgeTone {
+    WARNING,
+    VERIFIED,
+    LOADED,
+    MIRROR,
+    NEUTRAL,
+}
+
+internal data class CloakMeshBadgeSpec(
+    val label: String,
+    val tone: CloakMeshBadgeTone,
+)
+
+internal fun cloakMeshPillStateDescription(
+    model: CloakMeshModel,
+    isSelected: Boolean,
+    includePinned: Boolean = false,
+): String? = buildList {
+    if (isSelected) add("Selected")
+    if (model.loaded) add("Loaded on desktop")
+    else if (includePinned && model.pinned) add("Pinned on desktop")
+    val provenance = model.openface
+    if (provenance?.hasSecurityCaution == true) {
+        provenance.securityCautionLabel?.let { add(it) }
+    } else if (provenance?.normalizedTrustState == "valid_unapproved_signer") {
+        add("Unapproved signer, HTTPS only")
+    }
+}.joinToString(", ").takeIf { it.isNotEmpty() }
+
+internal fun resolveCloakMeshPrimaryBadge(meshModel: CloakMeshModel): CloakMeshBadgeSpec? {
+    val provenance = meshModel.openface
+    val provenanceBadge = when {
+        provenance?.hasSecurityCaution == true -> CloakMeshBadgeSpec(
+            label = provenance.securityCautionLabel ?: "Caution",
+            tone = CloakMeshBadgeTone.WARNING,
+        )
+        provenance != null -> when (provenance.normalizedTrustState) {
+            "verified_witness" -> {
+                val w = provenance.sanitizedVerifiedWitnessCount
+                val lbl = if (w > 0) "OpenFace · $w witness${if (w == 1) "" else "es"}" else "OpenFace Verified"
+                CloakMeshBadgeSpec(lbl, CloakMeshBadgeTone.VERIFIED)
+            }
+            "publisher_signed" -> CloakMeshBadgeSpec("Publisher signed", CloakMeshBadgeTone.VERIFIED)
+            "regents_curated" -> CloakMeshBadgeSpec("Curated", CloakMeshBadgeTone.VERIFIED)
+            "valid_unapproved_signer" -> CloakMeshBadgeSpec("Unapproved signer · HTTPS", CloakMeshBadgeTone.WARNING)
+            "custom_mirror" -> CloakMeshBadgeSpec("Custom mirror · HTTPS", CloakMeshBadgeTone.MIRROR)
+            "unsigned" -> CloakMeshBadgeSpec("Unsigned", CloakMeshBadgeTone.NEUTRAL)
+            else -> null
+        }
+        else -> null
+    }
+    return provenanceBadge ?: if (meshModel.loaded) {
+        CloakMeshBadgeSpec("Loaded on desktop", CloakMeshBadgeTone.LOADED)
+    } else {
+        null
+    }
+}
+
+internal fun formatCloakMeshMetadataLine(
+    meshModel: CloakMeshModel,
+    fallbackContextWindow: Int,
+    fallbackSizeBytes: Long?,
+    desktopShortLabel: String,
+    showsLoadedBadge: Boolean,
+): String = buildList {
+    if (meshModel.loaded && !showsLoadedBadge) add("Loaded on desktop")
+    val quantLabel = meshModel.quant.ifBlank { meshModel.hardwareFit?.recommendedQuant.orEmpty() }
+    if (quantLabel.isNotBlank()) add(quantLabel)
+    if (meshModel.sizeBytes > 0L) add("${"%.2f".format(Locale.US, meshModel.sizeBytes / 1e9)} GB")
+    meshModel.sanitizedTokPerSec?.let { add("${"%.1f".format(Locale.US, it)} tok/s") }
+    meshModel.sanitizedContextWindow?.let { add("${it / 1024}K ctx") }
+    meshModel.hardwareFit?.compactFitLabel(desktopShortLabel)?.let { add(it) }
+    val prov = meshModel.openface
+    if (prov?.isEndangeredSwarm == true) {
+        val seeds = prov.sanitizedSeedCount
+        add(if (seeds != null) "Endangered ($seeds seed${if (seeds == 1) "" else "s"})" else "Endangered swarm")
+    }
+    if (prov?.isActivelySeeding == true) add("Seeding")
+}.joinToString(" · ").ifBlank {
+    "Context: ${fallbackContextWindow / 1024}K" +
+        (fallbackSizeBytes?.let { " · ${"%.2f".format(Locale.US, it / 1e9)} GB" } ?: "")
 }
