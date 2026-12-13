@@ -248,11 +248,14 @@ fun RegentsRootApp(
         notificationRefreshTick += 1
     }
     var requestedNotificationsThisRun by rememberSaveable { mutableStateOf(false) }
+    var permissionPromptInFlight by rememberSaveable { mutableStateOf(false) }
     var promptedNotificationsThisSession by rememberSaveable { mutableStateOf(false) }
     var shownNotificationBlockedHint by rememberSaveable { mutableStateOf(false) }
     val hasRequestedNotificationPermission =
         requestedNotificationsThisRun || state.preferences.notificationPermissionRequested
     val notificationAccessState = remember(
+        context,
+        activity,
         notificationRefreshTick,
         hasRequestedNotificationPermission,
     ) {
@@ -287,6 +290,9 @@ fun RegentsRootApp(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        permissionPromptInFlight = false
+        requestedNotificationsThisRun = true
+        viewModel.markNotificationPermissionRequested()
         notificationRefreshTick += 1
         if (!granted) {
             val updated = RegentsNotificationCoordinator.currentAccessState(
@@ -301,6 +307,7 @@ fun RegentsRootApp(
     }
 
     fun requestNotificationsIfNeeded(explicitUserTap: Boolean = false) {
+        if (permissionPromptInFlight) return
         val current = RegentsNotificationCoordinator.currentAccessState(
             context = context,
             activity = activity,
@@ -317,10 +324,15 @@ fun RegentsRootApp(
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (!explicitUserTap && promptedNotificationsThisSession) return
-        promptedNotificationsThisSession = true
-        requestedNotificationsThisRun = true
-        viewModel.markNotificationPermissionRequested()
-        runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        permissionPromptInFlight = true
+        val launched = runCatching {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }.isSuccess
+        if (launched) {
+            promptedNotificationsThisSession = true
+        } else {
+            permissionPromptInFlight = false
+        }
     }
 
     // A picker row can scroll out of composition while Files is open. Keep its target here.

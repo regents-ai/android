@@ -1032,13 +1032,14 @@ class OnDeviceInferenceEngine(private val context: Context) {
         currentCoroutineContext().ensureActive()
         val marker = mismatchMarker(file)
         if (actual != expected) {
-            synchronized(engineLock) {
-                if (loadedModelPath == file.absolutePath) close()
-            }
             try {
                 marker.writeText(copyStamp(file))
             } catch (e: IOException) {
                 throw IOException("$CHECKSUM_MISMATCH Could not save this warning.", e)
+            } finally {
+                synchronized(engineLock) {
+                    if (loadedModelPath == file.absolutePath) close()
+                }
             }
             throw IOException(CHECKSUM_MISMATCH)
         }
