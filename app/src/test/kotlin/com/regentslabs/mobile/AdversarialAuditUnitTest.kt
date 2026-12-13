@@ -179,8 +179,32 @@ class AdversarialAuditUnitTest {
         slot.endInference()
 
         // Exact path close evicts cleanly
-        slot.closeNow(setOf("/models/a.litertlm"))
+        assertFalse(slot.closeNow(setOf("/models/a.litertlm")))
         assertEquals(1, larger.closeCount.get())
+    }
+
+    @Test
+    fun engineSlotCloseNowReportsDeferredCloseAccuratelyForDeleteResult() {
+        val slot = LiteRtEngineSlot<FakeNativeEngine>(
+            isReady = { it.ready.get() },
+            closeHandle = { it.close() },
+        )
+        slot.beginInference()
+        val active = slot.acquireOrCreate("/models/active.litertlm", 2048, create = { FakeNativeEngine("active") })
+
+        // Unrelated model delete must NOT defer close or touch the active engine
+        assertFalse(slot.closeNow(setOf("/models/other.litertlm")))
+        assertEquals(0, active.closeCount.get())
+
+        // Deleting the actively generating model must report deferredClose = true and keep handle open until endInference
+        assertTrue(slot.closeNow(setOf("/models/active.litertlm")))
+        assertEquals(0, active.closeCount.get())
+
+        slot.endInference()
+        assertEquals(1, active.closeCount.get())
+
+        // Idle delete reports deferredClose = false
+        assertFalse(slot.closeNow(setOf("/models/active.litertlm")))
     }
 
     // --- Model Verification, AtomicFile Backup Recovery, Cancellation & Load Gates ---

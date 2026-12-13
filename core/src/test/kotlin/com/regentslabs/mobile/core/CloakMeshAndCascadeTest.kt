@@ -2,7 +2,9 @@ package com.regentslabs.mobile.core
 
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.CloakChatTurnRequest
+import com.regentslabs.mobile.core.model.CloakDesktopHardwareFit
 import com.regentslabs.mobile.core.model.CloakMeshModel
+import com.regentslabs.mobile.core.model.CloakOpenFaceProvenance
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakStreamEvent
 import com.regentslabs.mobile.core.model.HybridCascadeInput
@@ -11,7 +13,9 @@ import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
+import com.regentslabs.mobile.core.network.RegentsApiException
 import com.regentslabs.mobile.core.network.RegentsJson
+import org.junit.Assert.assertNull
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
@@ -403,5 +407,268 @@ class CloakMeshAndCascadeTest {
             )
         )
         assertFalse(HybridRouteTier.CLOUD_SHIELDED in noAutoCloud.steps)
+    }
+
+    @Test
+    fun `decodes additive OpenFace v0_3_7 provenance and hardwareFit while preserving legacy 8-field compat`() {
+        val validRevision = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+        val validInfohash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val validArtifactId = "sha256:$validInfohash"
+        val goldenJson = """
+            {
+              "id": "openface:Cactus-Compute/mirage@$validRevision",
+              "name": "Mirage 8B",
+              "family": "llama3",
+              "sizeBytes": 4920000000,
+              "loaded": false,
+              "pinned": true,
+              "capabilities": ["chat", "tools", "thinking"],
+              "quant": "Q4_K_M",
+              "contextWindow": 32768,
+              "commitSha": "$validRevision",
+              "verifiedChecks": ["sha256", "ed25519_v2"],
+              "measuredTokPerSec": 75.8,
+              "sourceKind": "openface",
+              "openface": {
+                "mirrorHost": "openface.co",
+                "repoId": "Cactus-Compute/mirage",
+                "revision": "$validRevision",
+                "trustState": "verified_witness",
+                "verifiedWitnessCount": 2,
+                "validSignatureCount": 2,
+                "signatureVersion": "v2",
+                "transport": "p2p_hybrid",
+                "swarmHealth": "endangered",
+                "seedCount": null,
+                "securityAuditStatus": "caution_pickle",
+                "licenseSpdx": "Apache-2.0",
+                "sharingState": "active",
+                "artifactId": "$validArtifactId",
+                "infohashV2": "$validInfohash"
+              },
+              "hardwareFit": {
+                "status": "optimal",
+                "recommendedQuant": "Q4_K_M",
+                "estimatedMemoryBytes": 6100000000,
+                "desktopHardwareLabel": "Apple Silicon · 48 GB",
+                "selectiveQuantInclude": "*Q4_K_M*.gguf"
+              }
+            }
+        """.trimIndent()
+
+        val decoded = RegentsJson.default.decodeFromString<CloakMeshModel>(goldenJson)
+        assertTrue("Expected valid OpenFace digests to pass redaction guard: ${decoded.redactionViolations()}", decoded.redactionViolations().isEmpty())
+        assertEquals(32768, decoded.sanitizedContextWindow)
+        assertEquals(75.8, decoded.sanitizedTokPerSec!!, 0.001)
+        assertEquals("openface", decoded.sourceKind)
+        val prov = decoded.openface!!
+        assertEquals("verified_witness", prov.normalizedTrustState)
+        assertEquals(2, prov.sanitizedVerifiedWitnessCount)
+        assertTrue(prov.isEndangeredSwarm)
+        assertNull(prov.sanitizedSeedCount)
+        assertTrue(prov.hasSecurityCaution)
+        assertEquals("Caution: Pickle", prov.securityCautionLabel)
+        assertTrue(prov.isActivelySeeding)
+        assertEquals("Optimal on Apple Silicon · 48 GB", decoded.hardwareFit!!.compactFitLabel())
+        val desc = decoded.toModelDescriptor()
+        assertEquals(32768, desc.contextWindow)
+        assertTrue(desc.supportsThinking)
+
+        // Legacy 8-field payload (Cloak 0.10.x / 0.11.0) still decodes with safe null defaults
+        val legacyJson = """{"id":"legacy-1","name":"Legacy 7B","quant":"Q4_K_M"}"""
+        val legacy = RegentsJson.default.decodeFromString<CloakMeshModel>(legacyJson)
+        assertNull(legacy.openface)
+        assertNull(legacy.hardwareFit)
+        assertNull(legacy.sourceKind)
+        assertEquals(65_536, legacy.toModelDescriptor().contextWindow)
+        assertTrue(legacy.redactionViolations().isEmpty())
+
+        // Unknown enums & invalid numeric values degrade safely without crashing
+        val malformedNums = CloakMeshModel(
+            id = "m-weird",
+            name = "Weird",
+            contextWindow = -10,
+            measuredTokPerSec = Double.NaN,
+            openface = CloakOpenFaceProvenance(
+                trustState = "future_trust_v9",
+                verifiedWitnessCount = -3,
+                seedCount = -1,
+            ),
+            hardwareFit = CloakDesktopHardwareFit(
+                status = "future_fit",
+                estimatedMemoryBytes = -50L,
+            ),
+        )
+        assertNull(malformedNums.sanitizedContextWindow)
+        assertNull(malformedNums.sanitizedTokPerSec)
+        val malformedOpenFace = malformedNums.openface!!
+        val malformedFit = malformedNums.hardwareFit!!
+        assertEquals("unknown", malformedOpenFace.normalizedTrustState)
+        assertEquals(0, malformedOpenFace.sanitizedVerifiedWitnessCount)
+        assertNull(malformedOpenFace.sanitizedSeedCount)
+        assertEquals("unknown", malformedFit.normalizedStatus)
+        assertNull(malformedFit.sanitizedEstimatedMemoryBytes)
+    }
+
+    @Test
+    fun `OpenFace redaction guard fails closed on host paths, private keys, bad mirrorHost, and traversal globs`() {
+        val leakedPath = CloakMeshModel(
+            id = "m1",
+            name = "Model",
+            hardwareFit = CloakDesktopHardwareFit(desktopHardwareLabel = "/Users/alice/models"),
+        )
+        assertTrue(leakedPath.redactionViolations().isNotEmpty())
+
+        val leakedKeyInInfohash = CloakMeshModel(
+            id = "m2",
+            name = "Model",
+            openface = CloakOpenFaceProvenance(
+                infohashV2 = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ),
+        )
+        assertTrue(leakedKeyInInfohash.redactionViolations().isNotEmpty())
+
+        val badMirrorHost = CloakMeshModel(
+            id = "m3",
+            name = "Model",
+            openface = CloakOpenFaceProvenance(mirrorHost = "https://user:pass@openface.co/path"),
+        )
+        assertTrue(badMirrorHost.redactionViolations().isNotEmpty())
+
+        val badGlob = CloakMeshModel(
+            id = "m4",
+            name = "Model",
+            hardwareFit = CloakDesktopHardwareFit(selectiveQuantInclude = "../secret/*.gguf"),
+        )
+        assertTrue(badGlob.redactionViolations().isNotEmpty())
+
+        val apiKeyInChecks = CloakMeshModel(
+            id = "m5",
+            name = "Model",
+            verifiedChecks = listOf("sk-ant-1234567890abcdef1234567890"),
+        )
+        assertTrue(apiKeyInChecks.redactionViolations().isNotEmpty())
+
+        val windowsDriveGlob = CloakMeshModel(
+            id = "m6",
+            name = "Model",
+            hardwareFit = CloakDesktopHardwareFit(selectiveQuantInclude = "D:\\secret\\*.gguf"),
+        )
+        assertTrue(windowsDriveGlob.redactionViolations().isNotEmpty())
+
+        val backslashHost = CloakMeshModel(
+            id = "m7",
+            name = "Model",
+            openface = CloakOpenFaceProvenance(mirrorHost = "openface.co\\evil"),
+        )
+        assertTrue(backslashHost.redactionViolations().isNotEmpty())
+    }
+
+    @Test
+    fun `fetchRemoteModels preserves deterministic 403_404_409 over unreachable Tailscale and enforces fingerprint pin`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val bearer = "mesh-bearer-secret"
+            val device = CloakPairedDevice(
+                deviceName = "Studio Mac",
+                endpointUrl = server.url("/").toString().trimEnd('/'),
+                tailscaleUrl = "https://unreachable-host-for-unit-test.tail9a.ts.net",
+                fingerprint = "0123456789abcdef",
+                platform = "macos",
+                pairedAtEpochMs = 1L,
+            )
+            val client = CloakCompanionClient()
+
+            for (code in listOf(403, 404, 409)) {
+                server.enqueue(
+                    MockResponse.Builder()
+                        .code(code)
+                        .body("""{"error":"status_$code"}""")
+                        .build()
+                )
+                var caught: RegentsApiException? = null
+                try {
+                    client.fetchRemoteModels(device, bearer, allowTailscale = true)
+                } catch (api: RegentsApiException) {
+                    caught = api
+                }
+                assertEquals("Expected deterministic HTTP $code not overwritten by Tailscale IOException", code, caught?.statusCode)
+            }
+
+            // Fingerprint mismatch on /v1/models must fail closed with CloakSignatureException
+            val bodyJson = """{"models":[]}"""
+            val sig = CloakCompanionClient.computeSignatureHeader(bearer, bodyJson.toByteArray(Charsets.UTF_8))
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("X-Cloak-Signature", sig)
+                    .addHeader("X-Cloak-Device-Fingerprint", "fedcba9876543210")
+                    .body(bodyJson)
+                    .build()
+            )
+            var threwMismatch = false
+            try {
+                client.fetchRemoteModels(device, bearer, allowTailscale = false)
+            } catch (_: CloakSignatureException) {
+                threwMismatch = true
+            }
+            assertTrue("Expected X-Cloak-Device-Fingerprint mismatch to throw CloakSignatureException", threwMismatch)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `streamChatTurn preserves deterministic 403_409 over unreachable Tailscale and enforces fingerprint pin`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val bearer = "mesh-stream-secret"
+            val device = CloakPairedDevice(
+                deviceName = "Studio Mac",
+                endpointUrl = server.url("/").toString().trimEnd('/'),
+                tailscaleUrl = "https://unreachable-host-for-unit-test.tail9a.ts.net",
+                fingerprint = "0123456789abcdef",
+                platform = "macos",
+                pairedAtEpochMs = 1L,
+            )
+            val req = CloakChatTurnRequest(prompt = "Hello", model = "openface:test")
+            val client = CloakCompanionClient()
+
+            for (code in listOf(403, 409)) {
+                server.enqueue(
+                    MockResponse.Builder()
+                        .code(code)
+                        .body("""{"error":"status_$code"}""")
+                        .build()
+                )
+                var caught: RegentsApiException? = null
+                try {
+                    client.streamChatTurn(device, bearer, req, allowTailscale = true).toList()
+                } catch (api: RegentsApiException) {
+                    caught = api
+                }
+                assertEquals("Expected deterministic HTTP $code on /v1/chat/stream", code, caught?.statusCode)
+            }
+
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .addHeader("X-Cloak-Device-Fingerprint", "fedcba9876543210")
+                    .body("event: done\ndata: {\"reply\":\"hi\"}\n\n")
+                    .build()
+            )
+            var threwMismatch = false
+            try {
+                client.streamChatTurn(device, bearer, req, allowTailscale = false).toList()
+            } catch (_: CloakSignatureException) {
+                threwMismatch = true
+            }
+            assertTrue("Expected /v1/chat/stream fingerprint mismatch to throw CloakSignatureException", threwMismatch)
+        } finally {
+            server.close()
+        }
     }
 }

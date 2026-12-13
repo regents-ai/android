@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,6 +66,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -630,20 +635,94 @@ fun RegentStatusPill(
     color: Color = LocalRegentChapter.current.key,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    selected: Boolean? = null,
+    enabled: Boolean = true,
+    leadingIcon: ImageVector? = null,
+    stateDescription: String? = null,
 ) {
-    val mod = modifier
-        .clip(CircleShape)
-        .background(color.copy(alpha = RegentColors.TintFillAlpha))
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
-        .padding(horizontal = 10.dp, vertical = 5.dp)
+    val effectiveColor = if (onClick != null && !enabled) color.copy(alpha = 0.45f) else color
+    val pillBackground = if (onClick != null && !enabled) {
+        color.copy(alpha = RegentColors.TintFillAlpha * 0.5f)
+    } else {
+        color.copy(alpha = RegentColors.TintFillAlpha)
+    }
 
-    Text(
-        text = label,
-        style = RegentType.Caption.copy(color = color),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = mod,
-    )
+    if (onClick != null) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(CircleShape)
+                .semantics(mergeDescendants = true) {
+                    if (selected != null) {
+                        this.selected = selected
+                    }
+                    if (!stateDescription.isNullOrBlank()) {
+                        this.stateDescription = stateDescription
+                    }
+                }
+                .clickable(
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+        ) {
+            RegentStatusPillBody(
+                label = label,
+                effectiveColor = effectiveColor,
+                pillBackground = pillBackground,
+                leadingIcon = leadingIcon,
+            )
+        }
+    } else {
+        val staticModifier = if (!stateDescription.isNullOrBlank()) {
+            modifier.semantics(mergeDescendants = true) {
+                this.stateDescription = stateDescription
+            }
+        } else {
+            modifier
+        }
+        RegentStatusPillBody(
+            label = label,
+            effectiveColor = effectiveColor,
+            pillBackground = pillBackground,
+            leadingIcon = leadingIcon,
+            modifier = staticModifier,
+        )
+    }
+}
+
+@Composable
+private fun RegentStatusPillBody(
+    label: String,
+    effectiveColor: Color,
+    pillBackground: Color,
+    leadingIcon: ImageVector?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = modifier
+            .clip(CircleShape)
+            .background(pillBackground)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = effectiveColor,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = RegentType.Caption.copy(color = effectiveColor),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

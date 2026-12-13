@@ -2,7 +2,9 @@ package com.regentslabs.mobile
 
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.CloakDesktopHardwareFit
 import com.regentslabs.mobile.core.model.CloakMeshModel
+import com.regentslabs.mobile.core.model.CloakOpenFaceProvenance
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
@@ -16,11 +18,16 @@ import com.regentslabs.mobile.core.network.ParallelRangePlanner
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
 import com.regentslabs.mobile.data.hardware.DeviceTelemetrySnapshot
+import com.regentslabs.mobile.data.hardware.NotificationPromptGuard
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.ui.components.formatCount
 import com.regentslabs.mobile.ui.components.middleTruncateFileName
 import com.regentslabs.mobile.ui.components.normalizeDisplayName
 import com.regentslabs.mobile.ui.components.pluralize
+import com.regentslabs.mobile.ui.features.chat.CloakMeshBadgeTone
+import com.regentslabs.mobile.ui.features.chat.cloakMeshPillStateDescription
+import com.regentslabs.mobile.ui.features.chat.formatCloakMeshMetadataLine
+import com.regentslabs.mobile.ui.features.chat.resolveCloakMeshPrimaryBadge
 import com.regentslabs.mobile.ui.features.help.ActiveHelpWindowCapture
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
@@ -356,5 +363,229 @@ class RegentsParityPolicyTest {
         assertEquals("2 linked wallets", pluralize(2, "linked wallet"))
         assertEquals("0 notes", pluralize(0, "note"))
         assertEquals("1 note", pluralize(1, "note"))
+    }
+
+    @Test
+    fun `NotificationPromptGuard blocks double-taps and recovers across ON_RESUME, split-screen focus, and ceiling`() {
+        val guard = NotificationPromptGuard()
+        assertFalse(guard.isInFlight(1_000L))
+
+        // 1. Double-tap blocked while in-flight, cleared on normal callback
+        guard.beginLaunch(1_000L)
+        assertTrue(guard.isInFlight(1_100L))
+        guard.onPause()
+        guard.onResultCallback()
+        assertFalse(guard.isInFlight(1_200L))
+
+        // 2. Missing ActivityResultCallback after ON_PAUSE -> ON_RESUME clears inFlight
+        guard.beginLaunch(2_000L)
+        guard.onPause()
+        assertTrue(guard.isInFlight(2_100L))
+        guard.onResume(2_200L)
+        assertFalse(guard.isInFlight(2_200L))
+
+        // 3. API 29+ split-screen/multi-resume: no ON_PAUSE/ON_RESUME, recovers on window focus loss -> regain
+        guard.beginLaunch(5_000L)
+        guard.onWindowFocusChanged(hasFocus = false, nowMs = 5_050L)
+        assertTrue(guard.isInFlight(5_100L))
+        guard.onWindowFocusChanged(hasFocus = true, nowMs = 5_200L)
+        assertFalse(guard.isInFlight(5_200L))
+
+        // 4. Conservative 20s upper bound auto-expires even if zero lifecycle/focus events arrive
+        guard.beginLaunch(10_000L)
+        assertTrue(guard.isInFlight(20_000L))
+        assertFalse(guard.isInFlight(30_000L))
+
+        // 5. Synchronous launch failure clears immediately
+        guard.beginLaunch(40_000L)
+        guard.onLaunchFailed()
+        assertFalse(guard.isInFlight(40_010L))
+    }
+
+    @Test
+    fun `ChatStore delete and transfer error helpers preserve CHECKSUM_MISMATCH and reject false-success snackbars`() {
+        val mismatch = "Saved model failed its SHA-256 verification."
+        val combined = ChatStore.combineModelFailure("Could not remove corrupted copy.", mismatch)
+        assertTrue(combined.contains("Could not remove corrupted copy."))
+        assertTrue(combined.contains(mismatch))
+        assertEquals(mismatch, ChatStore.combineModelFailure(mismatch, mismatch))
+
+        val corruptedState = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = true,
+            statusLabel = "Installed (2800 MB)",
+            installedFailure = mismatch,
+        )
+
+        // 1. Exception during delete: exits "Removing…", preserves CHECKSUM_MISMATCH, emits error snackbar
+        val (errState, errSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = null,
+            inspected = corruptedState,
+            error = IOException("Permission denied"),
+        )
+        assertFalse(errState.downloading)
+        assertTrue(errState.failure!!.contains("Permission denied"))
+        assertTrue(errState.failure.contains(mismatch))
+        assertTrue(errSnackbar.startsWith("Could not remove Nanbeige 4.3 3B"))
+        assertFalse(errSnackbar.startsWith("Removed"))
+
+        // 2. Primary weights fail File.delete() == false: preserves CHECKSUM_MISMATCH, never posts success snackbar
+        val (keptState, keptSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(
+                primaryWeightsRemoved = false,
+                remainingWeightFiles = listOf("nanbeige-4.3-3b.litertlm"),
+                failureMessage = "Could not remove local model weights from storage.",
+            ),
+            inspected = corruptedState,
+            error = null,
+        )
+        assertTrue(keptState.failure!!.contains(mismatch))
+        assertTrue(keptState.failure.contains("Could not remove local model weights"))
+        assertFalse(keptSnackbar.startsWith("Removed local"))
+
+        // 3. Partial delete: primary weights removed, stubborn .part remains -> retains hasResidualFiles + warning
+        val residualInspected = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = false,
+            installedBytes = 1024L,
+            statusLabel = "Paused (0 MB downloaded)",
+            hasResidualFiles = true,
+        )
+        val (partialState, partialSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(
+                primaryWeightsRemoved = true,
+                remainingResidualFiles = listOf("nanbeige-4.3-3b.part"),
+                failureMessage = "Removed model weights, but a partial download file could not be cleared. Tap 'Clear partial download' to retry.",
+            ),
+            inspected = residualInspected,
+            error = null,
+        )
+        assertTrue(partialState.hasResidualFiles)
+        assertNotNull(partialState.transferFailure)
+        assertTrue(partialSnackbar.contains("Clear partial download"))
+
+        // 4. Clean delete (and deferred engine close)
+        val cleanInspected = OnDeviceInferenceEngine.ModelDownloadState(
+            modelId = "nanbeige-4.3-3b",
+            installed = false,
+            statusLabel = "Ready to download",
+            hasResidualFiles = false,
+        )
+        val (cleanState, cleanSnackbar) = ChatStore.resolveDeleteModelOutcome(
+            descriptorName = "Nanbeige 4.3 3B",
+            current = corruptedState,
+            result = OnDeviceInferenceEngine.DeleteModelResult(primaryWeightsRemoved = true, deferredEngineClose = true),
+            inspected = cleanInspected,
+            error = null,
+        )
+        assertNull(cleanState.transferFailure)
+        assertTrue(cleanSnackbar.contains("Removed Nanbeige 4.3 3B"))
+        assertTrue(cleanSnackbar.contains("release memory"))
+    }
+
+    @Test
+    fun `CloakMesh UI helpers announce TalkBack security cautions and preserve Loaded state on OpenFace models`() {
+        val cautionModel = CloakMeshModel(
+            id = "openface:org/pickle-model",
+            name = "Pickle Model",
+            loaded = true,
+            pinned = true,
+            quant = "Q4_K_M",
+            sizeBytes = 4_900_000_000L,
+            openface = CloakOpenFaceProvenance(
+                trustState = "verified_witness",
+                verifiedWitnessCount = 2,
+                securityAuditStatus = "caution_pickle",
+            ),
+        )
+        // Control Deck (includePinned = true) and Chat strip (includePinned = false) both announce caution to TalkBack
+        val deckDesc = cloakMeshPillStateDescription(cautionModel, isSelected = false, includePinned = true)!!
+        assertTrue(deckDesc.contains("Loaded on desktop"))
+        assertTrue(deckDesc.contains("Caution: Pickle"))
+
+        val unapprovedModel = CloakMeshModel(
+            id = "openface:org/unapproved",
+            name = "Unapproved",
+            pinned = true,
+            openface = CloakOpenFaceProvenance(trustState = "valid_unapproved_signer"),
+        )
+        val unapprovedDesc = cloakMeshPillStateDescription(unapprovedModel, isSelected = false, includePinned = true)!!
+        assertTrue(unapprovedDesc.contains("Pinned on desktop"))
+        assertTrue(unapprovedDesc.contains("Unapproved signer, HTTPS only"))
+
+        // Loaded OpenFace verified model keeps verified badge AND surfaces "Loaded on desktop" in metadata line
+        val loadedVerified = CloakMeshModel(
+            id = "openface:org/verified",
+            name = "Mirage 8B",
+            loaded = true,
+            quant = "Q4_K_M",
+            sizeBytes = 4_920_000_000L,
+            measuredTokPerSec = 75.8,
+            contextWindow = 32_768,
+            openface = CloakOpenFaceProvenance(trustState = "verified_witness", verifiedWitnessCount = 2),
+            hardwareFit = CloakDesktopHardwareFit(status = "optimal", desktopHardwareLabel = "Apple Silicon · 48 GB"),
+        )
+        val verifiedBadge = resolveCloakMeshPrimaryBadge(loadedVerified)!!
+        assertEquals("OpenFace · 2 witnesses", verifiedBadge.label)
+        assertEquals(CloakMeshBadgeTone.VERIFIED, verifiedBadge.tone)
+        val verifiedMeta = formatCloakMeshMetadataLine(
+            meshModel = loadedVerified,
+            fallbackContextWindow = 65_536,
+            fallbackSizeBytes = 4_920_000_000L,
+            desktopShortLabel = "Mac",
+            showsLoadedBadge = verifiedBadge.tone == CloakMeshBadgeTone.LOADED,
+        )
+        assertTrue("Expected Loaded on desktop in metadata line: $verifiedMeta", verifiedMeta.startsWith("Loaded on desktop · "))
+        assertTrue(verifiedMeta.contains("Q4_K_M"))
+        assertTrue(verifiedMeta.contains("75.8 tok/s"))
+
+        // Loaded OpenFace model with unknown future trustState falls through to Loaded on desktop badge cleanly
+        val loadedUnknownTrust = CloakMeshModel(
+            id = "openface:org/future",
+            name = "Future Model",
+            loaded = true,
+            quant = "Q4_K_M",
+            openface = CloakOpenFaceProvenance(trustState = "future_trust_v9"),
+        )
+        val fallbackBadge = resolveCloakMeshPrimaryBadge(loadedUnknownTrust)!!
+        assertEquals("Loaded on desktop", fallbackBadge.label)
+        assertEquals(CloakMeshBadgeTone.LOADED, fallbackBadge.tone)
+        val fallbackMeta = formatCloakMeshMetadataLine(
+            meshModel = loadedUnknownTrust,
+            fallbackContextWindow = 65_536,
+            fallbackSizeBytes = null,
+            desktopShortLabel = "Mac",
+            showsLoadedBadge = fallbackBadge.tone == CloakMeshBadgeTone.LOADED,
+        )
+        assertFalse("Should not duplicate Loaded on desktop when badge already shows it", fallbackMeta.contains("Loaded on desktop"))
+
+        // Combined pickle caution + unapproved signer must announce BOTH to TalkBack, and sub-1K context must not show 0K ctx
+        val doubleCaution = CloakMeshModel(
+            id = "openface:org/double-caution",
+            name = "Double Caution",
+            contextWindow = 512,
+            openface = CloakOpenFaceProvenance(
+                trustState = "valid_unapproved_signer",
+                securityAuditStatus = "caution_pickle",
+            ),
+        )
+        val doubleDesc = cloakMeshPillStateDescription(doubleCaution, isSelected = false, includePinned = false)!!
+        assertTrue(doubleDesc.contains("Caution: Pickle"))
+        assertTrue(doubleDesc.contains("Unapproved signer, HTTPS only"))
+        val smallCtxMeta = formatCloakMeshMetadataLine(
+            meshModel = doubleCaution,
+            fallbackContextWindow = 512,
+            fallbackSizeBytes = null,
+            desktopShortLabel = "Mac",
+            showsLoadedBadge = false,
+        )
+        assertTrue("Expected 512 ctx instead of 0K ctx: $smallCtxMeta", smallCtxMeta.contains("512 ctx"))
+        assertFalse(smallCtxMeta.contains("0K ctx"))
     }
 }

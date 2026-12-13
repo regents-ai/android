@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,8 +74,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +110,7 @@ import com.regentslabs.mobile.core.model.RegentHelpTopic
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.hardware.NotificationAccessState
+import com.regentslabs.mobile.data.hardware.NotificationPromptGuard
 import com.regentslabs.mobile.data.hardware.OnDeviceInferenceEngine
 import com.regentslabs.mobile.data.hardware.RegentsNotificationCoordinator
 import com.regentslabs.mobile.data.security.BiometricGate
@@ -153,6 +158,7 @@ import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentTheme
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentApprovalTarget
@@ -244,11 +250,16 @@ fun RegentsRootApp(
     // (never in MainActivity.onCreate(), keeping API 36 cold launch completely prompt-free).
     val coroutineScope = rememberCoroutineScope()
     var notificationRefreshTick by remember { mutableIntStateOf(0) }
+    val promptGuard = remember { NotificationPromptGuard() }
+    val windowInfo = LocalWindowInfo.current
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        promptGuard.onPause()
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        promptGuard.onResume(SystemClock.elapsedRealtime())
         notificationRefreshTick += 1
     }
     var requestedNotificationsThisRun by rememberSaveable { mutableStateOf(false) }
-    var permissionPromptInFlight by rememberSaveable { mutableStateOf(false) }
     var promptedNotificationsThisSession by rememberSaveable { mutableStateOf(false) }
     var shownNotificationBlockedHint by rememberSaveable { mutableStateOf(false) }
     val hasRequestedNotificationPermission =
@@ -264,6 +275,26 @@ fun RegentsRootApp(
             activity = activity,
             hasRequestedPermissionBefore = hasRequestedNotificationPermission,
         )
+    }
+    val latestNotificationAccessState by rememberUpdatedState(notificationAccessState)
+    val latestHasRequestedNotificationPermission by rememberUpdatedState(hasRequestedNotificationPermission)
+    LaunchedEffect(windowInfo) {
+        snapshotFlow { windowInfo.isWindowFocused }
+            .distinctUntilChanged()
+            .collect { hasFocus ->
+                val wasInFlight = promptGuard.inFlight
+                promptGuard.onWindowFocusChanged(hasFocus, SystemClock.elapsedRealtime())
+                if (hasFocus) {
+                    val stateChanged = RegentsNotificationCoordinator.currentAccessState(
+                        context = context,
+                        activity = activity,
+                        hasRequestedPermissionBefore = latestHasRequestedNotificationPermission,
+                    ) != latestNotificationAccessState
+                    if (wasInFlight || stateChanged) {
+                        notificationRefreshTick += 1
+                    }
+                }
+            }
     }
 
     fun openNotificationSettings() {
@@ -290,7 +321,7 @@ fun RegentsRootApp(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        permissionPromptInFlight = false
+        promptGuard.onResultCallback()
         requestedNotificationsThisRun = true
         viewModel.markNotificationPermissionRequested()
         notificationRefreshTick += 1
@@ -307,7 +338,8 @@ fun RegentsRootApp(
     }
 
     fun requestNotificationsIfNeeded(explicitUserTap: Boolean = false) {
-        if (permissionPromptInFlight) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (promptGuard.isInFlight(nowMs)) return
         val current = RegentsNotificationCoordinator.currentAccessState(
             context = context,
             activity = activity,
@@ -324,14 +356,15 @@ fun RegentsRootApp(
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (!explicitUserTap && promptedNotificationsThisSession) return
-        permissionPromptInFlight = true
+        val priorPrompted = promptedNotificationsThisSession
+        promptedNotificationsThisSession = true
+        promptGuard.beginLaunch(nowMs)
         val launched = runCatching {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }.isSuccess
-        if (launched) {
-            promptedNotificationsThisSession = true
-        } else {
-            permissionPromptInFlight = false
+        if (!launched) {
+            promptGuard.onLaunchFailed()
+            promptedNotificationsThisSession = priorPrompted
         }
     }
 
@@ -914,6 +947,7 @@ fun RegentsRootApp(
                     ModelPickerSheet(
                         modelControls = modelControls,
                         models = state.availableModels,
+                        cloakMeshModels = state.cloakMeshModels,
                         activeRoute = state.preferences.activeRoute,
                         activeModelId = state.preferences.activeModelId,
                         pairedCloak = state.preferences.pairedCloakDevice,

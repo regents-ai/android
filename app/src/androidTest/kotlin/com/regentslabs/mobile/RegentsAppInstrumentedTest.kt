@@ -49,9 +49,21 @@ class RegentsAppInstrumentedTest {
     }
 
     private fun dismissModalDialog() {
+        composeRule.waitForIdle()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        val dismissedFirstTry = runCatching {
+            composeRule.waitUntil(timeoutMillis = 1_500L) {
+                composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+            }
+        }.isSuccess
+        if (!dismissedFirstTry && composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.waitForIdle()
+            if (composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isNotEmpty()) {
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+            }
         }
         composeRule.waitForIdle()
     }
