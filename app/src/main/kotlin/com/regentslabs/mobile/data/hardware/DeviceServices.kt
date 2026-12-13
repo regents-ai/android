@@ -11,6 +11,7 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -24,6 +25,7 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.LiteRtLmJniException
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.regentslabs.mobile.core.model.ChatAttachment
@@ -43,8 +45,8 @@ import com.regentslabs.mobile.data.local.ExitDiagnosticDao
 import com.regentslabs.mobile.data.local.ExitDiagnosticEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +67,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class NetworkMonitor(context: Context) {
     private val connectivityManager =
@@ -470,11 +473,28 @@ class OnDeviceInferenceEngine(private val context: Context) {
         val failure: String? = if (downloading) null else transferFailure ?: installedFailure
     }
 
-    private val modelsDir: File = File(context.noBackupFilesDir, "local_models").apply {
-        mkdirs()
-        // This engine is created once per process. An interrupted import cannot resume a URI grant.
-        listFiles { _, name -> name.startsWith("import-") && name.endsWith(".tmp") }
-            ?.forEach { it.delete() }
+    // Avoid synchronous disk I/O or multi-GB temp cleanup in the constructor (which may run on Main).
+    private val appContext = context.applicationContext
+    private val cleanedStaleImports = AtomicBoolean(false)
+    private val activeStagedImports: MutableSet<File> = Collections.synchronizedSet(mutableSetOf())
+
+    private fun rawModelsDir(): File = File(appContext.noBackupFilesDir, "local_models")
+
+    private fun ensureModelsDir(): File {
+        val dir = rawModelsDir()
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        if (cleanedStaleImports.compareAndSet(false, true)) {
+            // This engine is created once per process. An interrupted import cannot resume a URI grant.
+            dir.listFiles { _, name -> name.startsWith("import-") && name.endsWith(".tmp") }
+                ?.forEach { candidate ->
+                    if (candidate !in activeStagedImports) {
+                        candidate.delete()
+                    }
+                }
+        }
+        return dir
     }
     private val connectivityManager: ConnectivityManager? =
         runCatching { context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
@@ -535,35 +555,39 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     fun modelFile(modelId: String, descriptor: ModelDescriptor? = null): File {
+        val dir = ensureModelsDir()
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
             ?: throw IOException("Rejected unsafe local model identifier.")
         val candidates = listOf("litertlm", "task", "bin").map { ext ->
-            RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext")
+            RegentsModelPathGuard.resolveInside(dir, "$safe.$ext")
         }
         candidates.firstOrNull { it.exists() && it.length() > 0L }?.let { return it }
-        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.${extensionFor(descriptor)}")
+        return RegentsModelPathGuard.resolveInside(dir, "$safe.${extensionFor(descriptor)}")
     }
 
     private fun partFile(modelId: String): File {
+        val dir = ensureModelsDir()
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
             ?: throw IOException("Rejected unsafe local model identifier.")
-        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part")
+        return RegentsModelPathGuard.resolveInside(dir, "$safe.part")
     }
 
     private fun checkpointFile(modelId: String): File {
+        val dir = ensureModelsDir()
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
             ?: throw IOException("Rejected unsafe local model identifier.")
-        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.part.json")
+        return RegentsModelPathGuard.resolveInside(dir, "$safe.part.json")
     }
 
     private fun etagFile(modelId: String): File {
+        val dir = ensureModelsDir()
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId)
             ?: throw IOException("Rejected unsafe local model identifier.")
-        return RegentsModelPathGuard.resolveInside(modelsDir, "$safe.etag")
+        return RegentsModelPathGuard.resolveInside(dir, "$safe.etag")
     }
 
     private fun mismatchMarker(file: File) =
-        AtomicFile(RegentsModelPathGuard.resolveInside(modelsDir, "${file.name}.sha256-mismatch"))
+        AtomicFile(RegentsModelPathGuard.resolveInside(ensureModelsDir(), "${file.name}.sha256-mismatch"))
 
     // A process may stop between replacing a file and deleting the old warning.
     private fun copyStamp(file: File) = "${file.length()}:${file.lastModified()}"
@@ -631,6 +655,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         descriptor: ModelDescriptor,
         allowUnverifiedChecksum: Boolean = false,
         networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
+        onPromoted: (ModelDownloadState) -> Unit = {},
     ): Flow<ModelDownloadState> = channelFlow {
         val url = descriptor.downloadUrl
             ?: throw IOException("No HTTPS download URL configured for ${descriptor.id}.")
@@ -877,13 +902,17 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 statusLabel = if (expectedSha != null) "Verifying SHA-256…" else "Hashing weights…",
             )
         )
-        send(verifyAndInstall(descriptor, part, expectedSha))
+        send(verifyAndInstall(descriptor, part, expectedSha, onPromoted))
     }.flowOn(Dispatchers.IO)
 
     private fun checkStorage(descriptor: ModelDescriptor, bytes: Long) {
-        val needed = bytes + 256L * 1024 * 1024
-        val free = modelsDir.usableSpace
-        if (free in 1L until needed) {
+        val dir = ensureModelsDir()
+        val needed = bytes.coerceAtLeast(0L) + STORAGE_HEADROOM_BYTES
+        val stat = runCatching { StatFs(dir.path) }.getOrNull()
+        val total = stat?.totalBytes?.takeIf { it > 0L } ?: dir.totalSpace
+        if (total <= 0L) return
+        val free = stat?.availableBytes ?: dir.usableSpace
+        if (!hasEnoughStorage(freeBytes = free, totalBytes = total, neededBytes = needed)) {
             throw ModelFileException(
                 "Not enough free storage for ${descriptor.displayName} (" +
                     "${"%.1f".format(Locale.US, needed / 1e9)} GB needed, ${"%.1f".format(Locale.US, free / 1e9)} GB free)."
@@ -891,22 +920,25 @@ class OnDeviceInferenceEngine(private val context: Context) {
         }
     }
 
-    fun importModel(
+    suspend fun importModel(
         descriptor: ModelDescriptor,
         uri: Uri,
-        onInstalled: (ModelDownloadState) -> Unit,
-    ): Flow<ModelDownloadState> = flow {
+        onProgress: suspend (ModelDownloadState) -> Unit,
+        onPromoted: (ModelDownloadState) -> Unit = {},
+    ): ModelDownloadState = withContext(Dispatchers.IO) {
         val expected = requireNotNull(validateExpectedSha256(descriptor.sha256, false, descriptor.id))
         val size = requireNotNull(descriptor.sizeBytes)
         val mismatch = "Wrong file size for ${descriptor.displayName}."
+        val dir = ensureModelsDir()
         val progress = inspectState(descriptor).copy(
             downloading = true, fromFile = true, checksumVerified = false, totalBytes = size,
         )
         // Keep both the installed file and any resumable download until verification succeeds.
-        val staged = File.createTempFile("import-", ".tmp", modelsDir)
+        val staged = File.createTempFile("import-", ".tmp", dir)
+        activeStagedImports.add(staged)
         try {
             require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-            val asset = context.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw IOException()
+            val asset = appContext.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw IOException()
             asset.use {
                 val length = asset.length
                 if (length >= 0 && length != size) throw ModelFileException(mismatch)
@@ -927,11 +959,12 @@ class OnDeviceInferenceEngine(private val context: Context) {
                             if (now - lastEmit >= 250L) {
                                 lastEmit = now
                                 val fraction = (copied.toFloat() / size).coerceAtMost(0.99f)
-                                emit(progress.copy(
+                                val update = progress.copy(
                                     progress = fraction,
                                     installedBytes = copied,
                                     statusLabel = "Importing · ${(fraction * 100).toInt()}%",
-                                ))
+                                )
+                                withContext(Dispatchers.Main.immediate) { onProgress(update) }
                             }
                         }
                         if (copied != size) throw ModelFileException(mismatch)
@@ -939,17 +972,26 @@ class OnDeviceInferenceEngine(private val context: Context) {
                     }
                 }
             }
-            emit(progress.copy(verifying = true, progress = 0.99f, installedBytes = size, statusLabel = "Verifying SHA-256…"))
-            val installed = verifyAndInstall(descriptor, staged, expected)
-            // Cancellation can drop the final emission across flowOn after the file was replaced.
-            onInstalled(installed)
-            emit(installed)
+            val verifyingState = progress.copy(
+                verifying = true,
+                progress = 0.99f,
+                installedBytes = size,
+                statusLabel = "Verifying SHA-256…",
+            )
+            withContext(Dispatchers.Main.immediate) { onProgress(verifyingState) }
+            verifyAndInstall(descriptor, staged, expected, onPromoted)
         } finally {
-            staged.delete()
+            activeStagedImports.remove(staged)
+            if (staged.exists()) staged.delete()
         }
-    }.flowOn(Dispatchers.IO)
+    }
 
-    private suspend fun verifyAndInstall(descriptor: ModelDescriptor, staged: File, expected: String?): ModelDownloadState {
+    private suspend fun verifyAndInstall(
+        descriptor: ModelDescriptor,
+        staged: File,
+        expected: String?,
+        onPromoted: (ModelDownloadState) -> Unit = {},
+    ): ModelDownloadState {
         val target = modelFile(descriptor.id, descriptor)
         val part = partFile(descriptor.id)
         val actual = computeFileSha256(staged)
@@ -962,19 +1004,25 @@ class OnDeviceInferenceEngine(private val context: Context) {
             throw ModelFileException("SHA-256 mismatch for ${descriptor.displayName}.")
         }
         currentCoroutineContext().ensureActive()
-        if (!staged.renameTo(target)) throw ModelFileException("Could not install ${descriptor.displayName}.")
-        mismatchMarker(target).delete()
-        if (staged != part) part.delete()
-        checkpointFile(descriptor.id).delete()
-        etagFile(descriptor.id).delete()
-        synchronized(engineLock) {
-            if (loadedModelPath == target.absolutePath) close()
+        // Complete the file swap, stale marker removal, and promoted state capture atomically so
+        // cancellation arriving during swap never leaves stale mismatch state or loses the verified copy.
+        return withContext(NonCancellable) {
+            if (!staged.renameTo(target)) throw ModelFileException("Could not install ${descriptor.displayName}.")
+            mismatchMarker(target).delete()
+            if (staged != part) part.delete()
+            checkpointFile(descriptor.id).delete()
+            etagFile(descriptor.id).delete()
+            synchronized(engineLock) {
+                if (loadedModelPath == target.absolutePath) close()
+            }
+            val sizeMb = target.length() / (1024 * 1024)
+            val verified = inspectState(descriptor).copy(
+                statusLabel = if (expected != null) "Installed · Verified ($sizeMb MB)" else "Installed · Unverified checksum ($sizeMb MB)",
+                checksumVerified = expected != null,
+            )
+            onPromoted(verified)
+            verified
         }
-        val sizeMb = target.length() / (1024 * 1024)
-        return inspectState(descriptor).copy(
-            statusLabel = if (expected != null) "Installed · Verified ($sizeMb MB)" else "Installed · Unverified checksum ($sizeMb MB)",
-            checksumVerified = expected != null,
-        )
     }
 
     suspend fun checkInstalledModel(descriptor: ModelDescriptor): ModelDownloadState = withContext(Dispatchers.IO) {
@@ -996,9 +1044,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
     }
 
     fun deleteInstalledModel(modelId: String) {
+        val dir = ensureModelsDir()
         val safe = RegentsModelPathGuard.validateModelIdStem(modelId) ?: return
         val candidatePaths = listOf("litertlm", "task", "bin").mapNotNull { ext ->
-            runCatching { RegentsModelPathGuard.resolveInside(modelsDir, "$safe.$ext") }.getOrNull()
+            runCatching { RegentsModelPathGuard.resolveInside(dir, "$safe.$ext") }.getOrNull()
         }
         synchronized(engineLock) {
             // M14 + M8: Exact path match (not substring `.contains(safe)`) and defer close if actively generating.
@@ -1057,7 +1106,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
         } catch (t: Throwable) {
             // Always close partially initialized native Engine so GPU fallback never leaks native RAM.
             runCatching { candidate.close() }
-            if (backend is Backend.CPU) throw t
+            if (backend is Backend.CPU || t is CancellationException) throw t
             null
         }
     }
@@ -1091,7 +1140,6 @@ class OnDeviceInferenceEngine(private val context: Context) {
     fun streamLocalReply(
         model: ModelDescriptor,
         messages: List<OpenAiChatMessage>,
-        toolSummaries: List<String>,
         telemetry: DeviceTelemetrySnapshot,
         parameters: InferenceParameters = InferenceParameters.BALANCED,
     ): Flow<ChatCompletionChunk> = flow {
@@ -1121,6 +1169,7 @@ class OnDeviceInferenceEngine(private val context: Context) {
                 val engine = getOrCreateLiteRtEngine(weightFile, windowTokens)
                 val convConfig = ConversationConfig(
                     systemInstruction = Contents.of(systemText.take(2_000)),
+                    maxOutputToken = clamped.maxTokens.coerceAtMost(windowTokens),
                     samplerConfig = SamplerConfig(
                         topK = clamped.topK.coerceAtLeast(1),
                         topP = clamped.topP,
@@ -1133,10 +1182,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
                         null
                     },
                 )
-                // M14: Bound history characters to fit safely inside the LiteRT-LM token window.
+                // ChatStore supplies at most six prior messages. This character budget is an estimate.
                 val maxPromptChars = ((windowTokens - clamped.maxTokens.coerceAtMost(windowTokens / 2)).coerceAtLeast(256) * 3)
                 val promptWithHistory = buildString {
-                    val prior = messages.filter { it.role != "system" }.dropLast(1).takeLast(6)
+                    val prior = messages.filter { it.role != "system" }.dropLast(1)
                     if (prior.isNotEmpty()) {
                         appendLine("Recent conversation:")
                         prior.forEach { m -> appendLine("${m.role.uppercase(Locale.US)}: ${m.content.take(600)}") }
@@ -1177,6 +1226,10 @@ class OnDeviceInferenceEngine(private val context: Context) {
                         finished = true,
                     )
                 )
+            } catch (e: LiteRtLmJniException) {
+                // A native failure must not leave the same engine cached for the next attempt.
+                close()
+                throw IOException("On-device inference failed. Try again or choose a smaller model.", e)
             } finally {
                 synchronized(engineLock) {
                     activeInferenceCount = (activeInferenceCount - 1).coerceAtLeast(0)
@@ -1193,54 +1246,24 @@ class OnDeviceInferenceEngine(private val context: Context) {
             return@flow
         }
 
-        val response = buildString {
-            if (toolSummaries.isNotEmpty()) {
-                appendLine("### Local Regents Context")
-                toolSummaries.forEach { summary -> appendLine("- $summary") }
-                appendLine()
-            }
-            appendLine("Running in **On-Device Private Mode** (LiteRT-LM ready) — zero bytes left this phone.")
-            appendLine()
-            val requiredRamGb = requiredTotalRamGb(model)
-            if (telemetry.totalRamGb < requiredRamGb) {
-                appendLine(
-                    "> This device reports **${"%.1f".format(Locale.US, telemetry.totalRamGb)} GB RAM** " +
-                        "(${"%.1f".format(Locale.US, requiredRamGb)} GB+ recommended for **${model.displayName}**). " +
-                        "Pick a smaller on-device tier in the model picker, pair **Cloak Desktop** over LAN/Tailscale, " +
-                        "or switch to **Venice Private TEE** for full 70B reasoning."
-                )
-                appendLine()
-            } else {
-                appendLine(
-                    "Download LiteRT-LM weights for **${model.displayName}** in **Settings → On-Device Model Manager** for full offline GPU/CPU generation, pair **Cloak Desktop**, or switch to **Venice Private TEE**."
-                )
-                appendLine()
-            }
-            if (lastUserPrompt.isNotBlank() && toolSummaries.isEmpty()) {
-                append("Prompt (`${lastUserPrompt.take(80)}${if (lastUserPrompt.length > 80) "…" else ""}`) remained strictly inside Android local memory.")
-            }
-        }.trim()
-
-        val tokens = response.split(Regex("(?<=\\s)"))
-        var emittedChars = 0
-        for (chunk in tokens) {
-            emit(ChatCompletionChunk(deltaText = chunk))
-            emittedChars += chunk.length
-            delay(18L)
+        val nextStep = if (telemetry.totalRamGb < requiredTotalRamGb(model)) {
+            "Choose a smaller model in Models."
+        } else {
+            "Open Models to import a matching file or download it when online."
         }
-        emit(
-            ChatCompletionChunk(
-                promptTokens = (lastUserPrompt.length / 4).coerceAtLeast(8),
-                completionTokens = (emittedChars / 4).coerceAtLeast(12),
-                finished = true,
-            )
-        )
+        throw ModelFileException("${model.displayName} is not installed. $nextStep")
     }.flowOn(Dispatchers.Default)
 
     companion object {
         private const val CHECKSUM_MISMATCH = "Installed file checksum mismatch. Replace this model before using it."
+        private const val STORAGE_HEADROOM_BYTES = 256L * 1024L * 1024L
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val LARGE_MODEL_BYTES_THRESHOLD = 2_000_000_000L
+
+        internal fun hasEnoughStorage(freeBytes: Long, totalBytes: Long, neededBytes: Long): Boolean {
+            if (totalBytes <= 0L) return true
+            return freeBytes >= neededBytes
+        }
 
         internal fun validateExpectedSha256(
             rawSha256: String?,

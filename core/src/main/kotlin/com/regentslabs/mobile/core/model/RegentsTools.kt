@@ -41,6 +41,10 @@ data class RegentsToolContextSnapshot(
 )
 
 object RegentsToolExecutor {
+    private val balanceTerms = Regex("""\b(balances?|usdc|wallets?|how\s+much|funds|vaults?)\b""")
+    private val agentTerms = Regex("""\b(agents?|siwa|paired|bots?)\b""")
+    private val requestTerms = Regex("""\b(requests?|approve|approvals?|pending|invoices?|pay|payments?)\b""")
+    private val policyTerms = Regex("""\b(limits?|polic(?:y|ies)|spend|spending|caps?|budgets?)\b""")
 
     fun byToolName(name: String): RegentsToolKind? =
         RegentsToolKind.entries.firstOrNull { it.toolName.equals(name.trim(), ignoreCase = true) }
@@ -62,18 +66,18 @@ object RegentsToolExecutor {
     }
 
     fun detectRelevantTools(prompt: String): List<RegentsToolKind> {
-        val lower = prompt.lowercase()
+        val lower = prompt.lowercase().replace('_', ' ')
         val matched = mutableListOf<RegentsToolKind>()
-        if (listOf("balance", "usdc", "wallet", "how much", "funds", "vault").any { it in lower }) {
+        if (balanceTerms.containsMatchIn(lower)) {
             matched += RegentsToolKind.WALLET_BALANCE
         }
-        if (listOf("agent", "siwa", "paired", "bot").any { it in lower }) {
+        if (agentTerms.containsMatchIn(lower)) {
             matched += RegentsToolKind.LIST_AGENTS
         }
-        if (listOf("request", "approve", "approval", "pending", "invoice", "pay").any { it in lower }) {
+        if (requestTerms.containsMatchIn(lower)) {
             matched += RegentsToolKind.PENDING_REQUESTS
         }
-        if (listOf("limit", "policy", "spend", "cap", "budget").any { it in lower }) {
+        if (policyTerms.containsMatchIn(lower)) {
             matched += RegentsToolKind.SPEND_POLICY
         }
         return matched

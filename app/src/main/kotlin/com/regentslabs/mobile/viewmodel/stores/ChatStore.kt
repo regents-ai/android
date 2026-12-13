@@ -43,11 +43,15 @@ import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.StreamingMessageOverlay
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +60,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
@@ -75,14 +81,38 @@ private data class PendingCloudTurn(
 class ChatStore(
     private val host: RegentsStoreHost,
 ) {
-    private val threadRedactionMaps = java.util.concurrent.ConcurrentHashMap<String, RedactionMap>()
+    private val threadRedactionMaps = ConcurrentHashMap<String, RedactionMap>()
     private val deletedThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val threadRevisionCounter = AtomicLong(0L)
+    private val latestThreadRevision = ConcurrentHashMap<String, Long>()
+    private val lastPersistedByThread = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val threadPersistMutex = Mutex()
     private val outboxDrainInFlight = AtomicBoolean(false)
+    private val deletingModelIds = mutableSetOf<String>()
+    private val modelActionGeneration = mutableMapOf<String, Long>()
     private var streamingJob: Job? = null
     private var modelDownloadJob: Job? = null
     private var wifiOnly = false
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
     private var pendingTripwireQueuedPrompt: QueuedOfflinePrompt? = null
+
+    fun markThreadMutated(threadId: String): Long {
+        val next = threadRevisionCounter.incrementAndGet()
+        latestThreadRevision[threadId] = next
+        return next
+    }
+
+    fun hasLocalMutation(threadId: String): Boolean = latestThreadRevision.containsKey(threadId)
+
+    /**
+     * Returns true when a Room entity for [threadId] belongs to an older revision than the latest
+     * in-memory mutation in this process (so an async Room load can never overwrite newer UI state).
+     */
+    fun isStaleRoomEntity(threadId: String, encryptedPayload: String): Boolean {
+        val latest = latestThreadRevision[threadId] ?: return false
+        val persisted = lastPersistedByThread[threadId] ?: return true
+        return persisted.first != latest || persisted.second != encryptedPayload
+    }
 
     private fun redactionMapFor(threadId: String): RedactionMap =
         threadRedactionMaps.computeIfAbsent(threadId) { RedactionMap() }
@@ -382,15 +412,24 @@ class ChatStore(
     }
 
     fun createNewThread() {
+        val thread = createDefaultThread(host.state.preferences)
+        val rev = markThreadMutated(thread.id)
+        host.updateState { state ->
+            state.copy(
+                threads = listOf(thread) + state.threads.filterNot { it.id == thread.id },
+                activeThreadId = thread.id,
+                redactionSnapshot = emptyList(),
+            )
+        }
         host.scope.launch {
-            val thread = createDefaultThread(host.state.preferences)
-            persistThread(thread)
-            host.updateState { it.copy(activeThreadId = thread.id, redactionSnapshot = emptyList()) }
+            persistThread(thread, revision = rev)
         }
     }
 
     fun deleteThread(threadId: String) {
         deletedThreadIds.add(threadId)
+        latestThreadRevision.remove(threadId)
+        lastPersistedByThread.remove(threadId)
         threadRedactionMaps.remove(threadId)
         if (activeStreamingThreadId == threadId) {
             streamingJob?.cancel()
@@ -433,13 +472,13 @@ class ChatStore(
         host.updateState { it.copy(pendingTripwireHits = null) }
     }
 
-    private fun finalizeActiveStreamingThreads(markStopped: Boolean): List<ChatThread> {
+    private fun finalizeActiveStreamingThreads(markStopped: Boolean): List<Pair<ChatThread, Long>> {
         val snapshot = _streamingOverlay.value
         streamingJob?.cancel()
         streamingJob = null
         activeStreamingThreadId = null
         _streamingOverlay.value = null
-        val changed = mutableListOf<ChatThread>()
+        val changed = mutableListOf<Pair<ChatThread, Long>>()
         host.updateState { state ->
             state.copy(
                 isStreamingChat = false,
@@ -467,7 +506,8 @@ class ChatStore(
                             },
                             updatedAtEpochMs = System.currentTimeMillis(),
                         )
-                        changed += updated
+                        val rev = markThreadMutated(updated.id)
+                        changed += updated to rev
                         updated
                     }
                 },
@@ -480,9 +520,9 @@ class ChatStore(
         val changed = finalizeActiveStreamingThreads(markStopped = true)
         if (changed.isNotEmpty()) {
             host.scope.launch {
-                changed.forEach { thread ->
+                changed.forEach { (thread, rev) ->
                     if (thread.id !in deletedThreadIds) {
-                        persistThread(thread)
+                        persistThread(thread, revision = rev)
                     }
                 }
             }
@@ -568,8 +608,8 @@ class ChatStore(
         }
 
         val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
-        val (wireMessages, priorTurnCount, excludedLocalTurnCount) = if (route.isCloud) {
-            buildCloudWireHistory(
+        val preparedCloud = if (route.isCloud) {
+            val (wireMessages, priorTurnCount, excludedLocalTurnCount) = buildCloudWireHistory(
                 thread = activeThread,
                 route = route,
                 shieldEnabled = shieldEnabled,
@@ -579,14 +619,6 @@ class ChatStore(
                 presetPrompt = presetPrompt,
                 outboundText = ready.outboundText,
             )
-        } else {
-            val localWire = activeThread.messages.takeLast(8).mapIndexed { i, m ->
-                CloudWireMessage("${i + 1}-${m.role.name.lowercase()}", if (m.role == ChatRole.USER) "user" else "assistant", m.content)
-            } + CloudWireMessage("final-user", "user", ready.outboundText)
-            Triple(localWire, activeThread.messages.size / 2, 0)
-        }
-
-        val preparedCloud = if (route.isCloud) {
             PreparedCloudRequest.build(
                 threadId = activeThread.id,
                 route = route,
@@ -725,6 +757,7 @@ class ChatStore(
             updatedAtEpochMs = now,
         )
 
+        val pendingRev = markThreadMutated(threadWithPending.id)
         activeStreamingThreadId = threadWithPending.id
         _streamingOverlay.value = StreamingMessageOverlay(
             threadId = threadWithPending.id,
@@ -747,10 +780,10 @@ class ChatStore(
         }
 
         streamingJob = host.scope.launch {
-            finalizedPrior.filter { it.id != threadWithPending.id && it.id !in deletedThreadIds }.forEach {
-                persistThread(it)
+            finalizedPrior.filter { (t, _) -> t.id != threadWithPending.id && t.id !in deletedThreadIds }.forEach { (t, rev) ->
+                persistThread(t, revision = rev)
             }
-            persistThread(threadWithPending)
+            persistThread(threadWithPending, revision = pendingRev)
 
             val presetPrompt = SystemPromptPreset.byId(prefs.systemPromptPresetId).prompt
             val openAiMessages = if (route.isCloud && preparedCloud != null) {
@@ -767,7 +800,10 @@ class ChatStore(
                 }
                 buildList {
                     add(OpenAiChatMessage("system", localSystem))
-                    activeThread.messages.takeLast(8).forEach { m ->
+                    // Apply the window before filtering so a stopped turn never pulls older context back in.
+                    activeThread.messages.takeLast(6).forEach { m ->
+                        if (m.wasStopped || m.isStreaming || m.errorMessage != null) return@forEach
+                        if (m.role == ChatRole.SYSTEM || m.content.isBlank()) return@forEach
                         add(OpenAiChatMessage(if (m.role == ChatRole.USER) "user" else "assistant", m.content))
                     }
                     add(OpenAiChatMessage("user", outboundText))
@@ -941,17 +977,25 @@ class ChatStore(
                 host.container.onDeviceInferenceEngine.streamLocalReply(
                     model = model,
                     messages = openAiMessages,
-                    toolSummaries = initialToolTraces.map { "${it.toolName}: ${it.resultSummary}" },
                     telemetry = host.container.deviceTelemetry.snapshot(),
                     parameters = prefs.inferenceParameters,
                 ).collect { chunk ->
+                    if (chunk.reasoningDelta.isNotEmpty()) {
+                        if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
+                        accumulatedReasoning.append(chunk.reasoningDelta)
+                    }
                     if (chunk.deltaText.isNotEmpty()) {
                         if (firstTokenMs == null) firstTokenMs = System.currentTimeMillis()
                         rawAccumulatedText.append(chunk.deltaText)
+                    }
+                    if (chunk.deltaText.isNotEmpty() || chunk.reasoningDelta.isNotEmpty()) {
                         flushOverlay(force = false)
                     }
                     if (chunk.promptTokens != null) promptTokens = chunk.promptTokens
                     if (chunk.completionTokens != null) completionTokens = chunk.completionTokens
+                }
+                if (rawAccumulatedText.isBlank()) {
+                    errorMsg = "The on-device model returned no text. Try a shorter prompt or increase Max Tokens."
                 }
                 flushOverlay(force = true)
             }
@@ -1075,7 +1119,9 @@ class ChatStore(
                         val onDeviceModel = freshState.availableModels.firstOrNull {
                             it.route == InferenceRoute.ON_DEVICE && it.id == targetModelId
                         } ?: DefaultModels.curatedModels.first { it.route == InferenceRoute.ON_DEVICE }
-                        val local = host.container.onDeviceInferenceEngine.inspectState(onDeviceModel)
+                        val local = withContext(Dispatchers.IO) {
+                            host.container.onDeviceInferenceEngine.inspectState(onDeviceModel)
+                        }
                         // A failed check on the requested model must not redirect the prompt to a desktop.
                         if (route == InferenceRoute.ON_DEVICE) {
                             local.installedFailure?.let { throw ModelFileException(it) }
@@ -1159,9 +1205,11 @@ class ChatStore(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                errorMsg = e.message ?: "Inference failed."
+                errorMsg = e.message?.takeIf { it.isNotBlank() } ?: "Inference failed."
             }
 
+            // Stop already finalized this turn if a provider returned after cancellation.
+            ensureActive()
             val rawReply = rawAccumulatedText.toString()
             val restoredCount = turnRedactionMap.snapshot().count { rawReply.contains(it.placeholder) }
             // P12: Preserve any streamed local/cloud text even if a secondary step failed.
@@ -1187,7 +1235,7 @@ class ChatStore(
                         messages = t.messages.map { m ->
                             if (m.id == assistantId) {
                                 m.copy(
-                                    content = finalText.ifBlank { if (errorMsg != null) "Unable to complete request." else "" },
+                                    content = finalText.ifBlank { "" },
                                     redactedOutboundContent = if (usedCloudRedaction) rawReply.takeIf { it.isNotBlank() } else null,
                                     reasoningContent = accumulatedReasoning.toString().takeIf { it.isNotBlank() },
                                     route = actualRoute,
@@ -1207,6 +1255,7 @@ class ChatStore(
                     )
                 }
 
+            val completedRev = markThreadMutated(completedThread.id)
             activeStreamingThreadId = null
             _streamingOverlay.value = null
             host.updateState { current ->
@@ -1216,22 +1265,32 @@ class ChatStore(
                 )
             }
             if (completedThread.id !in deletedThreadIds) {
-                persistThread(completedThread)
+                persistThread(completedThread, revision = completedRev)
             }
         }
     }
 
-    suspend fun persistThread(thread: ChatThread) {
-        val encoded = withContext(Dispatchers.Default) { host.json.encodeToString(thread) }
-        val encrypted = host.container.secureVaultStore.encryptBlob(encoded, "chat:${thread.id}")
-        host.container.database.chatThreadDao().upsert(
-            ChatThreadEntity(
-                id = thread.id,
-                encryptedPayload = encrypted,
-                pinned = thread.pinned,
-                updatedAtEpochMs = thread.updatedAtEpochMs,
+    suspend fun persistThread(thread: ChatThread, revision: Long? = null) {
+        val targetRev = revision ?: markThreadMutated(thread.id)
+        threadPersistMutex.withLock {
+            if (thread.id in deletedThreadIds) return
+            val currentLatest = latestThreadRevision[thread.id]
+            if (currentLatest != null && targetRev < currentLatest) return
+            val encoded = withContext(Dispatchers.Default) { host.json.encodeToString(thread) }
+            val encrypted = host.container.secureVaultStore.encryptBlob(encoded, "chat:${thread.id}")
+            if (thread.id in deletedThreadIds) return
+            val postEncryptLatest = latestThreadRevision[thread.id]
+            if (postEncryptLatest != null && targetRev < postEncryptLatest) return
+            lastPersistedByThread[thread.id] = targetRev to encrypted
+            host.container.database.chatThreadDao().upsert(
+                ChatThreadEntity(
+                    id = thread.id,
+                    encryptedPayload = encrypted,
+                    pinned = thread.pinned,
+                    updatedAtEpochMs = thread.updatedAtEpochMs,
+                )
             )
-        )
+        }
     }
 
     fun createDefaultThread(prefs: RegentsPreferences): ChatThread {
@@ -1284,9 +1343,18 @@ class ChatStore(
         }
     }
 
+    private fun nextModelActionGeneration(modelId: String): Long {
+        val next = (modelActionGeneration[modelId] ?: 0L) + 1L
+        modelActionGeneration[modelId] = next
+        return next
+    }
+
     fun waitForWifiModelDownload(modelId: String) {
-        if (modelDownloadJob != null || pendingModel != null || host.state.preferences.privacyState.cloakLocalOnly) return
+        if (modelDownloadJob != null || pendingModel != null || modelId in deletingModelIds ||
+            host.state.preferences.privacyState.cloakLocalOnly
+        ) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.installed } ?: return
+        nextModelActionGeneration(modelId)
         showModel(model.copy(waitingForWifi = true, fromFile = false, transferFailure = null, statusLabel = "Waiting for Wi-Fi"))
         modelConnectionChanged()
     }
@@ -1295,19 +1363,21 @@ class ChatStore(
         modelId: String,
         networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
     ) {
+        if (modelId in deletingModelIds) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
         if (model.installed || host.state.preferences.privacyState.cloakLocalOnly) return
         runModelTransfer(model, networkPolicy)
     }
 
     fun checkLocalModel(modelId: String) {
+        if (modelId in deletingModelIds) return
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && it.installed } ?: return
         runModelTransfer(model, DownloadNetworkPolicy.WIFI_ONLY)
     }
 
     fun importLocalModel(modelId: String, uri: Uri) {
         val model = host.state.localModelStates.firstOrNull { it.modelId == modelId }
-        if (model == null || pendingModel != null) {
+        if (model == null || pendingModel != null || modelId in deletingModelIds) {
             host.postSnackbar("Reopen Models and choose the file again.")
             return
         }
@@ -1316,14 +1386,15 @@ class ChatStore(
 
     private fun runModelTransfer(model: ModelDownloadState, policy: DownloadNetworkPolicy, uri: Uri? = null) {
         val modelId = model.modelId
-        if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true) return
-        val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
+        if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true || modelId in deletingModelIds) return
+        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
         val engine = host.container.onDeviceInferenceEngine
         wifiOnly = policy == DownloadNetworkPolicy.WIFI_ONLY
         if (uri == null && !model.installed && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
             waitForWifiModelDownload(modelId)
             return
         }
+        nextModelActionGeneration(modelId)
         showModel(model.copy(
             downloading = true, waitingForWifi = false, transferFailure = null,
             fromFile = uri != null, verifying = model.installed && uri == null,
@@ -1336,45 +1407,73 @@ class ChatStore(
         ))
         // Keep ownership through cancellation so a late callback cannot reset another transfer.
         val job = host.scope.launch(start = CoroutineStart.LAZY) {
-            var installedImport: ModelDownloadState? = null
+            val promotedModel = AtomicReference<ModelDownloadState?>(null)
             try {
-                if (model.installed && uri == null) {
-                    showModel(engine.checkInstalledModel(descriptor))
-                } else {
-                    val transfer = if (uri != null) {
-                        engine.importModel(descriptor, uri) { installedImport = it }
-                    } else {
-                        engine.downloadModel(descriptor, networkPolicy = policy)
+                when {
+                    model.installed && uri == null -> {
+                        showModel(engine.checkInstalledModel(descriptor))
                     }
-                    transfer.collect { progress ->
-                        ensureActive()
-                        showModel(progress)
-                        host.container.notificationCoordinator.updateModelDownloadProgress(
-                            title = if (uri != null) "Importing ${descriptor.displayName}" else "Downloading ${descriptor.displayName}",
-                            progressPercent = (progress.progress * 100).toInt(),
-                            statusText = progress.statusLabel,
+                    uri != null -> {
+                        val installed = engine.importModel(
+                            descriptor = descriptor,
+                            uri = uri,
+                            onProgress = { progress ->
+                                ensureActive()
+                                showModel(progress)
+                                host.container.notificationCoordinator.updateModelDownloadProgress(
+                                    title = "Importing ${descriptor.displayName}",
+                                    progressPercent = (progress.progress * 100).toInt(),
+                                    statusText = progress.statusLabel,
+                                )
+                            },
+                            onPromoted = promotedModel::set,
                         )
+                        showModel(installed)
+                    }
+                    else -> {
+                        engine.downloadModel(
+                            descriptor = descriptor,
+                            networkPolicy = policy,
+                            onPromoted = promotedModel::set,
+                        ).collect { progress ->
+                            ensureActive()
+                            showModel(progress)
+                            host.container.notificationCoordinator.updateModelDownloadProgress(
+                                title = "Downloading ${descriptor.displayName}",
+                                progressPercent = (progress.progress * 100).toInt(),
+                                statusText = progress.statusLabel,
+                            )
+                        }
                     }
                 }
                 host.postSnackbar("Verified ${descriptor.displayName}")
             } catch (e: Exception) {
-                val saved = engine.inspectState(descriptor)
+                val promoted = promotedModel.get()
                 // A cancelled HTTP call may surface as an IOException.
                 val cancelled = !isActive || e is CancellationException
-                val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
-                val next = when {
-                    wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
-                    cancelled && uri != null -> installedImport ?: model
-                    cancelled -> saved
-                    uri != null -> {
-                        val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
-                        val previous = saved.failure ?: "Existing model kept."
-                        saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
+                val next = if (promoted != null) {
+                    // File swap & SHA-256 verification already succeeded on disk; never resurrect stale state.
+                    promoted
+                } else {
+                    val saved = withContext(NonCancellable + Dispatchers.IO) { engine.inspectState(descriptor) }
+                    val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
+                    when {
+                        wait && !saved.installed -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
+                        cancelled && uri != null -> model
+                        cancelled -> saved
+                        uri != null -> {
+                            val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
+                            val previous = saved.failure ?: "Existing model kept."
+                            saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
+                        }
+                        saved.failure != null -> saved
+                        else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
                     }
-                    saved.failure != null -> saved
-                    else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
                 }
                 showModel(next)
+                if (promoted != null) {
+                    host.postSnackbar("Verified ${descriptor.displayName}")
+                }
                 if (e is CancellationException) throw e
             } finally {
                 host.container.notificationCoordinator.clearModelDownloadProgress()
@@ -1397,17 +1496,42 @@ class ChatStore(
             showModel(current.copy(waitingForWifi = false, statusLabel = "Stopping…"))
             stopModelTransfer()
         } else {
-            val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
-            showModel(host.container.onDeviceInferenceEngine.inspectState(descriptor))
+            val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
+            val gen = nextModelActionGeneration(modelId)
+            showModel(current.copy(waitingForWifi = false, statusLabel = "Cancelling…"))
+            host.scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    host.container.onDeviceInferenceEngine.inspectState(descriptor)
+                }
+                if (modelActionGeneration[modelId] == gen && pendingModel?.modelId != modelId) {
+                    showModel(saved)
+                }
+            }
         }
     }
 
     fun deleteLocalModel(modelId: String) {
-        if (pendingModel?.modelId == modelId) return
-        val descriptor = DefaultModels.curatedModels.first { it.id == modelId }
-        host.container.onDeviceInferenceEngine.deleteInstalledModel(modelId)
-        showModel(host.container.onDeviceInferenceEngine.inspectState(descriptor))
-        host.postSnackbar("Removed local model weights")
+        if (pendingModel?.modelId == modelId || modelId in deletingModelIds) return
+        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
+        val current = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
+        val gen = nextModelActionGeneration(modelId)
+        deletingModelIds += modelId
+        showModel(current.copy(downloading = false, waitingForWifi = false, transferFailure = null, statusLabel = "Removing…"))
+        host.scope.launch {
+            val next = try {
+                withContext(Dispatchers.IO) {
+                    val engine = host.container.onDeviceInferenceEngine
+                    engine.deleteInstalledModel(modelId)
+                    engine.inspectState(descriptor)
+                }
+            } finally {
+                deletingModelIds -= modelId
+            }
+            if (modelActionGeneration[modelId] == gen) {
+                showModel(next)
+            }
+            host.postSnackbar("Removed local model weights")
+        }
     }
 
     fun clearExitDiagnostics() {

@@ -1,8 +1,6 @@
 package com.regentslabs.mobile
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -11,9 +9,7 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.core.content.ContextCompat
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -39,10 +35,6 @@ class MainActivity : FragmentActivity() {
         RegentsAppViewModel.Factory((application as RegentsApplication).container)
     }
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* Permission result handled gracefully by RegentsNotificationCoordinator.canNotify() */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         enableEdgeToEdge(
@@ -50,8 +42,6 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-
-        requestNotificationsPermissionIfNeeded()
 
         lifecycleScope.launch(Dispatchers.IO) {
             publishDynamicLauncherShortcuts()
@@ -68,16 +58,6 @@ class MainActivity : FragmentActivity() {
                 activity = this,
                 onExternalEffect = ::handleExternalEffect,
             )
-        }
-    }
-
-    private fun requestNotificationsPermissionIfNeeded() {
-        // M3: Request runtime POST_NOTIFICATIONS on Android 13+ so download, sync & approval notifications appear.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         }
     }
 

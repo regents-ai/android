@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -283,53 +284,76 @@ class RegentsAppViewModel(
             }
         }
         viewModelScope.launch {
-            container.database.chatThreadDao().observeAll().collect { entities ->
+            var snapshotSeq = 0L
+            var latestAppliedSeq = 0L
+            container.database.chatThreadDao().observeAll().collectLatest { entities ->
+                val currentSeq = ++snapshotSeq
                 val decrypted = withContext(Dispatchers.Default) {
                     entities.mapNotNull { entity ->
                         if (chatStore.isThreadDeleted(entity.id)) return@mapNotNull null
                         val plain = container.secureVaultStore.decryptBlob(entity.encryptedPayload, "chat:${entity.id}")
                             ?: return@mapNotNull null
-                        runCatching { host.json.decodeFromString<ChatThread>(plain) }.getOrNull()
+                        val thread = runCatching { host.json.decodeFromString<ChatThread>(plain) }.getOrNull()
+                            ?: return@mapNotNull null
+                        entity.encryptedPayload to thread
                     }
                 }
-                // P7: Sweep stale `isStreaming == true` messages left behind by process death so bubbles never hang on "Thinking...".
-                val streamingIdNow = chatStore.activeStreamingThreadId
-                val cleaned = decrypted.map { thread ->
-                    if (thread.id != streamingIdNow && thread.messages.any { it.isStreaming }) {
-                        val fixed = thread.copy(
-                            messages = thread.messages.map { m ->
-                                if (m.isStreaming) m.copy(isStreaming = false, wasStopped = true) else m
-                            }
-                        )
-                        viewModelScope.launch { chatStore.persistThread(fixed) }
-                        fixed
-                    } else {
-                        thread
-                    }
-                }
+                val sweepsToPersist = LinkedHashMap<String, ChatThread>()
                 _uiState.update { state ->
+                    sweepsToPersist.clear()
+                    if (currentSeq < latestAppliedSeq) return@update state
+                    latestAppliedSeq = currentSeq
+
                     val streamingId = chatStore.activeStreamingThreadId
-                    val merged = if (streamingId != null && !chatStore.isThreadDeleted(streamingId)) {
-                        val inMemoryStreaming = state.threads.firstOrNull { it.id == streamingId }
-                        if (inMemoryStreaming != null) {
-                            val replaced = cleaned.map { dbThread ->
-                                if (dbThread.id == streamingId && inMemoryStreaming.updatedAtEpochMs >= dbThread.updatedAtEpochMs) {
-                                    inMemoryStreaming
+                    val currentById = state.threads.associateBy { it.id }
+                    val mergedById = LinkedHashMap<String, ChatThread>()
+
+                    for ((encryptedPayload, dbThread) in decrypted) {
+                        if (chatStore.isThreadDeleted(dbThread.id)) continue
+                        val inMemory = currentById[dbThread.id]
+                        val resolved = when {
+                            // Never let an older async Room snapshot overwrite a newer in-memory mutation.
+                            chatStore.isStaleRoomEntity(dbThread.id, encryptedPayload) && inMemory != null -> inMemory
+                            dbThread.id == streamingId && inMemory != null -> inMemory
+                            dbThread.id != streamingId && dbThread.messages.any { it.isStreaming } -> {
+                                if (!chatStore.hasLocalMutation(dbThread.id)) {
+                                    // P7: Sweep stale `isStreaming == true` messages left behind by prior process death.
+                                    val fixed = dbThread.copy(
+                                        messages = dbThread.messages.map { m ->
+                                            if (m.isStreaming) m.copy(isStreaming = false, wasStopped = true) else m
+                                        }
+                                    )
+                                    sweepsToPersist[fixed.id] = fixed
+                                    fixed
                                 } else {
-                                    dbThread
+                                    inMemory ?: dbThread.copy(
+                                        messages = dbThread.messages.map { m ->
+                                            if (!m.isStreaming) m
+                                            else m.copy(isStreaming = false, wasStopped = true)
+                                        }
+                                    )
                                 }
                             }
-                            if (replaced.any { it.id == streamingId }) replaced else listOf(inMemoryStreaming) + replaced
-                        } else {
-                            cleaned
+                            else -> dbThread
                         }
-                    } else {
-                        cleaned
+                        mergedById[resolved.id] = resolved
                     }
+
+                    // Preserve newly created in-memory threads whose first Room upsert hasn't emitted yet.
+                    val pendingNewThreads = state.threads.filter { t ->
+                        t.id !in mergedById &&
+                            !chatStore.isThreadDeleted(t.id) &&
+                            (chatStore.hasLocalMutation(t.id) || t.id == streamingId)
+                    }
+                    val merged = pendingNewThreads + mergedById.values
                     val resolvedList = if (merged.isEmpty()) listOf(chatStore.createDefaultThread(state.preferences)) else merged
                     val activeId = state.activeThreadId?.takeIf { id -> resolvedList.any { it.id == id } }
                         ?: resolvedList.first().id
                     state.copy(threads = resolvedList, activeThreadId = activeId)
+                }
+                sweepsToPersist.values.forEach { fixed ->
+                    val rev = chatStore.markThreadMutated(fixed.id)
+                    viewModelScope.launch { chatStore.persistThread(fixed, revision = rev) }
                 }
             }
         }

@@ -14,13 +14,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Shield
@@ -35,16 +41,22 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.regentslabs.mobile.R
@@ -71,12 +83,15 @@ import com.regentslabs.mobile.ui.components.RegentPrimaryButton
 import com.regentslabs.mobile.ui.components.RegentSecondaryButton
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
 import com.regentslabs.mobile.ui.components.RegentStatusPill
+import com.regentslabs.mobile.ui.components.middleTruncateFileName
 import com.regentslabs.mobile.ui.features.auth.RegentsAccountCard
 import com.regentslabs.mobile.ui.features.help.RegentHelpButton
 import com.regentslabs.mobile.ui.theme.LocalRegentChapter
 import com.regentslabs.mobile.ui.theme.RegentColors
 import com.regentslabs.mobile.ui.theme.RegentDimens
 import com.regentslabs.mobile.ui.theme.RegentType
+import kotlinx.coroutines.delay
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 @Composable
@@ -448,13 +463,14 @@ fun SettingsScreen(
                         color = if (telemetry.meetsLocalModelRamGate) RegentColors.Success else RegentColors.Warning,
                     )
                     localModelStates.forEach { state ->
-                        val descriptor = DefaultModels.curatedModels.first { it.id == state.modelId }
+                        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == state.modelId } ?: return@forEach
                         Spacer(Modifier.height(16.dp))
-                        Text(descriptor.displayName, style = RegentType.SemiBold)
+                        Text(descriptor.displayName, style = RegentType.SemiBold.copy(textDirection = TextDirection.Content))
                         modelControls(state.modelId)
-                        if (state.installed && !state.downloading) {
+                        if (state.installed && !state.downloading && state.statusLabel != "Removing…") {
                             TextButton(onClick = { onDeleteLocalModel(state.modelId) }) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = RegentColors.Error)
+                                Spacer(Modifier.width(6.dp))
                                 Text("Remove model", color = RegentColors.Error)
                             }
                         }
@@ -615,7 +631,9 @@ internal fun LocalModelControls(
     val minRam = OnDeviceInferenceEngine.requiredTotalRamGb(descriptor)
     val size = descriptor.sizeBytes?.let { "%.2f GB".format(Locale.US, it / 1e9) }.orEmpty()
     var confirmMetered by remember(id, state.downloading, network.readyForModelDownload) { mutableStateOf(false) }
+    val isRemoving = state.statusLabel == "Removing…"
     val restriction = when {
+        isRemoving -> "Removing local model weights…"
         otherTransfer -> "Finish or cancel the other model operation first."
         state.installed -> null
         totalRamGb < minRam -> "Android reports ${"%.1f".format(Locale.US, totalRamGb)} GB of RAM. This model needs at least ${"%.1f".format(Locale.US, minRam)} GB to run."
@@ -667,7 +685,7 @@ internal fun LocalModelControls(
         }
         if ((!state.installed || state.fromFile && state.downloading) && state.progress > 0f) {
             LinearProgressIndicator(
-                progress = { state.progress },
+                progress = { state.progress.coerceIn(0f, 1f) },
                 color = chapter.key,
                 trackColor = RegentColors.Track,
                 modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
@@ -677,15 +695,22 @@ internal fun LocalModelControls(
             Text(restriction, style = RegentType.Caption.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
         }
         if (state.installed && !state.downloading && source != null) {
-            Text(source.substringAfterLast('/'), style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr))
+            Text(
+                text = source.substringAfterLast('/'),
+                style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr),
+                color = RegentColors.TextMuted,
+            )
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             if (state.downloading || state.waitingForWifi) {
                 TextButton(onClick = { onCancel(id) }) {
                     Text(if (state.fromFile || state.waitingForWifi || state.verifying) "Cancel" else "Pause")
                 }
             }
-            if (!state.downloading && !state.waitingForWifi) {
+            if (!state.downloading && !state.waitingForWifi && !isRemoving) {
                 TextButton(enabled = !otherTransfer, onClick = { onImport(id) }) {
                     val action = when {
                         state.installedFailure != null -> "Replace from file"
@@ -696,26 +721,144 @@ internal fun LocalModelControls(
                     Text(action)
                 }
             }
-            if (!state.downloading && state.installed) {
+            if (!state.downloading && !isRemoving && state.installed) {
                 TextButton(enabled = restriction == null, onClick = { onCheck(id) }) { Text("Check files") }
-            } else if (!state.downloading) {
+            } else if (!state.downloading && !isRemoving) {
                 val action = when {
                     state.waitingForWifi -> "Download anyway"
                     state.failure != null && !state.fromFile -> "Retry download"
                     state.installedBytes > 0 -> "Resume"
                     else -> "Download"
                 }
+                val downloadLabel = if (size.isNotEmpty()) "$action · $size" else action
                 TextButton(enabled = restriction == null, onClick = {
                     if (network.readyForModelDownload) onDownload(id, DownloadNetworkPolicy.WIFI_ONLY)
                     else confirmMetered = true
-                }) { Text("$action · $size") }
+                }) { Text(downloadLabel) }
                 if (!network.readyForModelDownload && !state.waitingForWifi && restriction == null) {
                     TextButton(onClick = { onWait(id) }) { Text("Wait for Wi-Fi") }
                 }
             }
         }
         if (!state.installed && source != null) {
-            Text(source, color = chapter.key, style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr), modifier = Modifier.clickable { onOpenUrl(source) })
+            ModelSourceRow(
+                sourceUrl = source,
+                onOpenUrl = onOpenUrl,
+            )
         }
     }
+}
+
+@Composable
+private fun ModelSourceRow(
+    sourceUrl: String,
+    onOpenUrl: (String) -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(sourceUrl) { mutableStateOf(false) }
+    var copyTick by remember(sourceUrl) { mutableIntStateOf(0) }
+
+    LaunchedEffect(copyTick) {
+        if (copyTick > 0) {
+            delay(1500L)
+            copied = false
+        }
+    }
+
+    val sourceTitle = remember(sourceUrl) { readableModelSourceLabel(sourceUrl) }
+    val compactUrl = remember(sourceUrl) { compactModelSourceUrl(sourceUrl) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = sourceTitle,
+            style = RegentType.Caption.copy(textDirection = TextDirection.Content),
+            color = RegentColors.TextMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClickLabel = "Open source URL") { onOpenUrl(sourceUrl) }
+                    .heightIn(min = 32.dp)
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = compactUrl,
+                    style = RegentType.MonoSmall.copy(textDirection = TextDirection.Ltr),
+                    color = chapter.key,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = "Open source link",
+                    tint = chapter.key,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+            val copyColor = if (copied) RegentColors.Success else RegentColors.Chrome
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClickLabel = "Copy download URL") {
+                        clipboard.setText(AnnotatedString(sourceUrl))
+                        copied = true
+                        copyTick += 1
+                    }
+                    .heightIn(min = 32.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy download URL",
+                    tint = copyColor,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = if (copied) "Copied" else "Copy URL",
+                    style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content),
+                    color = copyColor,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+internal fun readableModelSourceLabel(sourceUrl: String): String {
+    val parsed = sourceUrl.toHttpUrlOrNull()
+    val hostLabel = when (parsed?.host?.lowercase(Locale.US)) {
+        "huggingface.co", "www.huggingface.co" -> "Hugging Face"
+        null -> "Source"
+        else -> parsed.host
+    }
+    val fileName = parsed?.pathSegments?.lastOrNull { it.isNotBlank() }
+        ?: sourceUrl.substringAfterLast('/').takeIf { it.isNotBlank() }
+        ?: return hostLabel
+    return "$hostLabel · ${middleTruncateFileName(fileName, maxChars = 34)}"
+}
+
+internal fun compactModelSourceUrl(sourceUrl: String): String {
+    val parsed = sourceUrl.toHttpUrlOrNull() ?: return middleTruncateFileName(sourceUrl, maxChars = 36)
+    val host = parsed.host
+    val fileName = parsed.pathSegments.lastOrNull { it.isNotBlank() }
+        ?: return host
+    return "$host/…/${middleTruncateFileName(fileName, maxChars = 24)}"
 }

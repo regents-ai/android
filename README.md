@@ -37,6 +37,16 @@ Find the model in any of these places.
 
 The app requires Android 11 or later on a 64-bit ARM device. Check the model’s RAM tier before importing. Even a verified model may be unable to run if memory is low or the phone is too hot.
 
+## Upcoming · On-device follow-ups
+
+Android can keep the model loaded between replies. Each reply starts a fresh LiteRT conversation using the current instructions, the new prompt and up to six previous messages from this chat. Long messages may be shortened. Submitted questions can stay in that history. Stopped, incomplete and failed replies stay out of the next prompt. If you see **Reply interrupted**, send the question again to retry.
+
+If a model is missing, tap its name at the top of Chat to open **Models**. Choose one that fits your phone and import its matching file or download it when online. Local tool results and available receipts stay visible even if a reply fails. **Copy** and **Speak** are available for complete or partial answers only.
+
+To request account context, name the topic, for example **wallet balance**, **paired agents**, **payment requests** or **spending limits**. Chat looks for keywords. It can still misunderstand ambiguous requests.
+
+If a reply is empty, shorten the prompt or raise **Max Tokens** in **Chat → ⋯ → Sampling & Prompt**. The prompt and reply share a context window of at most 4,096 tokens. The reply limit alone cannot reserve that much space. If the local engine fails, retry or select a smaller model in **Models**. To keep the conversation entirely on the phone, use an installed model in airplane mode with Wi-Fi off.
+
 ## Android-Exclusive 2026 Capabilities (Beyond iOS)
 
 Built specifically for Android 13–17 (`compileSdk 37.2`, `targetSdk 36`) while preserving Regents 3.0's restrained dark editorial design language:
@@ -55,7 +65,7 @@ Built specifically for Android 13–17 (`compileSdk 37.2`, `targetSdk 36`) while
 - **Language & Build:** Kotlin `2.3.21`, Android Gradle Plugin `9.5.3`, Gradle `9.9.3`, JDK 21 (`minSdk 30`, so Android 11 is the oldest supported version; `compileSdk 37.2`, `targetSdk 36`, `arm64-v8a` release ABI).
 - **UI Toolkit:** 100% declarative **Jetpack Compose + Material 3** (`compose-bom:2026.12.00`) — zero XML screen layouts (only the Home Screen AppWidget uses `RemoteViews`).
 - **Architecture & Routing:** Thin coordinator `RegentsAppViewModel` backed by 5 domain stores (`NavigationRouterStore`, `WalletStore`, `ChatStore`, `AgentsStore`, `CloakCompanionStore`), Kotlin `StateFlow`, and **Jetpack Navigation 3** (`androidx.navigation3:navigation3-ui:1.2.2`, `NavDisplay`, `rememberNavBackStack`).
-- **On-Device & Desktop Mesh LLM Runtime:** Google **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.16.1`) with GPU-first / CPU-fallback local execution, hardware RAM gating (`7.5 GB+`), 4-way parallel resumable HTTPS `Range` weight downloader (`ParallelRangeDownloader`), streaming SHA-256 verification, hybrid local/desktop/cloud cascade, and **Cloak Mesh SSE** streaming from a paired **[Regents Cloak `0.9.3 Beta`](https://regents.sh/cloak)** desktop rig.
+- **On-Device & Desktop Mesh LLM Runtime:** Google **LiteRT-LM** (`com.google.ai.edge.litertlm:litertlm-android:0.20.1`) with GPU initialization first and CPU fallback if GPU initialization fails, per-model memory requirements, 4-way parallel resumable HTTPS `Range` weight downloader (`ParallelRangeDownloader`), streaming SHA-256 verification, hybrid local/desktop/cloud cascade, and **Cloak Mesh SSE** streaming from a paired **[Regents Cloak `0.9.3 Beta`](https://regents.sh/cloak)** desktop rig.
 - **Local Data & Hardware Security:** Room `2.8.5` (KSP `2.3.15`) with **Tink `1.24.0` AES-256-GCM** Android Keystore AEAD payload encryption, Preferences DataStore `1.3.0`, hardware `BiometricPrompt`, biometric-gated Android Keystore key for `.cloakvault` Guardian bundles, dynamic `FLAG_SECURE` app-switcher privacy curtain, and **zero Firebase SDKs or `google-services.json`**.
 - **Hardware & Auth:** CameraX `1.7.0` + on-device ML Kit Barcode Scanning (`UniversalQrScannerSheet` with Photo Library, Clipboard Paste, and Manual entry), ZXing QR generation, `NsdManager` (`_cloak-handoff._tcp.` with TXT record parsing), Chrome Custom Tabs (Hosted Coinbase Onramp/Offramp), Credential Manager Passkeys & live **Privy Android SDK** (`io.privy:privy-core:0.20.1`, including `personal_sign` & `eth_signTypedData_v4`), offline `TextToSpeech`, Home Screen Widget (`RegentsWalletWidgetProvider`), and `ApplicationExitInfo` OOM diagnostics.
 

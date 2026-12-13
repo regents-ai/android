@@ -70,6 +70,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -336,7 +337,12 @@ fun ChatTabScreen(
 
         if (modelStatus != null && !isShortViewport) {
             TextButton(onClick = onOpenModelPicker, modifier = Modifier.fillMaxWidth()) {
-                Text("$modelStatus · $activeModelName", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = "$modelStatus · $activeModelName",
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -696,7 +702,7 @@ private fun ChatComposerRow(
                     value = composerText,
                     onValueChange = onComposerChange,
                     maxLines = 6,
-                    textStyle = RegentType.Body.copy(color = RegentColors.Prose),
+                    textStyle = RegentType.Body.copy(color = RegentColors.Prose, textDirection = TextDirection.Content),
                     cursorBrush = SolidColor(chapter.key),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -976,7 +982,7 @@ private fun ChatMessageItem(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(text = message.content, style = RegentType.Body, color = RegentColors.MineralInkPrimary)
+                    Text(text = message.content, style = RegentType.Body.copy(textDirection = TextDirection.Content), color = RegentColors.MineralInkPrimary)
                     if (message.redactionCount > 0) {
                         Text(
                             text = "${message.redactionCount} shielded before cloud",
@@ -1018,7 +1024,7 @@ private fun ChatMessageItem(
                             }
                             if (trace.resultSummary.isNotBlank()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text(text = trace.resultSummary, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                                Text(text = trace.resultSummary, style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
                             }
                         }
                     }
@@ -1042,13 +1048,17 @@ private fun ChatMessageItem(
                     }
                 }
 
-                if (message.content.isBlank() && message.isStreaming) {
+                // Older builds stored this placeholder alongside the actual error.
+                val legacyPlaceholder = !message.errorMessage.isNullOrBlank() &&
+                    message.content == "Unable to complete request."
+                val hasAnswer = message.content.isNotBlank() && !legacyPlaceholder
+                if (!hasAnswer && message.isStreaming) {
                     LiveTokenPulseView(
                         tokensPerSecond = streamingTokensPerSecond,
                         label = "Thinking…",
                         accent = chapter.key,
                     )
-                } else {
+                } else if (hasAnswer) {
                     AnswerTextView(markdown = message.content)
                     if (message.isStreaming) {
                         LiveTokenPulseView(
@@ -1059,27 +1069,33 @@ private fun ChatMessageItem(
                     }
                 }
 
+                if (message.wasStopped) {
+                    Text("Reply interrupted.", style = RegentType.Body14.copy(textDirection = TextDirection.Content), color = RegentColors.TextMuted)
+                }
                 message.errorMessage?.let { err ->
-                    Text(text = err, style = RegentType.Body14, color = RegentColors.Error)
+                    Text(text = err, style = RegentType.Body14.copy(textDirection = TextDirection.Content), color = RegentColors.Error)
                 }
 
-                if (message.content.isNotBlank() && !message.isStreaming) {
-                    Row(
+                if (!message.isStreaming && (hasAnswer || message.sentCloudReceipt != null)) {
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ChatFooterPill(
-                            label = "Copy",
-                            icon = Icons.Rounded.ContentCopy,
-                            tint = RegentColors.TextMuted,
-                            onClick = { clipboard.setText(AnnotatedString(message.content)) },
-                        )
-                        ChatFooterPill(
-                            label = if (isSpeaking) "Stop" else "Speak",
-                            icon = if (isSpeaking) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            tint = if (isSpeaking) chapter.key else RegentColors.TextMuted,
-                            onClick = onToggleSpeak,
-                        )
+                        if (hasAnswer) {
+                            ChatFooterPill(
+                                label = "Copy",
+                                icon = Icons.Rounded.ContentCopy,
+                                tint = RegentColors.TextMuted,
+                                onClick = { clipboard.setText(AnnotatedString(message.content)) },
+                            )
+                            ChatFooterPill(
+                                label = if (isSpeaking) "Stop" else "Speak",
+                                icon = if (isSpeaking) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                tint = if (isSpeaking) chapter.key else RegentColors.TextMuted,
+                                onClick = onToggleSpeak,
+                            )
+                        }
                         message.sentCloudReceipt?.let { receipt ->
                             ChatFooterPill(
                                 label = receipt.pillLabel,
@@ -1102,7 +1118,7 @@ private fun ChatMessageItem(
                 if (metaParts.isNotEmpty()) {
                     Text(
                         text = metaParts.joinToString(" · "),
-                        style = RegentType.MonoSmall,
+                        style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content),
                         color = RegentColors.TextMuted,
                     )
                 }
@@ -1128,7 +1144,7 @@ private fun ChatFooterPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
-        Text(text = label, style = RegentType.MonoSmall, color = tint)
+        Text(text = label, style = RegentType.MonoSmall.copy(textDirection = TextDirection.Content), color = tint)
     }
 }
 

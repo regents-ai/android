@@ -1,9 +1,13 @@
 package com.regentslabs.mobile.ui.navigation
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -228,6 +232,21 @@ fun RegentsRootApp(
         state.localModelStates.any { it.hasUsableFile }
     }
 
+    // Request POST_NOTIFICATIONS contextually only when a user initiates a model transfer (never in MainActivity.onCreate).
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Permission result handled gracefully by RegentsNotificationCoordinator.canNotify() */ }
+    fun requestNotificationsForTransferIfNeeded() {
+        if (askedNotificationPermission || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            askedNotificationPermission = true
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
     // A picker row can scroll out of composition while Files is open. Keep its target here.
     var importTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -235,6 +254,7 @@ fun RegentsRootApp(
         importTarget = null
         val uri = result.data?.data
         if (id != null && result.resultCode == Activity.RESULT_OK && uri != null) {
+            requestNotificationsForTransferIfNeeded()
             viewModel.importLocalModel(id, uri)
         }
     }
@@ -257,7 +277,10 @@ fun RegentsRootApp(
                 localOnly = state.preferences.privacyState.cloakLocalOnly,
                 totalRamGb = hardware.totalRamGb,
                 otherTransfer = pendingModel != null && pendingModel.modelId != id,
-                onDownload = viewModel::downloadLocalModel,
+                onDownload = { modelId, policy ->
+                    requestNotificationsForTransferIfNeeded()
+                    viewModel.downloadLocalModel(modelId, policy)
+                },
                 onWait = viewModel::waitForWifiModelDownload,
                 onCancel = viewModel::cancelLocalModelDownload,
                 onCheck = viewModel::checkLocalModel,
@@ -413,13 +436,13 @@ fun RegentsRootApp(
                                         activeModelId = state.preferences.activeModelId,
                                         activeModelName = compactModelTitle,
                                         modelStatus = selectedModel?.let { transfer ->
-                                            val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
+                                            val model = DefaultModels.curatedModels.firstOrNull { it.id == transfer.modelId }
                                             when {
                                                 transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
                                                 transfer.installedFailure != null -> "Replace in Models"
-                                                transfer.failure != null -> "Retry in Models"
                                                 transfer.installed -> null
-                                                (state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
+                                                transfer.failure != null -> "Retry in Models"
+                                                model != null && (state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
                                                 else -> null
                                             }
                                         },
@@ -818,7 +841,7 @@ fun RegentsRootApp(
                 ActiveModalSheet.CloakControlDeck -> CloakControlDeckSheet(
                     localModel = {
                         deckModel?.let { transfer ->
-                            val model = DefaultModels.curatedModels.first { it.id == transfer.modelId }
+                            val model = DefaultModels.curatedModels.firstOrNull { it.id == transfer.modelId } ?: return@let
                             RegentCard {
                                 Text("On this phone · ${model.displayName}", style = RegentType.SemiBold)
                                 modelControls(transfer.modelId)
