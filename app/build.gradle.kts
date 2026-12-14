@@ -61,8 +61,8 @@ android {
         // T7: API 30 (Android 11+) guarantees BIOMETRIC_STRONG | DEVICE_CREDENTIAL support across all devices.
         minSdk = 30
         targetSdk = 36
-        versionCode = 8
-        versionName = "3.0.0-beta.8"
+        versionCode = 9
+        versionName = "3.0.0-beta.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

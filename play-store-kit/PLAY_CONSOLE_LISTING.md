@@ -1,7 +1,7 @@
 # Regents Mobile — Google Play Store Listing Kit
 
 **Package ID:** `com.regentslabs.mobile`  
-**Release Artifact:** the signed release `.aab` from `./gradlew :app:bundleRelease` (`versionCode: 8` / `versionName: 3.0.0-beta.8`)  
+**Release Artifact:** the signed release `.aab` from `./gradlew :app:bundleRelease` (`versionCode: 9` / `versionName: 3.0.0-beta.9`)  
 **Upload Key SHA-256:** `C0:80:D0:46:0C:B8:8D:3F:F6:5B:81:19:55:75:72:93:16:03:AE:ED:52:23:85:04:9C:F2:31:CC:C1:8C:08:5A`  
 **Digital Asset Links:** `https://regents.sh/.well-known/assetlinks.json`
 
@@ -72,6 +72,12 @@ ZERO ADS, ZERO TRACKERS, OPEN SOURCE
 *(2,732 / 4,000 characters.)*
 
 ### Store Settings & Contact Details
+- **What's New in 3.0.0-beta.9 (Play Console Release Notes, max 500 chars):**
+```text
+• Hardened Cloak Desktop Companion: ApprovalBindingV3 cryptographic signing, pre-biometric validation, ERC-7730 / Safe v1.4.1 clear-sign details & policy-epoch drift protection
+• OpenFace Desktop Browse & Review-First Staging: Inspect verified desktop models, hardware fit & provenance directly from Android (nothing downloads to your phone)
+• Improved Cloak LAN/Tailscale pairing, pending HMAC verification & delivery-tracked Local-Only lockdown
+```
 - **App category:** Productivity *(alternate: Tools)*
 - **Tags:** Artificial Intelligence, Privacy, Productivity
 - **Developer / Support Email:** `build@regents.sh`
