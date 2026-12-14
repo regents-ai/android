@@ -5,6 +5,8 @@ import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.CloakDesktopHardwareFit
 import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakOpenFaceProvenance
+import com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState
+import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
@@ -29,6 +31,7 @@ import com.regentslabs.mobile.ui.features.chat.cloakMeshPillStateDescription
 import com.regentslabs.mobile.ui.features.chat.formatCloakMeshMetadataLine
 import com.regentslabs.mobile.ui.features.chat.resolveCloakMeshPrimaryBadge
 import com.regentslabs.mobile.ui.features.help.ActiveHelpWindowCapture
+import com.regentslabs.mobile.viewmodel.RegentsUiState
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -587,5 +590,31 @@ class RegentsParityPolicyTest {
         )
         assertTrue("Expected 512 ctx instead of 0K ctx: $smallCtxMeta", smallCtxMeta.contains("512 ctx"))
         assertFalse(smallCtxMeta.contains("0K ctx"))
+    }
+
+    @Test
+    fun `RegentsUiState preserves Locked to Local Only state across post-lockdown desktop disconnect`() {
+        val fresh = RegentsUiState()
+        assertFalse(fresh.isCloakLockedToLocalOnly)
+
+        val lockedWithoutLiveStatus = fresh.copy(
+            cloakLockdownState = CloakRemoteCommandDeliveryState.EXECUTED,
+            cloakControlStatus = null,
+        )
+        assertTrue(lockedWithoutLiveStatus.isCloakLockedToLocalOnly)
+
+        val pendingConnectivity = fresh.copy(
+            cloakLockdownState = CloakRemoteCommandDeliveryState.UNREACHABLE_PENDING_CONNECTIVITY,
+            cloakControlStatus = null,
+        )
+        assertFalse(pendingConnectivity.isCloakLockedToLocalOnly)
+
+        val lockedByControlStatus = fresh.copy(
+            cloakControlStatus = CloakRemoteControlStatus(
+                securityProfile = "localOnly",
+                appsPaused = true,
+            ),
+        )
+        assertTrue(lockedByControlStatus.isCloakLockedToLocalOnly)
     }
 }

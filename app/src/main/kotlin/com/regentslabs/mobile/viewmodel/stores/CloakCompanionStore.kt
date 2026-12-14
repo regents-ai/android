@@ -9,14 +9,18 @@ import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest
+import com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.data.security.SecureVaultStore
+import com.regentslabs.mobile.viewmodel.ActiveModalSheet
+import com.regentslabs.mobile.viewmodel.RegentApprovalTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,6 +38,13 @@ class CloakCompanionStore(
     private val pairingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var confirmationPollJob: kotlinx.coroutines.Job? = null
+
+    private fun formatLockedOrError(device: CloakPairedDevice, err: Throwable, fallback: String): String =
+        if (host.state.isCloakLockedToLocalOnly && CloakCompanionClient.isConnectivityFailure(err)) {
+            "${device.deviceName} is Locked to Local Only — switch Security Profile on desktop to reconnect."
+        } else {
+            fallback
+        }
 
     fun startLanDiscovery() {
         host.container.cloakNsdDiscovery.startDiscovery()
@@ -63,6 +74,7 @@ class CloakCompanionStore(
                 }.onSuccess { result ->
                     pairingGeneration.incrementAndGet()
                     host.container.secureVaultStore.putSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN, result.bearerToken)
+                    host.updateState { it.copy(cloakLockdownState = null, cloakLockdownNote = null) }
                     // C14: Updating preferences triggers observePreferences() to run a single companion refresh.
                     host.container.preferencesRepository.setPairedCloakDevice(result.device)
                     host.postSnackbar(
@@ -73,7 +85,12 @@ class CloakCompanionStore(
                         startConfirmationPolling(result.device)
                     }
                 }.onFailure { err ->
-                    host.postSnackbar("Cloak pairing failed: ${err.message}")
+                    host.postSnackbar(
+                        CloakCompanionClient.formatPairingError(
+                            error = err,
+                            deviceName = payload.deviceName ?: "Cloak Desktop",
+                        )
+                    )
                 }
             } finally {
                 host.endAction()
@@ -93,7 +110,17 @@ class CloakCompanionStore(
                 if (current.deviceId != device.deviceId) return@launch
                 if (current.confirmed) return@launch
                 val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
-                val updated = runCatching { host.container.cloakClient.confirmDeviceStatus(current, token) }.getOrNull()
+                val probe = runCatching { host.container.cloakClient.confirmDeviceStatus(current, token) }
+                val probeErr = probe.exceptionOrNull()
+                if (probeErr != null && CloakCompanionClient.isDeviceNotPaired(probeErr)) {
+                    if (pairingGeneration.get() == gen) {
+                        host.postSnackbar(
+                            CloakCompanionClient.formatPairingError(probeErr, current.deviceName)
+                        )
+                    }
+                    return@launch
+                }
+                val updated = probe.getOrNull()
                 if (updated != null && updated.confirmed && pairingGeneration.get() == gen) {
                     host.container.preferencesRepository.setPairedCloakDevice(updated)
                     host.postSnackbar("Cloak Desktop pairing confirmed (${updated.deviceName})")
@@ -111,13 +138,20 @@ class CloakCompanionStore(
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
             var active = device
             if (!device.confirmed) {
-                runCatching { host.container.cloakClient.confirmDeviceStatus(device, token) }.onSuccess { updated ->
-                    if (pairingGeneration.get() != gen || host.state.preferences.pairedCloakDevice?.deviceId != device.deviceId) {
-                        return@launch
+                runCatching { host.container.cloakClient.confirmDeviceStatus(device, token) }
+                    .onSuccess { updated ->
+                        if (pairingGeneration.get() != gen || host.state.preferences.pairedCloakDevice?.deviceId != device.deviceId) {
+                            return@launch
+                        }
+                        active = updated
+                        host.container.preferencesRepository.setPairedCloakDevice(updated)
                     }
-                    active = updated
-                    host.container.preferencesRepository.setPairedCloakDevice(updated)
-                }
+                    .onFailure { err ->
+                        if (pairingGeneration.get() == gen && CloakCompanionClient.isDeviceNotPaired(err)) {
+                            host.postSnackbar(CloakCompanionClient.formatPairingError(err, device.deviceName))
+                            return@launch
+                        }
+                    }
             }
             if (!active.confirmed) {
                 startConfirmationPolling(active)
@@ -158,7 +192,7 @@ class CloakCompanionStore(
                     host.postSnackbar("Loaded ${models.size} Cloak Mesh model(s) from ${device.deviceName}")
                 }
                 .onFailure { err ->
-                    host.postSnackbar("Remote models sync failed: ${err.message}")
+                    host.postSnackbar(formatLockedOrError(device, err, "Remote models sync failed: ${err.message}"))
                 }
         }
     }
@@ -193,7 +227,18 @@ class CloakCompanionStore(
         if (pairingGeneration.get() != expectedGen) return
         val currentPaired = host.state.preferences.pairedCloakDevice
         if (currentPaired == null || currentPaired.deviceId != device.deviceId) return
-        host.updateState { it.copy(cloakControlStatus = status) }
+        host.updateState { state ->
+            val locked = status.isLocalOnly
+            state.copy(
+                cloakControlStatus = status,
+                cloakLockdownState = if (locked) CloakRemoteCommandDeliveryState.EXECUTED else null,
+                cloakLockdownNote = if (locked) {
+                    "Locked to Local Only — ${device.deviceName} stopped companion sync."
+                } else {
+                    null
+                },
+            )
+        }
         val resolved = status.resolvedPlatform.wire
         if (resolved != "unknown" && currentPaired.platform != resolved) {
             host.container.preferencesRepository.setPairedCloakDevice(currentPaired.copy(platform = resolved))
@@ -219,7 +264,7 @@ class CloakCompanionStore(
                         }
                     }
                     .onFailure { err ->
-                        host.postSnackbar("Could not update Cloak Incognito: ${err.message}")
+                        host.postSnackbar(formatLockedOrError(device, err, "Could not update Cloak Incognito: ${err.message}"))
                     }
             } finally {
                 host.endAction()
@@ -248,7 +293,7 @@ class CloakCompanionStore(
                         }
                     }
                     .onFailure { err ->
-                        host.postSnackbar("Idle earn update failed: ${err.message}")
+                        host.postSnackbar(formatLockedOrError(device, err, "Idle earn update failed: ${err.message}"))
                     }
             } finally {
                 host.endAction()
@@ -264,19 +309,46 @@ class CloakCompanionStore(
                 ?: return@launch host.postSnackbar("Cloak token missing — re-pair Cloak Desktop.")
             host.beginAction()
             try {
-                runCatching { host.container.cloakClient.lockDesktopToLocalOnly(device, token) }
-                    .onSuccess { status ->
-                        applyControlStatus(device, status, gen)
-                        // C6: Confirm desktop actually entered localOnly before claiming emergency lock succeeded.
-                        if (status.securityProfile.equals("localOnly", ignoreCase = true)) {
-                            host.postSnackbar("Locked ${device.deviceName} strictly to Local Only")
-                        } else {
-                            host.postSnackbar("Emergency lock not confirmed (desktop profile: ${status.securityProfile}).")
+                val result = host.container.cloakClient.lockDesktopToLocalOnlyTracked(device, token)
+                if (pairingGeneration.get() != gen) return@launch
+                val confirmedStatus = result.status
+                if (confirmedStatus != null) {
+                    applyControlStatus(device, confirmedStatus, gen)
+                }
+                when {
+                    result.deliveryState == CloakRemoteCommandDeliveryState.EXECUTED &&
+                        confirmedStatus?.isLocalOnly == true -> {
+                        host.updateState {
+                            it.copy(
+                                cloakLockdownState = CloakRemoteCommandDeliveryState.EXECUTED,
+                                cloakLockdownNote = "Locked to Local Only — ${device.deviceName} stopped companion sync.",
+                            )
                         }
+                        host.postSnackbar("Locked ${device.deviceName} strictly to Local Only")
                     }
-                    .onFailure { err ->
-                        host.postSnackbar("Emergency lock failed: ${err.message}")
+                    confirmedStatus != null -> {
+                        host.updateState {
+                            it.copy(
+                                cloakLockdownState = result.deliveryState,
+                                cloakLockdownNote = result.note,
+                            )
+                        }
+                        host.postSnackbar(result.note)
                     }
+                    host.state.isCloakLockedToLocalOnly -> {
+                        // Preserve confirmed Locked to Local Only state after desktop stops cloak-handoff.
+                        host.postSnackbar("${device.deviceName} is already Locked to Local Only")
+                    }
+                    else -> {
+                        host.updateState {
+                            it.copy(
+                                cloakLockdownState = result.deliveryState,
+                                cloakLockdownNote = result.note,
+                            )
+                        }
+                        host.postSnackbar(result.note)
+                    }
+                }
             } finally {
                 host.endAction()
             }
@@ -292,7 +364,9 @@ class CloakCompanionStore(
                     host.updateState { it.copy(cloakWallets = summary) }
                     host.postSnackbar("Cloak 5-rail wallets verified via HMAC-SHA256")
                 }
-                .onFailure { host.postSnackbar("Cloak wallet sync failed: ${it.message}") }
+                .onFailure { err ->
+                    host.postSnackbar(formatLockedOrError(device, err, "Cloak wallet sync failed: ${err.message}"))
+                }
         }
     }
 
@@ -580,24 +654,50 @@ class CloakCompanionStore(
                     return@launch
                 }
                 val decisionStr = if (approved) "approved" else "rejected"
-                // C3 + C10: Sign full v2 approval payload binding amount/destination/kind; fail closed if signing fails.
-                val deviceSignature = host.container.secureVaultStore.signCloakApprovalDecision(
-                    approval = approval,
-                    decision = decisionStr,
-                )
-                if (deviceSignature == null) {
-                    host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
-                    return@launch
+                val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Regents Android" }
+                val decisionBody = if (approval.isBindingV3) {
+                    val binding = approval.toApprovalBindingV3(approvingDeviceId = deviceLabel)
+                    if (binding == null) {
+                        host.postSnackbar("Blocked: approval is missing required ApprovalBindingV3 verification fields — refresh from desktop.")
+                        return@launch
+                    }
+                    val deviceSignature = host.container.secureVaultStore.signCloakApprovalBindingV3(
+                        binding = binding,
+                        decision = decisionStr,
+                    )
+                    if (deviceSignature == null) {
+                        host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
+                        return@launch
+                    }
+                    CloakRemoteApprovalDecisionRequest(
+                        decision = decisionStr,
+                        challengeNonce = nonce,
+                        biometricVerified = biometricVerified,
+                        decidedByDevice = deviceLabel,
+                        signature = deviceSignature,
+                        signaturePayloadVersion = 3,
+                        approvingDeviceId = deviceLabel,
+                        expectedPolicyEpoch = binding.policyEpoch.takeIf { it > 0L },
+                    )
+                } else {
+                    val deviceSignature = host.container.secureVaultStore.signCloakApprovalDecision(
+                        approvalId = approval.id,
+                        challengeNonce = nonce,
+                        decision = decisionStr,
+                    )
+                    if (deviceSignature == null) {
+                        host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
+                        return@launch
+                    }
+                    CloakRemoteApprovalDecisionRequest(
+                        decision = decisionStr,
+                        challengeNonce = nonce,
+                        biometricVerified = biometricVerified,
+                        decidedByDevice = deviceLabel,
+                        signature = deviceSignature,
+                        signaturePayloadVersion = 1,
+                    )
                 }
-                val pubKeySpkiB64 = host.container.secureVaultStore.getCloakApprovalPublicKeySpkiB64()
-                val decisionBody = CloakRemoteApprovalDecisionRequest(
-                    decision = decisionStr,
-                    challengeNonce = nonce,
-                    biometricVerified = biometricVerified,
-                    decidedByDevice = "${Build.MANUFACTURER} ${Build.MODEL}",
-                    signature = deviceSignature,
-                    publicKey = pubKeySpkiB64,
-                )
                 runCatching { host.container.cloakClient.submitApprovalDecision(device, token, approval.id, decisionBody) }
                     .onSuccess {
                         host.updateState { state ->
@@ -611,7 +711,23 @@ class CloakCompanionStore(
                         host.postSnackbar(if (approved) "Approved on ${approval.deviceName}" else "Rejected on ${approval.deviceName}")
                     }
                     .onFailure { err ->
-                        host.postSnackbar("Decision failed: ${err.message}")
+                        if (CloakCompanionClient.isPolicyEpochDrift(err)) {
+                            host.updateState { state ->
+                                val isShowingThisApproval = (state.activeModal as? ActiveModalSheet.Approval)
+                                    ?.target
+                                    ?.let { it is RegentApprovalTarget.CloakRemote && it.approval.id == approval.id } == true
+                                state.copy(
+                                    activeModal = if (isShowingThisApproval) null else state.activeModal,
+                                    cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
+                                )
+                            }
+                            host.syncHomeScreenWidget()
+                            host.postSnackbar(CloakCompanionClient.POLICY_EPOCH_DRIFT_MESSAGE)
+                        } else if (CloakCompanionClient.isDeviceNotPaired(err)) {
+                            host.postSnackbar(CloakCompanionClient.formatPairingError(err, device.deviceName))
+                        } else {
+                            host.postSnackbar("Decision failed: ${err.message}")
+                        }
                     }
             } finally {
                 host.endAction()
@@ -636,6 +752,8 @@ class CloakCompanionStore(
                 it.copy(
                     cloakWallets = null,
                     cloakControlStatus = null,
+                    cloakLockdownState = null,
+                    cloakLockdownNote = null,
                     cloakMeshModels = emptyList(),
                     availableModels = it.availableModels.filter { m ->
                         m.route != InferenceRoute.CLOAK_DESKTOP || m.id == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID

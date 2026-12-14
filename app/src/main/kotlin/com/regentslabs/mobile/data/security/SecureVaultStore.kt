@@ -227,43 +227,51 @@ class SecureVaultStore(private val context: Context) {
     }
 
     /**
+     * Signs an exact-effect RFC 8785 JCS `ApprovalBindingV3` decision payload (`"v3|<decision>|<jcs>"`)
+     * using the Android Keystore ECDSA P-256 device key, formatted with Cloak's `"p256-der-base64:"` prefix.
+     */
+    suspend fun signCloakApprovalBindingV3(
+        binding: com.regentslabs.mobile.core.model.CloakApprovalBindingV3,
+        decision: String,
+    ): String? = signCloakApprovalPayload(
+        com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayloadV3(
+            binding = binding,
+            decision = decision,
+        )
+    )
+
+    /**
      * Signs a Cloak Desktop remote approval decision using v2 canonical payload binding the exact
      * action kind, canonical micro-USD amount, destination, title, and summary (C3).
      */
     suspend fun signCloakApprovalDecision(
         approval: com.regentslabs.mobile.core.model.CloakPendingApproval,
         decision: String,
-    ): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val privateKey = ensureCloakApprovalEcPrivateKey() ?: return@withContext null
-            val payload = com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
-                approval = approval,
-                decision = decision,
-            )
-            val signer = Signature.getInstance("SHA256withECDSA")
-            signer.initSign(privateKey)
-            signer.update(payload)
-            val derSig = signer.sign()
-            com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.APPROVAL_SIGNATURE_PREFIX +
-                Base64.encodeToString(derSig, Base64.NO_WRAP)
-        }.getOrNull()
-    }
+    ): String? = signCloakApprovalPayload(
+        com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
+            approval = approval,
+            decision = decision,
+        )
+    )
 
     /**
-     * Legacy v1 signature helper retained for compatibility tests.
+     * Legacy v1 signature helper matching Cloak Desktop `verifyApprovalSignature` (`"<id>|<nonce>|<decision>"`).
      */
     suspend fun signCloakApprovalDecision(
         approvalId: String,
         challengeNonce: String,
         decision: String,
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = signCloakApprovalPayload(
+        com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
+            approvalId = approvalId,
+            challengeNonce = challengeNonce,
+            decision = decision,
+        )
+    )
+
+    private suspend fun signCloakApprovalPayload(payload: ByteArray): String? = withContext(Dispatchers.IO) {
         runCatching {
             val privateKey = ensureCloakApprovalEcPrivateKey() ?: return@withContext null
-            val payload = com.regentslabs.mobile.core.model.CloakRemoteApprovalDecisionRequest.canonicalSigningPayload(
-                approvalId = approvalId,
-                challengeNonce = challengeNonce,
-                decision = decision,
-            )
             val signer = Signature.getInstance("SHA256withECDSA")
             signer.initSign(privateKey)
             signer.update(payload)

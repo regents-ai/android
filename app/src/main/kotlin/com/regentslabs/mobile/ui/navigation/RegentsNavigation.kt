@@ -994,6 +994,8 @@ fun RegentsRootApp(
                     },
                     pairedDevice = state.preferences.pairedCloakDevice,
                     controlStatus = state.cloakControlStatus,
+                    lockdownDeliveryState = state.cloakLockdownState,
+                    lockdownNote = state.cloakLockdownNote,
                     meshModels = state.cloakMeshModels,
                     activeRoute = state.preferences.activeRoute,
                     activeModelId = state.preferences.activeModelId,

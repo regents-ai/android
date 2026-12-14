@@ -109,14 +109,12 @@ class CloakCompanionClient(
             val name: String,
             val token: String,
             val publicKey: String? = null,
-            val publicKeyAlgorithm: String? = null,
         )
         val pairBody = RegentsJson.omitNulls.encodeToString(
             PairBody(
                 name = mobileDeviceName,
                 token = generatedToken,
                 publicKey = devicePublicKeySpkiB64,
-                publicKeyAlgorithm = if (devicePublicKeySpkiB64 != null) "ecdsa-p256-spki-b64" else null,
             )
         )
 
@@ -264,19 +262,29 @@ class CloakCompanionClient(
 
     /**
      * Explicit delivery-tracked lockdown call: never claims immediate execution when the desktop
-     * is asleep or unreachable over LAN/Tailscale.
+     * is asleep or unreachable over LAN/Tailscale, or if desktop did not confirm `localOnly`.
      */
     suspend fun lockDesktopToLocalOnlyTracked(
         device: CloakPairedDevice,
         bearerToken: String,
-    ): CloakLockdownDeliveryResult = runCatching {
+    ): CloakLockdownDeliveryResult = try {
         val st = lockDesktopToLocalOnly(device, bearerToken)
-        CloakLockdownDeliveryResult(
-            deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED,
-            status = st,
-            note = "Desktop confirmed Local-only lockdown.",
-        )
-    }.getOrElse { err ->
+        if (st.securityProfile.equals("localOnly", ignoreCase = true)) {
+            CloakLockdownDeliveryResult(
+                deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED,
+                status = st,
+                note = "Locked to Local Only — ${device.deviceName} stopped companion sync.",
+            )
+        } else {
+            CloakLockdownDeliveryResult(
+                deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.ACKNOWLEDGED,
+                status = st,
+                note = "Emergency lock not confirmed (desktop profile: ${st.securityProfile}).",
+            )
+        }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (err: Exception) {
         CloakLockdownDeliveryResult(
             deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.UNREACHABLE_PENDING_CONNECTIVITY,
             status = null,
@@ -332,7 +340,8 @@ class CloakCompanionClient(
             path = "/v1/approvals/pending",
             method = "GET",
             bearerToken = bearerToken,
-            requireHmacSignature = true,
+            requireHmacSignature = false,
+            verifyHmacIfPresent = true,
             expectedFingerprint = device.fingerprint,
         )
         val list = runCatching { json.decodeFromString<CloakPendingApprovalsResponse>(raw).approvals }
@@ -372,10 +381,10 @@ class CloakCompanionClient(
             path = "/v1/approvals/$validApprovalId/decision",
             method = "POST",
             bearerToken = bearerToken,
-            bodyJson = json.encodeToString(decision),
+            bodyJson = RegentsJson.omitNulls.encodeToString(decision),
             requireHmacSignature = false,
+            verifyHmacIfPresent = true,
             expectedFingerprint = device.fingerprint,
-            extraHeaders = decision.publicKey?.let { mapOf("X-Cloak-Device-PubKey" to it) }.orEmpty(),
         )
         // Never fabricate approval success if the desktop returned an unparseable or rejected reply.
         val parsed = runCatching { json.decodeFromString<CloakRemoteApprovalDecisionResponse>(raw) }
@@ -676,6 +685,7 @@ class CloakCompanionClient(
         bearerToken: String?,
         bodyJson: String? = null,
         requireHmacSignature: Boolean,
+        verifyHmacIfPresent: Boolean = false,
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
         allowTailscale: Boolean = defaultAllowTailscale(),
@@ -690,6 +700,7 @@ class CloakCompanionClient(
             bearerToken,
             bodyJson,
             requireHmacSignature,
+            verifyHmacIfPresent,
             allowAccepted202,
             readTimeoutMsOverride,
             allowTailscale,
@@ -707,6 +718,7 @@ class CloakCompanionClient(
         bearerToken: String?,
         bodyJson: String? = null,
         requireHmacSignature: Boolean,
+        verifyHmacIfPresent: Boolean = false,
         allowAccepted202: Boolean = false,
         readTimeoutMsOverride: Long? = null,
         allowTailscale: Boolean = defaultAllowTailscale(),
@@ -772,12 +784,19 @@ class CloakCompanionClient(
                     ) {
                         throw CloakSignatureException("Cloak Desktop fingerprint mismatch on $path.")
                     }
+                    val signatureHeader = response.header("X-Cloak-Signature")
                     if (requireHmacSignature) {
                         val token = bearerToken
                             ?: throw CloakSignatureException("Missing bearer token for HMAC verification.")
-                        val header = response.header("X-Cloak-Signature")
+                        val header = signatureHeader
                             ?: throw CloakSignatureException("Missing required X-Cloak-Signature header.")
                         if (!verifyHmacSignature(token, rawBytes, header)) {
+                            throw CloakSignatureException("Invalid X-Cloak-Signature HMAC on $path.")
+                        }
+                    } else if (verifyHmacIfPresent && signatureHeader != null) {
+                        val token = bearerToken
+                            ?: throw CloakSignatureException("Missing bearer token for HMAC verification.")
+                        if (!verifyHmacSignature(token, rawBytes, signatureHeader)) {
                             throw CloakSignatureException("Invalid X-Cloak-Signature HMAC on $path.")
                         }
                     }
@@ -982,5 +1001,40 @@ class CloakCompanionClient(
         }
 
         private val TERMINAL_DESKTOP_HTTP_CODES = setOf(400, 401, 403, 404, 409, 422)
+
+        const val POLICY_EPOCH_DRIFT_MESSAGE =
+            "Desktop security settings changed — refresh to review the latest request"
+
+        fun isPolicyEpochDrift(error: Throwable): Boolean {
+            val api = error as? RegentsApiException ?: return false
+            if (api.statusCode != 409) return false
+            return api.errorCode.equals("policy_epoch_drift", ignoreCase = true) ||
+                api.body?.contains("policy_epoch_drift", ignoreCase = true) == true
+        }
+
+        fun isInvitationUnavailable(error: Throwable): Boolean {
+            val api = error as? RegentsApiException ?: return false
+            return api.statusCode == 401 &&
+                api.body?.contains("invitation unavailable", ignoreCase = true) == true
+        }
+
+        fun isDeviceNotPaired(error: Throwable): Boolean {
+            val api = error as? RegentsApiException ?: return false
+            return api.statusCode == 401 &&
+                api.body?.contains("device not paired", ignoreCase = true) == true
+        }
+
+        fun isConnectivityFailure(error: Throwable): Boolean =
+            error is IOException && error !is RegentsApiException && error !is CloakSignatureException
+
+        fun formatPairingError(error: Throwable, deviceName: String = "Cloak Desktop"): String = when {
+            isInvitationUnavailable(error) ->
+                "Pairing QR expired or already used — open $deviceName to generate a fresh QR code and scan again."
+            isDeviceNotPaired(error) ->
+                "Pairing was declined or this device is no longer paired on $deviceName. Scan a new QR code to pair again."
+            error is RegentsApiException && error.statusCode == 409 ->
+                "This device is already paired with $deviceName."
+            else -> "Cloak pairing failed: ${error.message ?: "could not reach $deviceName"}"
+        }
     }
 }

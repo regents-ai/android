@@ -1459,6 +1459,8 @@ fun CloakControlDeckSheet(
     localModel: @Composable () -> Unit,
     pairedDevice: CloakPairedDevice?,
     controlStatus: CloakRemoteControlStatus?,
+    lockdownDeliveryState: com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState? = null,
+    lockdownNote: String? = null,
     meshModels: List<CloakMeshModel> = emptyList(),
     activeRoute: InferenceRoute = InferenceRoute.ON_DEVICE,
     activeModelId: String = "",
@@ -1625,6 +1627,33 @@ fun CloakControlDeckSheet(
                 }
             }
 
+            if (pairedDevice?.confirmed == true &&
+                (lockdownDeliveryState == com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED ||
+                    lockdownDeliveryState == com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.UNREACHABLE_PENDING_CONNECTIVITY)
+            ) {
+                val isExecuted = lockdownDeliveryState == com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED
+                item {
+                    RegentCard(
+                        borderColor = (if (isExecuted) RegentColors.Success else RegentColors.Warning).copy(alpha = 0.45f),
+                    ) {
+                        RegentStatusPill(
+                            label = if (isExecuted) "Locked to Local Only" else "Lockdown pending connectivity",
+                            color = if (isExecuted) RegentColors.Success else RegentColors.Warning,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = lockdownNote?.takeIf { it.isNotBlank() } ?: if (isExecuted) {
+                                "${pairedDevice.deviceName} is locked strictly to Local Only. Switch Security Profile on desktop to resume companion sync."
+                            } else {
+                                "Desktop was unreachable when lockdown was requested."
+                            },
+                            style = RegentType.Caption,
+                            color = RegentColors.TextMuted,
+                        )
+                    }
+                }
+            }
+
             if (pairedDevice?.confirmed == true && controlStatus != null) {
                 item {
                     RegentCard(
@@ -1696,8 +1725,10 @@ fun CloakControlDeckSheet(
                         }
 
                         Spacer(Modifier.height(12.dp))
-                        if (controlStatus.isLocalOnly) {
-                            RegentStatusPill(label = "Desktop locked to Local Only", color = RegentColors.Success)
+                        if (controlStatus.isLocalOnly ||
+                            lockdownDeliveryState == com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED
+                        ) {
+                            RegentStatusPill(label = "Locked to Local Only", color = RegentColors.Success)
                         } else {
                             RegentSecondaryButton(
                                 text = "Lock Desktop to Local Only",

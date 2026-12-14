@@ -277,6 +277,7 @@ enum class CloakRemoteApprovalKind(
     PRIVACY_POOLS_V2("privacy_pools_v2", "Privacy Pools v2", true),
     ZKAPI_CREDENTIAL("zkapi_credential", "zkAPI Anon Credential", true),
     PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true),
+    TASKMARKET_ACTION("taskmarket_action", "Taskmarket Action", false),
     UNKNOWN("unknown", "Unknown Desktop Action", false);
 
     companion object {
@@ -463,6 +464,61 @@ data class CloakPendingApproval(
     val isPrivateMoneyRail: Boolean
         get() = resolvedKind.isPrivateMoneyRail
 
+    val isBindingV3: Boolean
+        get() = schemaVersion == 3
+
+    /**
+     * Constructs the exact RFC 8785 JCS [CloakApprovalBindingV3] matching Cloak Desktop
+     * `handoff/companion.go` (`serveApprovals` -> `approvalBindingV3`).
+     * Returns `null` fail-closed if any mandatory v3 binding field is missing or malformed.
+     */
+    fun toApprovalBindingV3(approvingDeviceId: String): CloakApprovalBindingV3? {
+        if (schemaVersion != 3) return null
+        val trimmedId = id.trim()
+        val trimmedKind = kind.trim()
+        val trimmedStage = stage?.trim().orEmpty()
+        val trimmedArtifactSha = artifactOrArgsSha256?.trim().orEmpty()
+        val trimmedExpiresAt = expiresAt?.trim().orEmpty()
+        val epoch = (policyEpoch ?: 0L).coerceAtLeast(0L)
+        val trimmedPostureHash = postureHash?.trim().orEmpty()
+        val trimmedNonce = challengeNonce.trim()
+        val trimmedPrincipal = approvingPrincipalId?.trim().orEmpty()
+        val trimmedDeviceId = approvingDeviceId.trim()
+        if (trimmedId.isEmpty() ||
+            trimmedKind.isEmpty() ||
+            CloakApprovalStage.parse(trimmedStage) == null ||
+            !trimmedArtifactSha.startsWith("sha256:") ||
+            trimmedArtifactSha.length != 71 ||
+            trimmedExpiresAt.isEmpty() ||
+            !trimmedPostureHash.startsWith("sha256:") ||
+            trimmedPostureHash.length != 71 ||
+            trimmedNonce.isEmpty() ||
+            trimmedDeviceId.isEmpty()
+        ) {
+            return null
+        }
+        val rawRail = destinationRail.orEmpty()
+        val rawAddr = destinationAddress?.trim().orEmpty()
+        val resolvedDestination = if (rawAddr.isNotEmpty()) "$rawRail:$rawAddr" else rawRail
+        val resolvedCurrency = currency?.takeIf { it.isNotEmpty() } ?: "USD"
+        return CloakApprovalBindingV3(
+            schemaVersion = 3,
+            approvalId = trimmedId,
+            operationKind = trimmedKind,
+            stage = trimmedStage,
+            destination = resolvedDestination,
+            artifactOrArgsSha256 = trimmedArtifactSha,
+            maxCostMicroUsd = amountMicroUSD,
+            currency = resolvedCurrency,
+            expiresAtRfc3339 = trimmedExpiresAt,
+            policyEpoch = epoch,
+            postureHash = trimmedPostureHash,
+            challengeNonce = trimmedNonce,
+            approvingPrincipalId = trimmedPrincipal,
+            approvingDeviceId = trimmedDeviceId,
+        )
+    }
+
     val effectiveDetail: String
         get() = summary.ifBlank { detail.ifBlank { reason } }
 
@@ -527,7 +583,6 @@ data class CloakRemoteApprovalDecisionRequest(
     val biometricVerified: Boolean,
     val decidedByDevice: String,
     val signature: String? = null,
-    val publicKey: String? = null,
     val signaturePayloadVersion: Int = 2,
     val approvingDeviceId: String? = null,
     val expectedPolicyEpoch: Long? = null,
@@ -541,7 +596,7 @@ data class CloakRemoteApprovalDecisionRequest(
     }
 
     companion object {
-        const val APPROVAL_SIGNATURE_PREFIX = "ecdsa-p256-sha256="
+        const val APPROVAL_SIGNATURE_PREFIX = "p256-der-base64:"
 
         fun canonicalSigningPayloadV3(
             binding: CloakApprovalBindingV3,

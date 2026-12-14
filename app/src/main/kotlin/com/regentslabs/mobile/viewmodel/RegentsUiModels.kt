@@ -8,6 +8,7 @@ import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
+import com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
 import com.regentslabs.mobile.core.model.CloakScreenshotFolder
 import com.regentslabs.mobile.core.model.CloakScreenshotSearchSession
@@ -205,6 +206,8 @@ data class RegentsUiState(
     val isScanningLan: Boolean = false,
     val cloakWallets: CloakWalletsSummaryResponse? = null,
     val cloakControlStatus: CloakRemoteControlStatus? = null,
+    val cloakLockdownState: CloakRemoteCommandDeliveryState? = null,
+    val cloakLockdownNote: String? = null,
     val cloakMeshModels: List<CloakMeshModel> = emptyList(),
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
@@ -220,6 +223,10 @@ data class RegentsUiState(
 
     val pendingApprovalsCount: Int
         get() = paymentRequests.count { it.isWaiting } + cloakApprovals.size
+
+    val isCloakLockedToLocalOnly: Boolean
+        get() = cloakLockdownState == CloakRemoteCommandDeliveryState.EXECUTED ||
+            cloakControlStatus?.isLocalOnly == true
 
     val currentAccount: RegentsAccountSummary
         get() = serverAccount
