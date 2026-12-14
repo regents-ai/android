@@ -278,11 +278,96 @@ enum class CloakRemoteApprovalKind(
     ZKAPI_CREDENTIAL("zkapi_credential", "zkAPI Anon Credential", true),
     PQ_FRAME_TX("pq_frame_tx", "Post-Quantum Frame", true),
     TASKMARKET_ACTION("taskmarket_action", "Taskmarket Action", false),
+    AGENT_HOME_PROPOSAL("agent_home_proposal", "Agent Home Proposal", false),
+    ERC7730_CLEAR_SIGN("erc7730_clear_sign", "ERC-7730 Clear-Sign", false),
+    SAFE_EXEC_TX("safe_exec_tx", "Safe v1.4.1 Execution", false),
+    ALLOWANCE_REVOKE("allowance_revoke", "ERC-20 Allowance Revoke", false),
+    ARKHAI_DEAL("arkhai_deal", "Arkhai GPU Deal", false),
+    SECRETS_BROKER_LEASE("secrets_broker_lease", "Secrets & SSH Lease", false),
+    SECRET_TRIPWIRE("secret_tripwire", "Privacy Shield Tripwire", false),
     UNKNOWN("unknown", "Unknown Desktop Action", false);
+
+    val isClearSignWalletAction: Boolean
+        get() = this == ERC7730_CLEAR_SIGN || this == SAFE_EXEC_TX || this == ALLOWANCE_REVOKE
 
     companion object {
         fun parse(raw: String?): CloakRemoteApprovalKind =
             entries.firstOrNull { it != UNKNOWN && it.wire.equals(raw?.trim(), ignoreCase = true) } ?: UNKNOWN
+    }
+}
+
+@Serializable
+data class CloakApprovalClearSignField(
+    val label: String,
+    val value: String,
+)
+
+@Serializable
+data class CloakApprovalClearSignMetadata(
+    val intentLabel: String = "",
+    val protocolName: String? = null,
+    val contractAddress: String? = null,
+    val chainId: Long? = null,
+    val isUnlimitedApproval: Boolean = false,
+    val isUpgradeableProxy: Boolean = false,
+    val zodiacDailyCapSummary: String? = null,
+    val clearSignGuardHash: String? = null,
+    val warnings: List<String> = emptyList(),
+    val fields: List<CloakApprovalClearSignField> = emptyList(),
+) {
+    val requiresExplicitRiskAck: Boolean
+        get() = isUnlimitedApproval || isUpgradeableProxy || warnings.isNotEmpty()
+
+    val shortGuardHash: String?
+        get() = clearSignGuardHash?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (raw.length <= 18) raw else "${raw.take(12)}…${raw.takeLast(6)}"
+        }
+
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(intentLabel, protocolName, contractAddress, zodiacDailyCapSummary)
+            .forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        warnings.forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        fields.forEach { f ->
+            addAll(CloakRedactionGuard.findViolations(f.label))
+            addAll(CloakRedactionGuard.findViolations(f.value))
+        }
+        clearSignGuardHash?.trim()?.takeIf { it.isNotEmpty() }?.let { guardHash ->
+            val validPrefixed = CloakApprovalBindingV3.isValidSha256PrefixedDigest(guardHash)
+            val validBare = BARE_HEX_64_REGEX.matches(guardHash)
+            if (!validPrefixed && !validBare) {
+                addAll(CloakRedactionGuard.findViolations(guardHash))
+                add("Invalid clearSignGuardHash format.")
+            }
+        }
+    }
+
+    companion object {
+        private val BARE_HEX_64_REGEX = Regex("^(0x)?[0-9a-fA-F]{64}$")
+    }
+}
+
+@Serializable
+data class CloakApprovalAgentHomeMetadata(
+    val packName: String? = null,
+    val proposingAgent: String? = null,
+    val targetAgent: String? = null,
+    val proposalHash: String? = null,
+    val fileCount: Int? = null,
+    val excerpt: String? = null,
+) {
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(packName, proposingAgent, targetAgent, excerpt)
+            .forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+        proposalHash?.trim()?.takeIf { it.isNotEmpty() }?.let { hash ->
+            if (!CloakApprovalBindingV3.isValidSha256PrefixedDigest(hash) && !HEX_64_REGEX.matches(hash)) {
+                addAll(CloakRedactionGuard.findViolations(hash))
+                add("Invalid Agent Home proposalHash format.")
+            }
+        }
+    }
+
+    companion object {
+        private val HEX_64_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }
 
@@ -429,6 +514,37 @@ data class CloakApprovalBindingV3(
         val digest = MessageDigest.getInstance("SHA-256").digest(canonicalJcsBytes())
         return "sha256:" + digest.joinToString("") { "%02x".format(Locale.US, it) }
     }
+
+    /**
+     * Fail-closed structural validation matching iOS `CloakApprovalBindingV3.validate()` and Rust
+     * `approval_contract::ApprovalBindingV3`. Returns `null` when valid or a clear error string.
+     */
+    fun validate(): String? = when {
+        schemaVersion != 3 -> "ApprovalBindingV3 requires schemaVersion 3."
+        approvalId.isBlank() -> "ApprovalBindingV3 missing approvalId."
+        operationKind.trim().let { it.isEmpty() || it.equals(CloakRemoteApprovalKind.UNKNOWN.wire, ignoreCase = true) } ->
+            "ApprovalBindingV3 requires a recognized operationKind."
+        CloakApprovalStage.parse(stage) == null ->
+            "ApprovalBindingV3 requires a recognized stage (claimOrFund, finalPublish, execute, or configure)."
+        !isValidSha256PrefixedDigest(artifactOrArgsSha256) ->
+            "ApprovalBindingV3 requires a valid sha256:<64-lowercase-hex> artifactOrArgsSha256 digest."
+        !isValidSha256PrefixedDigest(postureHash) ->
+            "ApprovalBindingV3 requires a valid sha256:<64-lowercase-hex> postureHash digest."
+        maxCostMicroUsd < 0L -> "ApprovalBindingV3 maxCostMicroUsd cannot be negative."
+        currency.isBlank() -> "ApprovalBindingV3 missing currency."
+        expiresAtRfc3339.trim().let { it.isEmpty() || runCatching { Instant.parse(it) }.isFailure } ->
+            "ApprovalBindingV3 requires a valid RFC 3339 expiresAt timestamp."
+        policyEpoch < 0L -> "ApprovalBindingV3 policyEpoch cannot be negative."
+        challengeNonce.isBlank() -> "ApprovalBindingV3 missing challengeNonce."
+        approvingDeviceId.isBlank() -> "ApprovalBindingV3 missing approvingDeviceId."
+        else -> null
+    }
+
+    companion object {
+        private val SHA256_LOWER_HEX_REGEX = Regex("^sha256:[0-9a-f]{64}$")
+
+        fun isValidSha256PrefixedDigest(value: String): Boolean = SHA256_LOWER_HEX_REGEX.matches(value)
+    }
 }
 
 @Serializable
@@ -450,6 +566,8 @@ data class CloakPendingApproval(
     val expiresAt: String? = null,
     val challengeNonce: String = "",
     val privacyMetadata: CloakApprovalPrivacyMetadata? = null,
+    val clearSignMetadata: CloakApprovalClearSignMetadata? = null,
+    val agentHomeMetadata: CloakApprovalAgentHomeMetadata? = null,
     val schemaVersion: Int? = null,
     val stage: String? = null,
     val artifactOrArgsSha256: String? = null,
@@ -464,8 +582,59 @@ data class CloakPendingApproval(
     val isPrivateMoneyRail: Boolean
         get() = resolvedKind.isPrivateMoneyRail
 
+    val isClearSignWalletAction: Boolean
+        get() = resolvedKind.isClearSignWalletAction
+
     val isBindingV3: Boolean
         get() = schemaVersion == 3
+
+    val shortArtifactSha256: String?
+        get() = artifactOrArgsSha256?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (raw.length <= 22) raw else "${raw.take(15)}…${raw.takeLast(6)}"
+        }
+
+    val shortPostureHash: String?
+        get() = postureHash?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (raw.length <= 22) raw else "${raw.take(15)}…${raw.takeLast(6)}"
+        }
+
+    /**
+     * Pre-biometric fail-closed check for ApprovalBindingV3 requests. Returns `null` when
+     * the approval is not v3 or when every mandatory v3 binding field is valid.
+     */
+    val bindingV3ValidationError: String?
+        get() {
+            if (schemaVersion != 3) return null
+            if (id.isBlank()) return "ApprovalBindingV3 missing approvalId."
+            if (resolvedKind == CloakRemoteApprovalKind.UNKNOWN) return "ApprovalBindingV3 requires a recognized operationKind."
+            val trimmedStage = stage?.trim().orEmpty()
+            if (CloakApprovalStage.parse(trimmedStage) == null) {
+                return "ApprovalBindingV3 missing or invalid stage."
+            }
+            val epoch = policyEpoch
+            if (epoch == null || epoch < 0L) {
+                return "ApprovalBindingV3 missing valid policyEpoch."
+            }
+            val trimmedArtifactSha = artifactOrArgsSha256?.trim().orEmpty()
+            if (!CloakApprovalBindingV3.isValidSha256PrefixedDigest(trimmedArtifactSha)) {
+                return "ApprovalBindingV3 requires a valid sha256:<64-lowercase-hex> artifactOrArgsSha256 digest."
+            }
+            val trimmedPostureHash = postureHash?.trim().orEmpty()
+            if (!CloakApprovalBindingV3.isValidSha256PrefixedDigest(trimmedPostureHash)) {
+                return "ApprovalBindingV3 requires a valid sha256:<64-lowercase-hex> postureHash digest."
+            }
+            val trimmedExpiresAt = expiresAt?.trim().orEmpty()
+            if (trimmedExpiresAt.isEmpty() || runCatching { Instant.parse(trimmedExpiresAt) }.isFailure) {
+                return "ApprovalBindingV3 requires a valid RFC 3339 expiresAt timestamp."
+            }
+            if (challengeNonce.isBlank()) {
+                return "ApprovalBindingV3 missing challengeNonce."
+            }
+            if (amountMicroUSD < 0L) {
+                return "ApprovalBindingV3 maxCostMicroUsd cannot be negative."
+            }
+            return null
+        }
 
     /**
      * Constructs the exact RFC 8785 JCS [CloakApprovalBindingV3] matching Cloak Desktop
@@ -473,35 +642,23 @@ data class CloakPendingApproval(
      * Returns `null` fail-closed if any mandatory v3 binding field is missing or malformed.
      */
     fun toApprovalBindingV3(approvingDeviceId: String): CloakApprovalBindingV3? {
-        if (schemaVersion != 3) return null
+        if (bindingV3ValidationError != null) return null
         val trimmedId = id.trim()
         val trimmedKind = kind.trim()
         val trimmedStage = stage?.trim().orEmpty()
         val trimmedArtifactSha = artifactOrArgsSha256?.trim().orEmpty()
         val trimmedExpiresAt = expiresAt?.trim().orEmpty()
-        val epoch = (policyEpoch ?: 0L).coerceAtLeast(0L)
+        val epoch = policyEpoch ?: return null
         val trimmedPostureHash = postureHash?.trim().orEmpty()
         val trimmedNonce = challengeNonce.trim()
         val trimmedPrincipal = approvingPrincipalId?.trim().orEmpty()
         val trimmedDeviceId = approvingDeviceId.trim()
-        if (trimmedId.isEmpty() ||
-            trimmedKind.isEmpty() ||
-            CloakApprovalStage.parse(trimmedStage) == null ||
-            !trimmedArtifactSha.startsWith("sha256:") ||
-            trimmedArtifactSha.length != 71 ||
-            trimmedExpiresAt.isEmpty() ||
-            !trimmedPostureHash.startsWith("sha256:") ||
-            trimmedPostureHash.length != 71 ||
-            trimmedNonce.isEmpty() ||
-            trimmedDeviceId.isEmpty()
-        ) {
-            return null
-        }
+        if (trimmedDeviceId.isEmpty()) return null
         val rawRail = destinationRail.orEmpty()
         val rawAddr = destinationAddress?.trim().orEmpty()
         val resolvedDestination = if (rawAddr.isNotEmpty()) "$rawRail:$rawAddr" else rawRail
-        val resolvedCurrency = currency?.takeIf { it.isNotEmpty() } ?: "USD"
-        return CloakApprovalBindingV3(
+        val resolvedCurrency = currency?.trim()?.takeIf { it.isNotEmpty() } ?: "USD"
+        val binding = CloakApprovalBindingV3(
             schemaVersion = 3,
             approvalId = trimmedId,
             operationKind = trimmedKind,
@@ -517,6 +674,12 @@ data class CloakPendingApproval(
             approvingPrincipalId = trimmedPrincipal,
             approvingDeviceId = trimmedDeviceId,
         )
+        return binding.takeIf { it.validate() == null }
+    }
+
+    fun redactionViolations(): List<String> = buildList {
+        clearSignMetadata?.let { addAll(it.redactionViolations()) }
+        agentHomeMetadata?.let { addAll(it.redactionViolations()) }
     }
 
     val effectiveDetail: String
@@ -554,6 +717,7 @@ data class CloakPendingApproval(
      * Fail-closed Pillar 3 mobile guardrails:
      * - Blocks unknown approval kinds instead of disguising them as wallet transfers.
      * - Blocks mismatched `formattedAmount` vs `amountMicroUSD` (prevents $5,000 shown as $5).
+     * - Blocks malformed ApprovalBindingV3 requests BEFORE biometrics or slider enablement.
      * - Blocks Privacy Pools v2 unless Association Set (ASP) root is explicitly `"verified"`.
      * - Blocks Post-Quantum Frame transactions unless `torRouted == true`.
      */
@@ -563,6 +727,8 @@ data class CloakPendingApproval(
                 "Blocked: Unrecognized Cloak Desktop approval type ('$kind'). Update Regents Mobile before approving."
             hasAmountMismatch ->
                 "Blocked: Approval display amount ('$formattedAmount') does not match canonical amount (${BaseUSDC(amountMicroUSD).formattedDollars()})."
+            bindingV3ValidationError != null ->
+                "Blocked: $bindingV3ValidationError Refresh from Cloak Desktop before approving."
             resolvedKind == CloakRemoteApprovalKind.PRIVACY_POOLS_V2 && privacyMetadata?.isAspVerified != true ->
                 "Blocked: Privacy Pools v2 Association Set (ASP) root is not verified (status: ${privacyMetadata?.aspStatus ?: "missing"})."
             resolvedKind == CloakRemoteApprovalKind.PQ_FRAME_TX && privacyMetadata?.torRouted != true ->
@@ -1175,6 +1341,139 @@ data class CloakMeshModelsResponse(
         get() = models.ifEmpty { data }
 }
 
+// MARK: - OpenFace Desktop-Proxied Model Discovery & Review-First Staging (Phase 2C)
+
+@Serializable
+data class OpenFaceDiscoverQuantOption(
+    val quant: String,
+    val includePattern: String? = null,
+    val sizeBytes: Long = 0L,
+    val hardwareFit: CloakDesktopHardwareFit? = null,
+) {
+    val optionKey: String get() = "$quant:${includePattern.orEmpty()}"
+    val sanitizedSizeBytes: Long get() = sizeBytes.coerceAtLeast(0L)
+
+    fun redactionViolations(): List<String> = buildList {
+        addAll(CloakRedactionGuard.findViolations(quant))
+        includePattern?.trim()?.takeIf { it.isNotEmpty() }?.let { pattern ->
+            addAll(CloakRedactionGuard.findViolations(pattern))
+            val hasWindowsDrivePrefix = pattern.length >= 2 && pattern[0].isLetter() && pattern[1] == ':'
+            if (pattern.contains("..") || pattern.startsWith("/") || pattern.startsWith("\\") || hasWindowsDrivePrefix) {
+                add("Unsafe OpenFace includePattern: relative globs only.")
+            }
+        }
+        hardwareFit?.let { addAll(it.redactionViolations()) }
+    }
+}
+
+@Serializable
+data class OpenFaceDiscoverModel(
+    val id: String,
+    val name: String,
+    val repoId: String,
+    val revision: String,
+    val manifestDigest: String? = null,
+    val installedOnDesktop: Boolean = false,
+    val recommendedQuant: String? = null,
+    val availableQuants: List<OpenFaceDiscoverQuantOption> = emptyList(),
+    val openface: CloakOpenFaceProvenance = CloakOpenFaceProvenance(),
+) {
+    val shortRevision: String
+        get() = revision.trim().let { if (it.length <= 12) it else it.take(12) }
+
+    val shortManifestDigest: String?
+        get() = manifestDigest?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (raw.length <= 16) raw else "${raw.take(10)}…${raw.takeLast(6)}"
+        }
+
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(id, name, recommendedQuant).forEach { value ->
+            addAll(CloakRedactionGuard.findViolations(value))
+        }
+        val trimmedRepo = repoId.trim()
+        addAll(CloakRedactionGuard.findViolations(trimmedRepo))
+        val repoHasWindowsDrive = trimmedRepo.length >= 2 && trimmedRepo[0].isLetter() && trimmedRepo[1] == ':'
+        if (trimmedRepo.isEmpty() ||
+            trimmedRepo.contains("..") ||
+            trimmedRepo.startsWith("/") ||
+            trimmedRepo.startsWith("\\") ||
+            trimmedRepo.contains("://") ||
+            repoHasWindowsDrive
+        ) {
+            add("Invalid OpenFace repoId: expected relative repository identifier.")
+        }
+        val trimmedRev = revision.trim()
+        if (!HEX_40_REGEX.matches(trimmedRev)) {
+            addAll(CloakRedactionGuard.findViolations(trimmedRev))
+            add("Invalid OpenFace revision: expected 40-character hex commit SHA.")
+        }
+        manifestDigest?.trim()?.takeIf { it.isNotEmpty() }?.let { digest ->
+            if (!LOWER_HEX_64_REGEX.matches(digest)) {
+                addAll(CloakRedactionGuard.findViolations(digest))
+                add("Invalid OpenFace manifestDigest: expected 64-character lowercase hex SHA-256.")
+            }
+        }
+        availableQuants.forEach { addAll(it.redactionViolations()) }
+        addAll(openface.redactionViolations())
+    }
+
+    companion object {
+        private val HEX_40_REGEX = Regex("^[0-9a-fA-F]{40}$")
+        private val LOWER_HEX_64_REGEX = Regex("^[0-9a-f]{64}$")
+    }
+}
+
+@Serializable
+data class OpenFaceDiscoverResponse(
+    val mirrorHost: String = "openface.co",
+    val verifiedOnly: Boolean = true,
+    val desktopHardwareLabel: String? = null,
+    val desktopTorActive: Boolean = false,
+    val models: List<OpenFaceDiscoverModel> = emptyList(),
+) {
+    fun redactionViolations(): List<String> = buildList {
+        val trimmedHost = mirrorHost.trim()
+        addAll(CloakRedactionGuard.findViolations(trimmedHost))
+        if (trimmedHost.isEmpty() ||
+            trimmedHost.contains("://") ||
+            trimmedHost.contains('/') ||
+            trimmedHost.contains('\\') ||
+            trimmedHost.contains('@') ||
+            trimmedHost.contains('?') ||
+            trimmedHost.contains('#') ||
+            trimmedHost.any { it.isWhitespace() }
+        ) {
+            add("Invalid OpenFace mirrorHost format: must be a bare host without scheme, credentials, or path.")
+        }
+        desktopHardwareLabel?.let { addAll(CloakRedactionGuard.findViolations(it)) }
+        models.forEach { addAll(it.redactionViolations()) }
+    }
+}
+
+@Serializable
+data class OpenFaceStageRequest(
+    val sourceHost: String,
+    val repoId: String,
+    val revision: String,
+    val manifestDigest: String? = null,
+    val quant: String? = null,
+    val includePattern: String? = null,
+    val preferTransport: String? = null,
+)
+
+@Serializable
+data class OpenFaceStageResponse(
+    val status: String,
+    val handoffId: String? = null,
+    val message: String? = null,
+) {
+    val normalizedStatus: String get() = status.trim().lowercase(Locale.US)
+
+    fun redactionViolations(): List<String> = buildList {
+        listOfNotNull(status, handoffId, message).forEach { addAll(CloakRedactionGuard.findViolations(it)) }
+    }
+}
+
 @Serializable
 sealed interface CloakStreamEvent {
     @Serializable
@@ -1287,6 +1586,10 @@ data class CloakRemoteControlStatus(
     val appsPaused: Boolean = false,
     val connectedAppCount: Int = 0,
     val earn: CloakEarnStatus = CloakEarnStatus(),
+    val capabilities: List<String> = emptyList(),
+    val policyEpoch: Long? = null,
+    val postureHash: String? = null,
+    val strictOfflineSession: Boolean? = null,
     val updatedAt: String = "",
 ) {
     val resolvedPlatform: CloakDesktopPlatform
@@ -1303,9 +1606,10 @@ data class CloakRemoteControlStatus(
             else -> securityProfile
         }
 
-    fun redactionViolations(): List<String> {
+    fun redactionViolations(): List<String> = buildList {
         val fields = buildList {
             add(deviceName)
+            capabilities.forEach { add(it) }
             earn.providers.forEach { p ->
                 add(p.name)
                 p.activeModel?.let { add(it) }
@@ -1314,7 +1618,13 @@ data class CloakRemoteControlStatus(
                 add(p.detail)
             }
         }
-        return fields.flatMap { CloakRedactionGuard.findViolations(it) }
+        addAll(fields.flatMap { CloakRedactionGuard.findViolations(it) })
+        postureHash?.trim()?.takeIf { it.isNotEmpty() }?.let { hash ->
+            if (!CloakApprovalBindingV3.isValidSha256PrefixedDigest(hash)) {
+                addAll(CloakRedactionGuard.findViolations(hash))
+                add("Malformed postureHash in Cloak control status.")
+            }
+        }
     }
 }
 

@@ -11,9 +11,14 @@ import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
 import com.regentslabs.mobile.core.model.HybridRouteTier
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverModel
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverQuantOption
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverResponse
+import com.regentslabs.mobile.core.model.OpenFaceStageRequest
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsApiException
+import com.regentslabs.mobile.core.network.RegentsHttpFactory
 import com.regentslabs.mobile.core.network.RegentsJson
 import org.junit.Assert.assertNull
 import kotlinx.coroutines.flow.toList
@@ -668,6 +673,222 @@ class CloakMeshAndCascadeTest {
             }
             assertTrue("Expected /v1/chat/stream fingerprint mismatch to throw CloakSignatureException", threwMismatch)
         } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `OpenFaceDiscoverResponse validates provenance, manifestDigest, and rejects traversal or invalid hosts`() {
+        val validDigest = "0123456789abcdef".repeat(4)
+        val validRev = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+        val valid = OpenFaceDiscoverResponse(
+            mirrorHost = "openface.co",
+            verifiedOnly = true,
+            desktopHardwareLabel = "Mac Studio · 64 GB",
+            desktopTorActive = true,
+            models = listOf(
+                OpenFaceDiscoverModel(
+                    id = "openface:qwen/qwen3-32b",
+                    name = "Qwen 3 32B",
+                    repoId = "qwen/qwen3-32b-gguf",
+                    revision = validRev,
+                    manifestDigest = validDigest,
+                    installedOnDesktop = false,
+                    recommendedQuant = "Q4_K_M",
+                    availableQuants = listOf(
+                        OpenFaceDiscoverQuantOption(
+                            quant = "Q4_K_M",
+                            includePattern = "*Q4_K_M*.gguf",
+                            sizeBytes = 19_800_000_000L,
+                            hardwareFit = CloakDesktopHardwareFit(
+                                status = "optimal",
+                                recommendedQuant = "Q4_K_M",
+                                estimatedMemoryBytes = 22_000_000_000L,
+                                desktopHardwareLabel = "64 GB Mac",
+                            ),
+                        )
+                    ),
+                    openface = CloakOpenFaceProvenance(
+                        mirrorHost = "openface.co",
+                        revision = validRev,
+                        trustState = "verified_witness",
+                        verifiedWitnessCount = 3,
+                    ),
+                )
+            ),
+        )
+        assertTrue("Expected valid OpenFace response to pass redaction: ${valid.redactionViolations()}", valid.redactionViolations().isEmpty())
+
+        val badMirror = valid.copy(mirrorHost = "https://openface.co/evil")
+        assertTrue(badMirror.redactionViolations().isNotEmpty())
+
+        val badRepo = valid.copy(models = listOf(valid.models[0].copy(repoId = "../../etc/passwd")))
+        assertTrue(badRepo.redactionViolations().isNotEmpty())
+
+        val badRev = valid.copy(models = listOf(valid.models[0].copy(revision = "not-a-sha")))
+        assertTrue(badRev.redactionViolations().isNotEmpty())
+
+        val badDigest = valid.copy(models = listOf(valid.models[0].copy(manifestDigest = "0x$validDigest")))
+        assertTrue(badDigest.redactionViolations().isNotEmpty())
+
+        val badInclude = valid.copy(
+            models = listOf(
+                valid.models[0].copy(
+                    availableQuants = listOf(
+                        OpenFaceDiscoverQuantOption(quant = "Q4", includePattern = "/etc/passwd")
+                    )
+                )
+            )
+        )
+        assertTrue(badInclude.redactionViolations().isNotEmpty())
+    }
+
+    @Test
+    fun `discoverOpenFaceModels and stageOpenFaceModel enforce LOCAL_ONLY, HMAC, and deterministic 403_404_409`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        val previousPolicy = RegentsHttpFactory.getGlobalConnectionsPolicy()
+        try {
+            val bearer = "openface-bearer-secret"
+            val device = CloakPairedDevice(
+                deviceName = "Mac Studio",
+                endpointUrl = server.url("/").toString().trimEnd('/'),
+                fingerprint = "0123456789abcdef",
+                platform = "macos",
+                pairedAtEpochMs = 1L,
+            )
+            val client = CloakCompanionClient()
+            val validRev = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+            val validDigest = "0123456789abcdef".repeat(4)
+            val stageReq = OpenFaceStageRequest(
+                sourceHost = "openface.co",
+                repoId = "qwen/qwen3-32b-gguf",
+                revision = validRev,
+                manifestDigest = validDigest,
+                quant = "Q4_K_M",
+                includePattern = "*Q4_K_M*.gguf",
+            )
+
+            // 1. LOCAL_ONLY must fail closed WITHOUT sending any request to server
+            RegentsHttpFactory.setGlobalConnectionsPolicy(AllowedConnectionsPolicy.LOCAL_ONLY)
+            var discoverBlocked = false
+            try {
+                client.discoverOpenFaceModels(device, bearer, query = "qwen")
+            } catch (api: RegentsApiException) {
+                discoverBlocked = api.statusCode == 403 && api.errorCode == "local_only_blocked"
+            }
+            assertTrue("Expected discoverOpenFaceModels to block in LOCAL_ONLY mode", discoverBlocked)
+
+            var stageBlocked = false
+            try {
+                client.stageOpenFaceModel(device, bearer, stageReq)
+            } catch (api: RegentsApiException) {
+                stageBlocked = api.statusCode == 403 && api.errorCode == "local_only_blocked"
+            }
+            assertTrue("Expected stageOpenFaceModel to block in LOCAL_ONLY mode", stageBlocked)
+            assertEquals("No HTTP request may leave in LOCAL_ONLY mode", 0, server.requestCount)
+
+            // 2. CLOUD_ALLOWED: HMAC-verified discover 200 OK
+            RegentsHttpFactory.setGlobalConnectionsPolicy(AllowedConnectionsPolicy.CLOUD_ALLOWED)
+            val discoverBody = """
+                {
+                  "mirrorHost": "openface.co",
+                  "verifiedOnly": true,
+                  "desktopHardwareLabel": "Mac Studio · 64 GB",
+                  "desktopTorActive": true,
+                  "models": [
+                    {
+                      "id": "openface:qwen/qwen3-32b",
+                      "name": "Qwen 3 32B",
+                      "repoId": "qwen/qwen3-32b-gguf",
+                      "revision": "$validRev",
+                      "manifestDigest": "$validDigest",
+                      "installedOnDesktop": false,
+                      "recommendedQuant": "Q4_K_M",
+                      "availableQuants": [
+                        {"quant": "Q4_K_M", "includePattern": "*Q4_K_M*.gguf", "sizeBytes": 19800000000}
+                      ],
+                      "openface": {
+                        "mirrorHost": "openface.co",
+                        "revision": "$validRev",
+                        "trustState": "verified_witness",
+                        "verifiedWitnessCount": 3
+                      }
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val discoverSig = CloakCompanionClient.computeSignatureHeader(bearer, discoverBody.toByteArray(Charsets.UTF_8))
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("X-Cloak-Signature", discoverSig)
+                    .addHeader("X-Cloak-Device-Fingerprint", "0123456789abcdef")
+                    .body(discoverBody)
+                    .build()
+            )
+            val discovered = client.discoverOpenFaceModels(device, bearer, query = "qwen 3", verifiedOnly = true, limit = 20)
+            assertEquals("openface.co", discovered.mirrorHost)
+            assertTrue(discovered.desktopTorActive)
+            assertEquals(1, discovered.models.size)
+            val discoverHttpReq = server.takeRequest()
+            assertEquals("/v1/models/discover?source=openface&verified_only=true&limit=20&q=qwen+3", discoverHttpReq.target)
+
+            // 3. HMAC-verified stage 200 OK
+            val stageBody = """{"status":"staged_for_review","handoffId":"hf-123","message":"Staged for review on Mac Studio"}"""
+            val stageSig = CloakCompanionClient.computeSignatureHeader(bearer, stageBody.toByteArray(Charsets.UTF_8))
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("X-Cloak-Signature", stageSig)
+                    .body(stageBody)
+                    .build()
+            )
+            val staged = client.stageOpenFaceModel(device, bearer, stageReq)
+            assertEquals("staged_for_review", staged.normalizedStatus)
+            assertEquals("hf-123", staged.handoffId)
+            val stageHttpReq = server.takeRequest()
+            assertEquals("/v1/models/openface/stage", stageHttpReq.target)
+
+            // 4. Deterministic 409 listing_changed_rebrowse & 403 emergency_local_lock_active
+            server.enqueue(MockResponse.Builder().code(409).body("""{"error":"listing_changed_rebrowse"}""").build())
+            var err409: Throwable? = null
+            try {
+                client.stageOpenFaceModel(device, bearer, stageReq)
+            } catch (e: Throwable) {
+                err409 = e
+            }
+            assertTrue(err409 != null && CloakCompanionClient.isListingChangedRebrowse(err409))
+
+            server.enqueue(MockResponse.Builder().code(403).body("""{"error":"emergency_local_lock_active"}""").build())
+            var err403: Throwable? = null
+            try {
+                client.discoverOpenFaceModels(device, bearer)
+            } catch (e: Throwable) {
+                err403 = e
+            }
+            assertTrue(err403 != null && CloakCompanionClient.isEmergencyLocalLockActive(err403))
+
+            // 5. DevicePayload decodes capabilities array AND CSV string on confirmDeviceStatus
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body("""{"name":"Mac Studio","platform":"macos","capabilities":["openface-browse","approvals-v3"]}""")
+                    .build()
+            )
+            val updatedArray = client.confirmDeviceStatus(device, bearer)
+            assertEquals(listOf("openface-browse", "approvals-v3"), updatedArray.capabilities)
+
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body("""{"name":"Mac Studio","platform":"macos","capabilities":"openface-browse, darkbloom"}""")
+                    .build()
+            )
+            val updatedCsv = client.confirmDeviceStatus(device, bearer)
+            assertEquals(listOf("openface-browse", "darkbloom"), updatedCsv.capabilities)
+        } finally {
+            RegentsHttpFactory.setGlobalConnectionsPolicy(previousPolicy)
             server.close()
         }
     }

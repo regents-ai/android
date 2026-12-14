@@ -22,6 +22,9 @@ import com.regentslabs.mobile.core.model.CloakStreamEvent
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverResponse
+import com.regentslabs.mobile.core.model.OpenFaceStageRequest
+import com.regentslabs.mobile.core.model.OpenFaceStageResponse
 import com.regentslabs.mobile.core.qr.LanHostValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +37,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -45,6 +51,7 @@ import okhttp3.ResponseBody
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -143,10 +150,15 @@ class CloakCompanionClient(
         )
 
         @Serializable
-        data class DevicePayload(val name: String? = null, val platform: String? = null)
+        data class DevicePayload(
+            val name: String? = null,
+            val platform: String? = null,
+            val capabilities: JsonElement? = null,
+        )
         val decodedDevice = runCatching { json.decodeFromString<DevicePayload>(rawDevice) }.getOrNull()
         val resolvedName = decodedDevice?.name?.takeIf { it.isNotBlank() } ?: fallbackDeviceName
         val resolvedPlatform = CloakDesktopPlatform.parse(decodedDevice?.platform ?: platform)?.wire ?: "unknown"
+        val resolvedCapabilities = decodeCapabilitiesElement(decodedDevice?.capabilities)
 
         val now = System.currentTimeMillis()
         val device = CloakPairedDevice(
@@ -157,6 +169,7 @@ class CloakCompanionClient(
             platform = resolvedPlatform,
             fingerprint = fingerprint,
             confirmed = (statusCode == 200),
+            capabilities = resolvedCapabilities,
             pairedAtEpochMs = now,
             lastSeenEpochMs = now,
             activeTransport = transport,
@@ -173,15 +186,22 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             requireHmacSignature = false,
             allowAccepted202 = true,
+            expectedFingerprint = device.fingerprint,
         )
         @Serializable
-        data class DevicePayload(val name: String? = null, val platform: String? = null)
+        data class DevicePayload(
+            val name: String? = null,
+            val platform: String? = null,
+            val capabilities: JsonElement? = null,
+        )
         val decoded = runCatching { json.decodeFromString<DevicePayload>(raw) }.getOrNull()
         val resolvedPlatform = CloakDesktopPlatform.parse(decoded?.platform)?.wire ?: device.platform
+        val resolvedCapabilities = decodeCapabilitiesElement(decoded?.capabilities).ifEmpty { device.capabilities }
         return device.copy(
             deviceName = decoded?.name?.takeIf { it.isNotBlank() } ?: device.deviceName,
             platform = resolvedPlatform,
             confirmed = (statusCode == 200),
+            capabilities = resolvedCapabilities,
             activeTransport = transport,
             lastSeenEpochMs = System.currentTimeMillis(),
         )
@@ -307,6 +327,7 @@ class CloakCompanionClient(
             bearerToken = bearerToken,
             bodyJson = bodyJson,
             requireHmacSignature = true,
+            expectedFingerprint = device.fingerprint,
         )
         val status = json.decodeFromString<CloakRemoteControlStatus>(raw)
         val violations = status.redactionViolations()
@@ -428,6 +449,95 @@ class CloakCompanionClient(
                 .thenByDescending { it.loaded }
                 .thenBy { it.name.lowercase(Locale.US) }
         )
+    }
+
+    /**
+     * Phase 2C: Desktop-proxied OpenFace discovery (`GET /v1/models/discover?source=openface&...`).
+     * Fail-closed when Android is in `LOCAL_ONLY` mode; requires HMAC-SHA256 verification and
+     * redaction validation on every returned model and provenance entry.
+     */
+    suspend fun discoverOpenFaceModels(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        query: String = "",
+        verifiedOnly: Boolean = true,
+        limit: Int = 25,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): OpenFaceDiscoverResponse {
+        if (RegentsHttpFactory.getGlobalConnectionsPolicy() == AllowedConnectionsPolicy.LOCAL_ONLY) {
+            throw RegentsApiException(
+                statusCode = 403,
+                message = OPENFACE_LOCAL_ONLY_BLOCKED_MESSAGE,
+                errorCode = "local_only_blocked",
+            )
+        }
+        val clampedLimit = limit.coerceIn(1, 40)
+        val trimmedQuery = query.trim().take(120)
+        val path = buildString {
+            append("/v1/models/discover?source=openface&verified_only=")
+            append(if (verifiedOnly) "true" else "false")
+            append("&limit=")
+            append(clampedLimit)
+            if (trimmedQuery.isNotEmpty()) {
+                append("&q=")
+                append(URLEncoder.encode(trimmedQuery, Charsets.UTF_8.name()))
+            }
+        }
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = path,
+            method = "GET",
+            bearerToken = bearerToken,
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 20_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val response = json.decodeFromString<OpenFaceDiscoverResponse>(raw)
+        val violations = response.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in OpenFace discovery response: ${violations.first()}")
+        }
+        return response
+    }
+
+    /**
+     * Phase 2C: Review-first staging on paired Cloak Desktop (`POST /v1/models/openface/stage`).
+     * Never initiates a direct phone download; stages a review card on the paired desktop only.
+     * Fail-closed when Android is in `LOCAL_ONLY` mode.
+     */
+    suspend fun stageOpenFaceModel(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        request: OpenFaceStageRequest,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): OpenFaceStageResponse {
+        if (RegentsHttpFactory.getGlobalConnectionsPolicy() == AllowedConnectionsPolicy.LOCAL_ONLY) {
+            throw RegentsApiException(
+                statusCode = 403,
+                message = OPENFACE_STAGE_LOCAL_ONLY_BLOCKED_MESSAGE,
+                errorCode = "local_only_blocked",
+            )
+        }
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/models/openface/stage",
+            method = "POST",
+            bearerToken = bearerToken,
+            bodyJson = RegentsJson.omitNulls.encodeToString(request),
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 20_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val response = json.decodeFromString<OpenFaceStageResponse>(raw)
+        val violations = response.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in OpenFace stage response: ${violations.first()}")
+        }
+        return response
     }
 
     suspend fun sendChatTurn(
@@ -1004,12 +1114,43 @@ class CloakCompanionClient(
 
         const val POLICY_EPOCH_DRIFT_MESSAGE =
             "Desktop security settings changed — refresh to review the latest request"
+        const val OPENFACE_LOCAL_ONLY_BLOCKED_MESSAGE =
+            "OpenFace discovery is blocked while Android is in Local-Only mode."
+        const val OPENFACE_STAGE_LOCAL_ONLY_BLOCKED_MESSAGE =
+            "Staging OpenFace models is blocked while Android is in Local-Only mode."
+
+        internal fun decodeCapabilitiesElement(element: JsonElement?): List<String> = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .distinct()
+            is JsonPrimitive -> element.contentOrNull.orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            else -> emptyList()
+        }
 
         fun isPolicyEpochDrift(error: Throwable): Boolean {
             val api = error as? RegentsApiException ?: return false
             if (api.statusCode != 409) return false
             return api.errorCode.equals("policy_epoch_drift", ignoreCase = true) ||
                 api.body?.contains("policy_epoch_drift", ignoreCase = true) == true
+        }
+
+        fun isListingChangedRebrowse(error: Throwable): Boolean {
+            val api = error as? RegentsApiException ?: return false
+            if (api.statusCode != 409) return false
+            return api.errorCode.equals("listing_changed_rebrowse", ignoreCase = true) ||
+                api.body?.contains("listing_changed_rebrowse", ignoreCase = true) == true
+        }
+
+        fun isEmergencyLocalLockActive(error: Throwable): Boolean {
+            val api = error as? RegentsApiException ?: return false
+            if (api.statusCode != 403) return false
+            return api.errorCode.equals("emergency_local_lock_active", ignoreCase = true) ||
+                api.errorCode.equals("blocked_local_lock", ignoreCase = true) ||
+                api.body?.contains("local_lock", ignoreCase = true) == true ||
+                api.body?.contains("localOnly", ignoreCase = true) == true
         }
 
         fun isInvitationUnavailable(error: Throwable): Boolean {

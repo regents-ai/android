@@ -434,6 +434,7 @@ class RegentsAppViewModel(
 
     fun openModal(modal: ActiveModalSheet) = routerStore.openModal(modal)
     fun dismissModal() = routerStore.dismissModal()
+    fun postSnackbar(message: String) = host.postSnackbar(message)
     fun clearSnackbar() = routerStore.clearSnackbar()
     fun setSelectedTab(index: Int) = routerStore.setSelectedTab(index)
     fun openExternalUrl(url: String) = routerStore.openExternalUrl(url)
@@ -511,6 +512,12 @@ class RegentsAppViewModel(
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
     fun refreshCloakModels() = cloakStore.refreshCloakModels()
     fun selectCloakMeshModel(modelId: String?) = cloakStore.selectCloakMeshModel(modelId)
+    fun discoverOpenFaceModels(query: String = "", verifiedOnly: Boolean = true) =
+        cloakStore.discoverOpenFaceModels(query = query, verifiedOnly = verifiedOnly)
+    fun stageOpenFaceModel(
+        model: com.regentslabs.mobile.core.model.OpenFaceDiscoverModel,
+        quantOption: com.regentslabs.mobile.core.model.OpenFaceDiscoverQuantOption? = null,
+    ) = cloakStore.stageOpenFaceModel(model = model, quantOption = quantOption)
     fun setCloakAppsPaused(paused: Boolean) = cloakStore.setCloakAppsPaused(paused)
     fun setCloakEarnServing(provider: String, start: Boolean) = cloakStore.setCloakEarnServing(provider, start)
     fun lockCloakDesktopToLocalOnly() = cloakStore.lockCloakDesktopToLocalOnly()

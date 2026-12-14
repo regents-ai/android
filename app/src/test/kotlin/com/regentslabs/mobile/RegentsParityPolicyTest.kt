@@ -2,11 +2,15 @@ package com.regentslabs.mobile
 
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.CloakBonjourTxtRecord
 import com.regentslabs.mobile.core.model.CloakDesktopHardwareFit
 import com.regentslabs.mobile.core.model.CloakMeshModel
 import com.regentslabs.mobile.core.model.CloakOpenFaceProvenance
+import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState
 import com.regentslabs.mobile.core.model.CloakRemoteControlStatus
+import com.regentslabs.mobile.data.local.RegentsPreferences
+import com.regentslabs.mobile.data.network.DiscoveredCloakService
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.HybridCascadeInput
 import com.regentslabs.mobile.core.model.HybridInferenceCascade
@@ -616,5 +620,75 @@ class RegentsParityPolicyTest {
             ),
         )
         assertTrue(lockedByControlStatus.isCloakLockedToLocalOnly)
+    }
+
+    @Test
+    fun `RegentsUiState merges desktop capabilities across control status, paired device, and fingerprint-matched NSD`() {
+        val pairedConfirmed = CloakPairedDevice(
+            deviceName = "Mac Studio",
+            endpointUrl = "http://192.168.1.50:8742",
+            fingerprint = "0123456789abcdef",
+            confirmed = true,
+            capabilities = listOf("approvals-v3"),
+            pairedAtEpochMs = 1L,
+        )
+        // Unconfirmed paired device must NEVER enable OpenFace browse
+        val unconfirmedState = RegentsUiState(
+            preferences = RegentsPreferences(pairedCloakDevice = pairedConfirmed.copy(confirmed = false, capabilities = listOf("openface-browse"))),
+        )
+        assertFalse(unconfirmedState.supportsOpenFaceBrowse)
+
+        // Confirmed without openface-browse capability -> false
+        val withoutCap = RegentsUiState(
+            preferences = RegentsPreferences(pairedCloakDevice = pairedConfirmed),
+        )
+        assertFalse(withoutCap.supportsOpenFaceBrowse)
+        assertEquals(setOf("approvals-v3"), withoutCap.cloakCapabilities)
+
+        // Control status advertising openface-browse -> true
+        val viaControlStatus = withoutCap.copy(
+            cloakControlStatus = CloakRemoteControlStatus(
+                securityProfile = "privateCloud",
+                capabilities = listOf("OpenFace-Browse", "agent-home"),
+            ),
+        )
+        assertTrue(viaControlStatus.supportsOpenFaceBrowse)
+        assertTrue("agent-home" in viaControlStatus.cloakCapabilities)
+
+        // NSD TXT with mismatched fingerprint must NOT leak capabilities into paired device
+        val mismatchedNsd = withoutCap.copy(
+            discoveredCloakServices = listOf(
+                DiscoveredCloakService(
+                    serviceName = "Other Mac",
+                    host = "192.168.1.99",
+                    port = 8742,
+                    endpointUrl = "http://192.168.1.99:8742",
+                    txt = CloakBonjourTxtRecord(
+                        deviceName = "Other Mac",
+                        fingerprint = "fedcba9876543210",
+                        capabilities = setOf("openface-browse"),
+                    ),
+                )
+            ),
+        )
+        assertFalse(mismatchedNsd.supportsOpenFaceBrowse)
+
+        // NSD TXT with matching fingerprint enables OpenFace browse cleanly
+        val matchedNsd = withoutCap.copy(
+            discoveredCloakServices = listOf(
+                DiscoveredCloakService(
+                    serviceName = "Mac Studio",
+                    host = "192.168.1.50",
+                    port = 8742,
+                    endpointUrl = "http://192.168.1.50:8742",
+                    txt = CloakBonjourTxtRecord(
+                        deviceName = "Mac Studio",
+                        fingerprint = "0123456789ABCDEF",
+                        capabilities = setOf("openface-browse"),
+                    ),
+                )
+            ),
+        )
+        assertTrue(matchedNsd.supportsOpenFaceBrowse)
     }
 }

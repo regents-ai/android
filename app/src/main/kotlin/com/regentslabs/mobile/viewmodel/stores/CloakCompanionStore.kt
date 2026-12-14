@@ -15,7 +15,11 @@ import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverModel
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverQuantOption
+import com.regentslabs.mobile.core.model.OpenFaceStageRequest
 import com.regentslabs.mobile.core.network.CloakCompanionClient
+import com.regentslabs.mobile.core.network.RegentsApiException
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.data.security.BiometricGate
 import com.regentslabs.mobile.data.security.SecureVaultStore
@@ -38,6 +42,7 @@ class CloakCompanionStore(
     private val pairingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var confirmationPollJob: kotlinx.coroutines.Job? = null
+    private var openFaceDiscoverJob: kotlinx.coroutines.Job? = null
 
     private fun formatLockedOrError(device: CloakPairedDevice, err: Throwable, fallback: String): String =
         if (host.state.isCloakLockedToLocalOnly && CloakCompanionClient.isConnectivityFailure(err)) {
@@ -240,8 +245,219 @@ class CloakCompanionStore(
             )
         }
         val resolved = status.resolvedPlatform.wire
-        if (resolved != "unknown" && currentPaired.platform != resolved) {
-            host.container.preferencesRepository.setPairedCloakDevice(currentPaired.copy(platform = resolved))
+        val nextPlatform = if (resolved != "unknown") resolved else currentPaired.platform
+        val nextCaps = status.capabilities.ifEmpty { currentPaired.capabilities }
+        if (nextPlatform != currentPaired.platform || nextCaps != currentPaired.capabilities) {
+            host.container.preferencesRepository.setPairedCloakDevice(
+                currentPaired.copy(platform = nextPlatform, capabilities = nextCaps)
+            )
+        }
+    }
+
+    fun discoverOpenFaceModels(query: String = "", verifiedOnly: Boolean = true) {
+        val device = host.state.preferences.pairedCloakDevice
+        if (device == null || !device.confirmed) {
+            host.updateState {
+                it.copy(
+                    openFaceDiscoverLoading = false,
+                    openFaceDiscoverError = "Pair and confirm Cloak Desktop first to browse OpenFace.",
+                )
+            }
+            return
+        }
+        if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
+            host.updateState {
+                it.copy(
+                    openFaceDiscoverLoading = false,
+                    openFaceDiscoverUnsupported = false,
+                    openFaceDiscoverError = CloakCompanionClient.OPENFACE_LOCAL_ONLY_BLOCKED_MESSAGE,
+                )
+            }
+            return
+        }
+        openFaceDiscoverJob?.cancel()
+        val gen = pairingGeneration.get()
+        openFaceDiscoverJob = host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+            if (token.isNullOrBlank()) {
+                host.updateState {
+                    it.copy(
+                        openFaceDiscoverLoading = false,
+                        openFaceDiscoverError = "Cloak Desktop session token missing — re-pair Cloak Desktop.",
+                    )
+                }
+                return@launch
+            }
+            host.updateState {
+                it.copy(
+                    openFaceDiscoverLoading = true,
+                    openFaceDiscoverError = null,
+                    openFaceDiscoverUnsupported = false,
+                    openFaceNeedsRebrowse = false,
+                )
+            }
+            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+            runCatching {
+                host.container.cloakClient.discoverOpenFaceModels(
+                    device = device,
+                    bearerToken = token,
+                    query = query,
+                    verifiedOnly = verifiedOnly,
+                    allowTailscale = allowTailscale,
+                )
+            }.onSuccess { response ->
+                if (pairingGeneration.get() != gen) return@launch
+                host.updateState {
+                    it.copy(
+                        openFaceDiscoverResponse = response,
+                        openFaceDiscoverLoading = false,
+                        openFaceDiscoverError = null,
+                        openFaceDiscoverUnsupported = false,
+                        openFaceNeedsRebrowse = false,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                if (pairingGeneration.get() != gen) return@launch
+                val apiErr = err as? RegentsApiException
+                val unsupported = apiErr?.statusCode == 404
+                val errorMessage = when {
+                    unsupported -> "Update Cloak Desktop to browse OpenFace models from Android."
+                    CloakCompanionClient.isEmergencyLocalLockActive(err) ->
+                        "${device.deviceName} is Locked to Local Only — switch Security Profile on desktop to browse OpenFace."
+                    apiErr?.errorCode == "local_only_blocked" ->
+                        CloakCompanionClient.OPENFACE_LOCAL_ONLY_BLOCKED_MESSAGE
+                    else -> formatLockedOrError(
+                        device,
+                        err,
+                        "Could not browse OpenFace via ${device.deviceName}: ${err.message ?: "unreachable"}",
+                    )
+                }
+                host.updateState {
+                    it.copy(
+                        openFaceDiscoverLoading = false,
+                        openFaceDiscoverUnsupported = unsupported,
+                        openFaceDiscoverError = errorMessage,
+                    )
+                }
+            }
+        }
+    }
+
+    fun stageOpenFaceModel(
+        model: OpenFaceDiscoverModel,
+        quantOption: OpenFaceDiscoverQuantOption? = null,
+    ) {
+        val device = host.state.preferences.pairedCloakDevice
+        if (device == null || !device.confirmed) {
+            host.postSnackbar("Pair and confirm Cloak Desktop first.")
+            return
+        }
+        if (model.id in host.state.openFaceStagingModelIds) return
+        if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
+            host.postSnackbar(CloakCompanionClient.OPENFACE_STAGE_LOCAL_ONLY_BLOCKED_MESSAGE)
+            return
+        }
+        val gen = pairingGeneration.get()
+        host.scope.launch {
+            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
+            if (token.isNullOrBlank()) {
+                host.postSnackbar("Cloak Desktop session token missing — re-pair Cloak Desktop.")
+                return@launch
+            }
+            host.updateState { it.copy(openFaceStagingModelIds = it.openFaceStagingModelIds + model.id) }
+            try {
+                val mirrorHost = host.state.openFaceDiscoverResponse?.mirrorHost
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: model.openface.mirrorHost.trim().ifEmpty { "openface.co" }
+                val request = OpenFaceStageRequest(
+                    sourceHost = mirrorHost,
+                    repoId = model.repoId,
+                    revision = model.revision,
+                    manifestDigest = model.manifestDigest,
+                    quant = quantOption?.quant ?: model.recommendedQuant,
+                    includePattern = quantOption?.includePattern,
+                )
+                val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+                runCatching {
+                    host.container.cloakClient.stageOpenFaceModel(
+                        device = device,
+                        bearerToken = token,
+                        request = request,
+                        allowTailscale = allowTailscale,
+                    )
+                }.onSuccess { response ->
+                    if (pairingGeneration.get() != gen) return@launch
+                    when (response.normalizedStatus) {
+                        "staged_for_review" -> {
+                            val msg = response.message?.takeIf { it.isNotBlank() }
+                                ?: "Staged on ${device.deviceName} — open Cloak Desktop to review & download."
+                            host.updateState {
+                                it.copy(
+                                    openFaceStagedMessages = it.openFaceStagedMessages + (model.id to msg),
+                                    openFaceNeedsRebrowse = false,
+                                )
+                            }
+                            host.postSnackbar(msg)
+                        }
+                        "already_installed" -> {
+                            val msg = response.message?.takeIf { it.isNotBlank() }
+                                ?: "Already installed on ${device.deviceName}."
+                            host.updateState {
+                                it.copy(openFaceStagedMessages = it.openFaceStagedMessages + (model.id to msg))
+                            }
+                            host.postSnackbar(msg)
+                        }
+                        "listing_changed_rebrowse" -> {
+                            host.updateState { it.copy(openFaceNeedsRebrowse = true) }
+                            host.postSnackbar(
+                                response.message?.takeIf { it.isNotBlank() }
+                                    ?: "Listing changed on OpenFace — refresh to stage the latest revision."
+                            )
+                        }
+                        "blocked_local_lock" -> {
+                            host.postSnackbar(
+                                response.message?.takeIf { it.isNotBlank() }
+                                    ?: "${device.deviceName} is Locked to Local Only — switch Security Profile on desktop first."
+                            )
+                        }
+                        else -> {
+                            host.postSnackbar(
+                                response.message?.takeIf { it.isNotBlank() }
+                                    ?: "Cloak Desktop declined staging (${response.status})."
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    if (pairingGeneration.get() != gen) return@launch
+                    when {
+                        CloakCompanionClient.isListingChangedRebrowse(err) -> {
+                            host.updateState { it.copy(openFaceNeedsRebrowse = true) }
+                            host.postSnackbar("Listing changed on OpenFace — refresh to stage the latest revision.")
+                        }
+                        CloakCompanionClient.isEmergencyLocalLockActive(err) -> {
+                            host.postSnackbar("${device.deviceName} is Locked to Local Only — switch Security Profile on desktop first.")
+                        }
+                        (err as? RegentsApiException)?.statusCode == 404 -> {
+                            host.updateState { it.copy(openFaceDiscoverUnsupported = true) }
+                            host.postSnackbar("Update Cloak Desktop to stage OpenFace models remotely.")
+                        }
+                        else -> {
+                            host.postSnackbar(
+                                formatLockedOrError(
+                                    device,
+                                    err,
+                                    "Could not stage on ${device.deviceName}: ${err.message ?: "error"}",
+                                )
+                            )
+                        }
+                    }
+                }
+            } finally {
+                host.updateState { it.copy(openFaceStagingModelIds = it.openFaceStagingModelIds - model.id) }
+            }
         }
     }
 
@@ -620,6 +836,20 @@ class CloakCompanionStore(
             host.postSnackbar(approval.safetyBlockReason ?: "Blocked by Pillar 3 private-money safety guardrail.")
             return
         }
+        val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Regents Android" }
+        // Fail-closed ApprovalBindingV3 validation BEFORE invoking biometrics so malformed v3
+        // approvals never prompt the user or trigger signing.
+        val preValidatedBindingV3 = if (approval.isBindingV3) {
+            approval.toApprovalBindingV3(approvingDeviceId = deviceLabel) ?: run {
+                host.postSnackbar(
+                    approval.bindingV3ValidationError
+                        ?: "Blocked: approval is missing required ApprovalBindingV3 verification fields — refresh from desktop."
+                )
+                return
+            }
+        } else {
+            null
+        }
         host.scope.launch {
             host.beginAction()
             try {
@@ -654,13 +884,8 @@ class CloakCompanionStore(
                     return@launch
                 }
                 val decisionStr = if (approved) "approved" else "rejected"
-                val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Regents Android" }
                 val decisionBody = if (approval.isBindingV3) {
-                    val binding = approval.toApprovalBindingV3(approvingDeviceId = deviceLabel)
-                    if (binding == null) {
-                        host.postSnackbar("Blocked: approval is missing required ApprovalBindingV3 verification fields — refresh from desktop.")
-                        return@launch
-                    }
+                    val binding = preValidatedBindingV3 ?: return@launch
                     val deviceSignature = host.container.secureVaultStore.signCloakApprovalBindingV3(
                         binding = binding,
                         decision = decisionStr,
@@ -743,6 +968,8 @@ class CloakCompanionStore(
         refreshJob = null
         confirmationPollJob?.cancel()
         confirmationPollJob = null
+        openFaceDiscoverJob?.cancel()
+        openFaceDiscoverJob = null
         host.scope.launch {
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
             if (token != null) runCatching { host.container.cloakClient.unpairDevice(device, token) }
@@ -755,6 +982,13 @@ class CloakCompanionStore(
                     cloakLockdownState = null,
                     cloakLockdownNote = null,
                     cloakMeshModels = emptyList(),
+                    openFaceDiscoverResponse = null,
+                    openFaceDiscoverLoading = false,
+                    openFaceDiscoverError = null,
+                    openFaceDiscoverUnsupported = false,
+                    openFaceStagingModelIds = emptySet(),
+                    openFaceStagedMessages = emptyMap(),
+                    openFaceNeedsRebrowse = false,
                     availableModels = it.availableModels.filter { m ->
                         m.route != InferenceRoute.CLOAK_DESKTOP || m.id == DefaultModels.CLOAK_DESKTOP_DEFAULT_ID
                     },

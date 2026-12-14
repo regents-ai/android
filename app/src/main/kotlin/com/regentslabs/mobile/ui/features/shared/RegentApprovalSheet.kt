@@ -3,17 +3,24 @@ package com.regentslabs.mobile.ui.features.shared
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -21,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRemoteApprovalKind
@@ -162,14 +171,126 @@ fun RegentApprovalSheet(
                         val safetyBlock = approval.safetyBlockReason
                         val canApprove = !expired && safetyBlock == null
                         ApprovalHeaderRow(
-                            eyebrow = if (approval.isPrivateMoneyRail) "Private Money Co-Sign" else "Cloak Desktop Remote Approval",
-                            accent = if (safetyBlock != null) RegentColors.Error else if (approval.isPrivateMoneyRail) chapter.key else RegentColors.Warning,
+                            eyebrow = when {
+                                approval.isPrivateMoneyRail -> "Private Money Co-Sign"
+                                approval.isClearSignWalletAction -> "ERC-7730 Wallet Clear-Sign"
+                                approval.resolvedKind == CloakRemoteApprovalKind.AGENT_HOME_PROPOSAL -> "Agent Home Proposal"
+                                else -> "Cloak Desktop Remote Approval"
+                            },
+                            accent = if (safetyBlock != null) RegentColors.Error else if (approval.isPrivateMoneyRail || approval.isClearSignWalletAction) chapter.key else RegentColors.Warning,
                             remainingSeconds = remainingSeconds,
                             expired = expired,
                         )
                         Text(text = approval.title, style = RegentType.Title)
                         if (approval.effectiveDetail.isNotBlank()) {
                             Text(text = approval.effectiveDetail, style = RegentType.Body, color = RegentColors.TextMuted)
+                        }
+
+                        approval.clearSignMetadata?.let { cs ->
+                            RegentCard(
+                                containerColor = RegentColors.Bg,
+                                borderColor = if (cs.requiresExplicitRiskAck) RegentColors.Warning.copy(alpha = 0.55f) else RegentColors.Border,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RegentSectionEyebrow(
+                                        text = "Clear-Sign Intent",
+                                        accent = if (cs.requiresExplicitRiskAck) RegentColors.Warning else chapter.key,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    cs.protocolName?.trim()?.takeIf { it.isNotEmpty() }?.let { proto ->
+                                        RegentStatusPill(
+                                            label = proto,
+                                            color = chapter.key,
+                                            leadingIcon = Icons.Rounded.VerifiedUser,
+                                        )
+                                    }
+                                }
+                                if (cs.intentLabel.isNotBlank()) {
+                                    Text(text = cs.intentLabel, style = RegentType.SemiBold)
+                                }
+                                if (cs.isUnlimitedApproval || cs.isUpgradeableProxy) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        if (cs.isUnlimitedApproval) {
+                                            RegentStatusPill(
+                                                label = "Unlimited approval",
+                                                color = RegentColors.Error,
+                                                leadingIcon = Icons.Rounded.WarningAmber,
+                                            )
+                                        }
+                                        if (cs.isUpgradeableProxy) {
+                                            RegentStatusPill(
+                                                label = "Upgradeable proxy",
+                                                color = RegentColors.Warning,
+                                                leadingIcon = Icons.Rounded.WarningAmber,
+                                            )
+                                        }
+                                    }
+                                }
+                                cs.contractAddress?.trim()?.takeIf { it.isNotEmpty() }?.let { addr ->
+                                    RegentMetricRow(
+                                        label = "Contract",
+                                        value = EvmAddress.parse(addr)?.shortened ?: addr,
+                                        mono = true,
+                                    )
+                                }
+                                cs.chainId?.let { cid ->
+                                    RegentMetricRow("Chain ID", cid.toString(), mono = true)
+                                }
+                                cs.zodiacDailyCapSummary?.trim()?.takeIf { it.isNotEmpty() }?.let { cap ->
+                                    RegentMetricRow("Daily cap", cap, mono = true)
+                                }
+                                cs.fields.forEach { field ->
+                                    if (field.label.isNotBlank() && field.value.isNotBlank()) {
+                                        RegentMetricRow(label = field.label, value = field.value, mono = true)
+                                    }
+                                }
+                                cs.shortGuardHash?.let { guard ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Clear-sign guard", guard, mono = true)
+                                    }
+                                }
+                                if (cs.warnings.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    cs.warnings.forEach { warn ->
+                                        if (warn.isNotBlank()) {
+                                            Text(
+                                                text = "Warning: $warn",
+                                                style = RegentType.Caption,
+                                                color = RegentColors.Warning,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        approval.agentHomeMetadata?.let { ah ->
+                            RegentCard(containerColor = RegentColors.Bg) {
+                                RegentSectionEyebrow(text = "Agent Home Proposal", accent = chapter.key)
+                                ah.packName?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                    RegentMetricRow("Pack", it)
+                                }
+                                ah.proposingAgent?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                    RegentMetricRow("From agent", it)
+                                }
+                                ah.targetAgent?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                                    RegentMetricRow("Target agent", it)
+                                }
+                                ah.fileCount?.let { count ->
+                                    RegentMetricRow("Files", count.toString(), mono = true)
+                                }
+                                ah.excerpt?.trim()?.takeIf { it.isNotEmpty() }?.let { excerpt ->
+                                    Text(text = excerpt, style = RegentType.Caption, color = RegentColors.TextMuted)
+                                }
+                            }
                         }
 
                         if (approval.isPrivateMoneyRail || approval.privacyMetadata != null) {
@@ -250,6 +371,30 @@ fun RegentApprovalSheet(
                             }
                             if (approval.challengeNonce.isNotBlank()) {
                                 RegentMetricRow("Challenge Nonce", approval.challengeNonce.take(14), mono = true)
+                            }
+                            if (approval.isBindingV3) {
+                                RegentMetricRow(
+                                    label = "Binding Proof",
+                                    value = "ApprovalBindingV3 (JCS)",
+                                    valueColor = if (approval.bindingV3ValidationError == null) RegentColors.Success else RegentColors.Error,
+                                    mono = true,
+                                )
+                                approval.stage?.trim()?.takeIf { it.isNotEmpty() }?.let { stg ->
+                                    RegentMetricRow("Stage", stg, mono = true)
+                                }
+                                approval.policyEpoch?.let { epoch ->
+                                    RegentMetricRow("Policy Epoch", "#$epoch", mono = true)
+                                }
+                                approval.shortArtifactSha256?.let { sha ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Artifact SHA-256", sha, mono = true)
+                                    }
+                                }
+                                approval.shortPostureHash?.let { posture ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Posture Hash", posture, mono = true)
+                                    }
+                                }
                             }
                         }
 

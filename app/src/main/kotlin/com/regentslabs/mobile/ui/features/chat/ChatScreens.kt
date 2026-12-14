@@ -1281,6 +1281,9 @@ fun ModelPickerSheet(
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
     cloakMeshModels: List<CloakMeshModel> = emptyList(),
+    supportsOpenFaceBrowse: Boolean = false,
+    onInspectMeshModel: (CloakMeshModel) -> Unit = {},
+    onOpenOpenFaceBrowse: () -> Unit = {},
 ) {
     val chapter = LocalRegentChapter.current
     val grouped = remember(models) { models.groupBy { it.route } }
@@ -1347,6 +1350,15 @@ fun ModelPickerSheet(
                                 RegentStatusPill(label = badge, color = RegentColors.TextMuted)
                             }
                         }
+                        if (route == InferenceRoute.CLOAK_DESKTOP && supportsOpenFaceBrowse) {
+                            Spacer(Modifier.height(8.dp))
+                            RegentSecondaryButton(
+                                text = "Browse OpenFace on ${pairedCloak?.deviceName ?: "Desktop"}",
+                                icon = Icons.Rounded.Public,
+                                onClick = onOpenOpenFaceBrowse,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     items(routeModels, key = { "${it.route}_${it.id}" }) { model ->
@@ -1359,7 +1371,30 @@ fun ModelPickerSheet(
                             borderColor = if (isSelected) chapter.key.copy(alpha = 0.5f) else RegentColors.Border,
                             onClick = { onSelect(model.route, model.id); onDismiss() },
                         ) {
-                            Text(text = model.displayName, style = RegentType.SemiBold.copy(textDirection = TextDirection.Content))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = model.displayName,
+                                    style = RegentType.SemiBold.copy(textDirection = TextDirection.Content),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (meshModel != null) {
+                                    IconButton(
+                                        onClick = { onInspectMeshModel(meshModel) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = "Inspect ${model.displayName} provenance and desktop fit",
+                                            tint = RegentColors.TextMuted,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
                             FlowRow(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1476,6 +1511,8 @@ fun CloakControlDeckSheet(
     onSyncGuardian: () -> Unit,
     onRefreshModels: () -> Unit = {},
     onSelectMeshModel: (String?) -> Unit = {},
+    supportsOpenFaceBrowse: Boolean = false,
+    onOpenOpenFaceBrowse: () -> Unit = {},
     onToggleAppsPaused: (Boolean) -> Unit,
     onToggleEarnServing: (provider: String, start: Boolean) -> Unit,
     onLockLocalOnly: () -> Unit,
@@ -1622,6 +1659,15 @@ fun CloakControlDeckSheet(
                                     )
                                 }
                             }
+                        }
+                        if (supportsOpenFaceBrowse) {
+                            Spacer(Modifier.height(10.dp))
+                            RegentSecondaryButton(
+                                text = "Browse OpenFace on ${pairedDevice.deviceName}",
+                                icon = Icons.Rounded.Public,
+                                onClick = onOpenOpenFaceBrowse,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }

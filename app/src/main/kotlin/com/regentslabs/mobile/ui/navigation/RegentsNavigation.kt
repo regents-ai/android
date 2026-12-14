@@ -130,8 +130,10 @@ import com.regentslabs.mobile.ui.features.auth.RegentsAccountDetailSheet
 import com.regentslabs.mobile.ui.features.auth.SignInSheet
 import com.regentslabs.mobile.ui.features.chat.ChatTabScreen
 import com.regentslabs.mobile.ui.features.chat.CloakControlDeckSheet
+import com.regentslabs.mobile.ui.features.chat.CloakMeshModelDetailSheet
 import com.regentslabs.mobile.ui.features.chat.InferenceInspectorSheet
 import com.regentslabs.mobile.ui.features.chat.ModelPickerSheet
+import com.regentslabs.mobile.ui.features.chat.OpenFaceDesktopBrowseSheet
 import com.regentslabs.mobile.ui.features.chat.PreSendCloudReviewSheet
 import com.regentslabs.mobile.ui.features.chat.SamplingControlsSheet
 import com.regentslabs.mobile.ui.features.chat.SentCloudReceiptSheet
@@ -953,11 +955,45 @@ fun RegentsRootApp(
                         pairedCloak = state.preferences.pairedCloakDevice,
                         telemetry = tel,
                         veniceConfigured = state.veniceKeySaved,
+                        supportsOpenFaceBrowse = state.supportsOpenFaceBrowse,
                         onSelect = viewModel::setActiveRouteAndModel,
+                        onInspectMeshModel = { meshModel ->
+                            viewModel.openModal(ActiveModalSheet.CloakMeshModelDetail(meshModel))
+                        },
+                        onOpenOpenFaceBrowse = {
+                            viewModel.openModal(ActiveModalSheet.OpenFaceDesktopBrowse)
+                        },
                         onOpenHelp = { openHelpFor(RegentHelpTopic.MODEL_PICKER) },
                         onDismiss = viewModel::dismissModal,
                     )
                 }
+
+                is ActiveModalSheet.CloakMeshModelDetail -> CloakMeshModelDetailSheet(
+                    model = modal.model,
+                    pairedCloak = state.preferences.pairedCloakDevice,
+                    isSelected = state.preferences.activeRoute == InferenceRoute.CLOAK_DESKTOP &&
+                        state.preferences.activeModelId == modal.model.id,
+                    onSelectModel = viewModel::selectCloakMeshModel,
+                    onCopyValue = { label, _ -> viewModel.postSnackbar("Copied $label") },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.MODEL_PICKER) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
+                ActiveModalSheet.OpenFaceDesktopBrowse -> OpenFaceDesktopBrowseSheet(
+                    pairedCloak = state.preferences.pairedCloakDevice,
+                    connectionsPolicy = state.preferences.privacyState.allowedConnectionsPolicy,
+                    discoverResponse = state.openFaceDiscoverResponse,
+                    isLoading = state.openFaceDiscoverLoading,
+                    errorMessage = state.openFaceDiscoverError,
+                    isUnsupported = state.openFaceDiscoverUnsupported,
+                    needsRebrowse = state.openFaceNeedsRebrowse,
+                    stagingModelIds = state.openFaceStagingModelIds,
+                    stagedMessages = state.openFaceStagedMessages,
+                    onSearch = viewModel::discoverOpenFaceModels,
+                    onStageModel = viewModel::stageOpenFaceModel,
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.MODEL_PICKER) },
+                    onDismiss = viewModel::dismissModal,
+                )
 
                 ActiveModalSheet.SamplingControls -> SamplingControlsSheet(
                     parameters = state.preferences.inferenceParameters,
@@ -1022,6 +1058,10 @@ fun RegentsRootApp(
                     onSyncGuardian = { viewModel.syncCloakGuardianVault(activity) },
                     onRefreshModels = viewModel::refreshCloakModels,
                     onSelectMeshModel = viewModel::selectCloakMeshModel,
+                    supportsOpenFaceBrowse = state.supportsOpenFaceBrowse,
+                    onOpenOpenFaceBrowse = {
+                        viewModel.openModal(ActiveModalSheet.OpenFaceDesktopBrowse)
+                    },
                     onToggleAppsPaused = viewModel::setCloakAppsPaused,
                     onToggleEarnServing = viewModel::setCloakEarnServing,
                     onLockLocalOnly = viewModel::lockCloakDesktopToLocalOnly,

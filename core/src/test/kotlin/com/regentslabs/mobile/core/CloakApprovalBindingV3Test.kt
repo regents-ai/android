@@ -1,6 +1,9 @@
 package com.regentslabs.mobile.core
 
+import com.regentslabs.mobile.core.model.CloakApprovalAgentHomeMetadata
 import com.regentslabs.mobile.core.model.CloakApprovalBindingV3
+import com.regentslabs.mobile.core.model.CloakApprovalClearSignField
+import com.regentslabs.mobile.core.model.CloakApprovalClearSignMetadata
 import com.regentslabs.mobile.core.model.CloakMinimalPushWakeupPayload
 import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.CloakPendingApproval
@@ -374,5 +377,103 @@ class CloakApprovalBindingV3Test {
         val unreachable = client.lockDesktopToLocalOnlyTracked(device, bearer)
         assertEquals(CloakRemoteCommandDeliveryState.UNREACHABLE_PENDING_CONNECTIVITY, unreachable.deliveryState)
         assertNull(unreachable.status)
+    }
+
+    @Test
+    fun newApprovalKindsAndClearSignMetadataDecodeAndValidateFailClosedV3BeforeBiometrics() {
+        val expectedNewKinds = mapOf(
+            "agent_home_proposal" to CloakRemoteApprovalKind.AGENT_HOME_PROPOSAL,
+            "erc7730_clear_sign" to CloakRemoteApprovalKind.ERC7730_CLEAR_SIGN,
+            "safe_exec_tx" to CloakRemoteApprovalKind.SAFE_EXEC_TX,
+            "allowance_revoke" to CloakRemoteApprovalKind.ALLOWANCE_REVOKE,
+            "arkhai_deal" to CloakRemoteApprovalKind.ARKHAI_DEAL,
+            "secrets_broker_lease" to CloakRemoteApprovalKind.SECRETS_BROKER_LEASE,
+            "secret_tripwire" to CloakRemoteApprovalKind.SECRET_TRIPWIRE,
+        )
+        expectedNewKinds.forEach { (wire, kind) ->
+            assertEquals(kind, CloakRemoteApprovalKind.parse(wire))
+        }
+        assertTrue(CloakRemoteApprovalKind.ERC7730_CLEAR_SIGN.isClearSignWalletAction)
+        assertTrue(CloakRemoteApprovalKind.SAFE_EXEC_TX.isClearSignWalletAction)
+        assertTrue(CloakRemoteApprovalKind.ALLOWANCE_REVOKE.isClearSignWalletAction)
+        assertFalse(CloakRemoteApprovalKind.AGENT_HOME_PROPOSAL.isClearSignWalletAction)
+
+        val validSha = "sha256:${"a".repeat(64)}"
+        val validPosture = "sha256:${"b".repeat(64)}"
+        val baseV3 = CloakPendingApproval(
+            id = "00000000-0000-4000-8000-000000000099",
+            kind = "erc7730_clear_sign",
+            title = "Approve Uniswap Router",
+            amountMicroUSD = 1_000_000L,
+            formattedAmount = "$1.00 USDC",
+            destinationRail = "base",
+            destinationAddress = "0x1111111111111111111111111111111111111111",
+            expiresAt = "2099-12-14T12:00:00Z",
+            challengeNonce = "nonce-clear-sign-1",
+            clearSignMetadata = CloakApprovalClearSignMetadata(
+                intentLabel = "Swap 1.00 USDC for ETH",
+                protocolName = "Uniswap v4",
+                contractAddress = "0x1111111111111111111111111111111111111111",
+                chainId = 8453L,
+                isUnlimitedApproval = true,
+                warnings = listOf("Unlimited ERC-20 allowance requested"),
+                fields = listOf(CloakApprovalClearSignField("Spender", "Uniswap Router")),
+                clearSignGuardHash = validSha,
+            ),
+            agentHomeMetadata = CloakApprovalAgentHomeMetadata(
+                packName = "ops-pack",
+                proposingAgent = "planner",
+                targetAgent = "executor",
+                fileCount = 2,
+            ),
+            schemaVersion = 3,
+            stage = "execute",
+            artifactOrArgsSha256 = validSha,
+            currency = "USDC",
+            policyEpoch = 4L,
+            postureHash = validPosture,
+        )
+
+        assertNull(baseV3.bindingV3ValidationError)
+        assertNull(baseV3.safetyBlockReason)
+        assertNotNull(baseV3.toApprovalBindingV3("Pixel 9"))
+        assertTrue(baseV3.redactionViolations().isEmpty())
+        assertTrue(baseV3.clearSignMetadata!!.requiresExplicitRiskAck)
+
+        // Uppercase hex in sha256 digest MUST fail closed (RFC 8785 / Rust parity)
+        val upperHex = baseV3.copy(artifactOrArgsSha256 = "sha256:${"A".repeat(64)}")
+        assertNotNull(upperHex.bindingV3ValidationError)
+        assertNotNull(upperHex.safetyBlockReason)
+        assertNull(upperHex.toApprovalBindingV3("Pixel 9"))
+
+        // Non-hex digest of length 71 MUST fail closed
+        val nonHex = baseV3.copy(postureHash = "sha256:${"z".repeat(64)}")
+        assertNotNull(nonHex.bindingV3ValidationError)
+        assertNotNull(nonHex.safetyBlockReason)
+        assertNull(nonHex.toApprovalBindingV3("Pixel 9"))
+
+        // Invalid RFC 3339 expiresAt MUST fail closed
+        val badExpiry = baseV3.copy(expiresAt = "tomorrow")
+        assertNotNull(badExpiry.bindingV3ValidationError)
+        assertNotNull(badExpiry.safetyBlockReason)
+        assertNull(badExpiry.toApprovalBindingV3("Pixel 9"))
+
+        // Missing policyEpoch MUST fail closed for v3
+        val missingEpoch = baseV3.copy(policyEpoch = null)
+        assertNotNull(missingEpoch.bindingV3ValidationError)
+        assertNotNull(missingEpoch.safetyBlockReason)
+        assertNull(missingEpoch.toApprovalBindingV3("Pixel 9"))
+
+        // Missing stage MUST fail closed for v3
+        val missingStage = baseV3.copy(stage = null)
+        assertNotNull(missingStage.bindingV3ValidationError)
+        assertNotNull(missingStage.safetyBlockReason)
+        assertNull(missingStage.toApprovalBindingV3("Pixel 9"))
+
+        // ClearSign metadata redaction guard catches leaked filesystem paths
+        val leakedClearSign = CloakApprovalClearSignMetadata(
+            intentLabel = "Load /Users/sean/secret.key",
+        )
+        assertTrue(leakedClearSign.redactionViolations().isNotEmpty())
     }
 }

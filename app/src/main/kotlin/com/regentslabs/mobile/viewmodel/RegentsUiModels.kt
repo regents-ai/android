@@ -17,6 +17,7 @@ import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
 import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.ModelDescriptor
+import com.regentslabs.mobile.core.model.OpenFaceDiscoverResponse
 import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.PairingCodeStatus
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
@@ -103,6 +104,8 @@ sealed interface ActiveModalSheet {
     data class ScanCloak(val computer: DiscoveredCloakService) : ActiveModalSheet
     data object CommandPalette : ActiveModalSheet
     data object ModelPicker : ActiveModalSheet
+    data class CloakMeshModelDetail(val model: CloakMeshModel) : ActiveModalSheet
+    data object OpenFaceDesktopBrowse : ActiveModalSheet
     data object CloakControlDeck : ActiveModalSheet
     data object InferenceInspector : ActiveModalSheet
     data object SamplingControls : ActiveModalSheet
@@ -209,6 +212,13 @@ data class RegentsUiState(
     val cloakLockdownState: CloakRemoteCommandDeliveryState? = null,
     val cloakLockdownNote: String? = null,
     val cloakMeshModels: List<CloakMeshModel> = emptyList(),
+    val openFaceDiscoverResponse: OpenFaceDiscoverResponse? = null,
+    val openFaceDiscoverLoading: Boolean = false,
+    val openFaceDiscoverError: String? = null,
+    val openFaceDiscoverUnsupported: Boolean = false,
+    val openFaceStagingModelIds: Set<String> = emptySet(),
+    val openFaceStagedMessages: Map<String, String> = emptyMap(),
+    val openFaceNeedsRebrowse: Boolean = false,
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,
@@ -227,6 +237,34 @@ data class RegentsUiState(
     val isCloakLockedToLocalOnly: Boolean
         get() = cloakLockdownState == CloakRemoteCommandDeliveryState.EXECUTED ||
             cloakControlStatus?.isLocalOnly == true
+
+    /**
+     * Merged capability set advertised by the paired Cloak Desktop across control status,
+     * `/v1/device` pairing metadata, and matching local mDNS/NSD TXT records.
+     */
+    val cloakCapabilities: Set<String>
+        get() = buildSet {
+            cloakControlStatus?.capabilities.orEmpty().forEach { cap ->
+                cap.trim().lowercase(java.util.Locale.US).takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            val paired = preferences.pairedCloakDevice
+            paired?.capabilities.orEmpty().forEach { cap ->
+                cap.trim().lowercase(java.util.Locale.US).takeIf { it.isNotEmpty() }?.let(::add)
+            }
+            val pairedFp = paired?.fingerprint?.trim()?.takeIf { it.isNotEmpty() }
+            if (pairedFp != null) {
+                discoveredCloakServices
+                    .filter { it.txt?.fingerprint?.equals(pairedFp, ignoreCase = true) == true }
+                    .flatMap { it.txt?.capabilities.orEmpty() }
+                    .forEach { cap ->
+                        cap.trim().lowercase(java.util.Locale.US).takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+            }
+        }
+
+    val supportsOpenFaceBrowse: Boolean
+        get() = preferences.pairedCloakDevice?.confirmed == true &&
+            "openface-browse" in cloakCapabilities
 
     val currentAccount: RegentsAccountSummary
         get() = serverAccount
