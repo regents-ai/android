@@ -528,7 +528,7 @@ data class CloakRemoteApprovalDecisionRequest(
     val decidedByDevice: String,
     val signature: String? = null,
     val publicKey: String? = null,
-    val signaturePayloadVersion: Int = 3,
+    val signaturePayloadVersion: Int = 2,
     val approvingDeviceId: String? = null,
     val expectedPolicyEpoch: Long? = null,
     val note: String? = null,
