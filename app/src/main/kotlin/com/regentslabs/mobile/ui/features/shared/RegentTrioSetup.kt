@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
@@ -290,11 +291,13 @@ private fun TrioStepPill(
 
 internal fun LazyListScope.nearbyComputers(
     computers: List<DiscoveredCloakService>,
+    pairedDevices: List<CloakPairedDevice> = emptyList(),
     scanning: Boolean,
     requested: Boolean,
     onToggleScan: () -> Unit,
     onSelect: (DiscoveredCloakService) -> Unit,
 ) {
+    val pairedFps = pairedDevices.mapNotNull { it.fingerprint?.trim()?.lowercase() }.toSet()
     item {
         Column {
             TextButton(onClick = onToggleScan) {
@@ -311,7 +314,7 @@ internal fun LazyListScope.nearbyComputers(
                     text = when {
                         !scanning -> "Wi-Fi scan unavailable. You can still scan a pairing QR."
                         computers.isEmpty() -> "Looking for Cloak Desktop on this Wi-Fi network…"
-                        else -> "Choose a computer, then scan its pairing QR."
+                        else -> "Choose a computer to switch or scan its pairing QR."
                     },
                     style = RegentType.Caption,
                     color = RegentColors.TextMuted,
@@ -320,12 +323,16 @@ internal fun LazyListScope.nearbyComputers(
         }
     }
     items(computers, key = { it.endpointUrl }) { computer ->
+        val isAlreadyPaired = computer.txt?.fingerprint?.trim()?.lowercase() in pairedFps
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
-                .clickable(role = Role.Button, onClickLabel = "Scan pairing QR") { onSelect(computer) }
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (isAlreadyPaired) "Switch active desktop" else "Scan pairing QR",
+                ) { onSelect(computer) }
                 .heightIn(min = 48.dp)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -333,9 +340,17 @@ internal fun LazyListScope.nearbyComputers(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(text = computer.displayName, style = RegentType.SemiBold)
-                Text(text = computer.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
+                Text(
+                    text = "${computer.endpointUrl} · ${if (isAlreadyPaired) "Paired · tap to switch" else "Tap to pair"}",
+                    style = RegentType.MonoSmall,
+                    color = RegentColors.TextMuted,
+                )
             }
-            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = RegentColors.Chrome)
+            Icon(
+                imageVector = if (isAlreadyPaired) Icons.Rounded.ChevronRight else Icons.Rounded.QrCodeScanner,
+                contentDescription = null,
+                tint = RegentColors.Chrome,
+            )
         }
     }
 }
@@ -347,6 +362,7 @@ fun RegentTrioConnectSheet(
     smartAccountAddress: String?,
     hasLocalModelInstalled: Boolean,
     pairedCloak: CloakPairedDevice?,
+    pairedCloakDevices: List<CloakPairedDevice> = listOfNotNull(pairedCloak),
     account: RegentsAccountSummary,
     nearbyComputers: LazyListScope.() -> Unit,
     dismissedCard: Boolean,
@@ -476,7 +492,7 @@ fun RegentTrioConnectSheet(
                     }
                 }
 
-                if (pairedCloak == null) nearbyComputers()
+                if (pairedCloakDevices.size < CloakPairedDevice.MAX_PAIRED_DEVICES) nearbyComputers()
 
                 // Step 2: regents.sh Web App
                 item {

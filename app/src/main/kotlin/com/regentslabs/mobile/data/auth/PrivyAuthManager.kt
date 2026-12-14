@@ -142,6 +142,9 @@ class PrivyAuthManager(
 
     suspend fun getIdentityToken(): String? = privy?.getUser()?.identityToken
 
+    suspend fun getEmbeddedWalletAddress(): String? =
+        privy?.getUser()?.embeddedEthereumWallets?.firstOrNull()?.address
+
     /** Returns the actual Base EVM signer address controlled by this Android device's Privy embedded wallet. */
     suspend fun embeddedWalletAddress(): EvmAddress? {
         val raw = privy?.getUser()?.embeddedEthereumWallets?.firstOrNull()?.address ?: return null
@@ -222,12 +225,14 @@ class PrivyAuthManager(
             privyUserId = "local_android_workspace",
             email = "local@regents.sh",
             primarySmartAccount = LOCAL_PREVIEW_SMART_ACCOUNT,
+            activeSignerAddress = LOCAL_PREVIEW_SMART_ACCOUNT,
             linkedWallets = listOf(
                 RegentsLinkedWallet(
                     address = LOCAL_PREVIEW_SMART_ACCOUNT,
-                    label = "Smart Account",
-                    kind = "smart_account",
+                    label = "Android Embedded Wallet",
+                    kind = "embedded",
                     isPrimary = true,
+                    surface = "android",
                 )
             ),
             source = "local_fallback",
@@ -320,9 +325,16 @@ class PrivyAuthManager(
             email = email,
             phone = phone,
             primarySmartAccount = evmAddress,
+            activeSignerAddress = evmAddress,
             linkedWallets = listOfNotNull(
                 evmAddress?.let {
-                    RegentsLinkedWallet(address = it, label = "Embedded Wallet", kind = "embedded", isPrimary = true)
+                    RegentsLinkedWallet(
+                        address = it,
+                        label = "Android Embedded Wallet",
+                        kind = "embedded",
+                        isPrimary = true,
+                        surface = "android",
+                    )
                 }
             ),
             source = "local_fallback",

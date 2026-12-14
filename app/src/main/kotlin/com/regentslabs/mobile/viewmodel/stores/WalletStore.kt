@@ -22,9 +22,11 @@ import com.regentslabs.mobile.core.model.RegentUniversalPrivacyMode
 import com.regentslabs.mobile.core.model.SpendPolicyDecision
 import com.regentslabs.mobile.core.model.UnifiedActivityExporter
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
 import com.regentslabs.mobile.data.auth.PrivyAuthManager
+import com.regentslabs.mobile.data.auth.RegentsAuthStatus
 import com.regentslabs.mobile.data.local.RampSubmissionEntity
 import com.regentslabs.mobile.data.local.RampSubmissionPayload
 import com.regentslabs.mobile.data.security.BiometricGate
@@ -59,6 +61,7 @@ class WalletStore(
     private val pendingPayments = PendingPaymentLedger()
     // T6: Track broadcast cash-out hashes whose server recording failed so refresh never re-offers "Sign & Send".
     private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private var syncedEmbeddedWalletKey: String? = null
 
     // --- App Lock ---
 
@@ -170,6 +173,7 @@ class WalletStore(
     fun signOut() {
         host.scope.launch {
             onStopActiveJobsForSignOut()
+            syncedEmbeddedWalletKey = null
             host.container.speechController.stop()
             host.container.secureVaultStore.removeSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT)
             host.container.authManager.signOut()
@@ -191,6 +195,10 @@ class WalletStore(
                     veniceBalance = null,
                     globalSpendPolicy = null,
                     agentPolicies = emptyMap(),
+                    machineDirectory = null,
+                    wakingMachineId = null,
+                    unifiedInbox = emptyList(),
+                    inboxDesktopActiveAtKeyboard = false,
                 )
             }
             host.syncHomeScreenWidget()
@@ -346,64 +354,143 @@ class WalletStore(
         host.scope.launch {
             host.updateState { it.copy(isRefreshing = true, telemetry = host.container.deviceTelemetry.snapshot()) }
             val skipOptional = host.state.networkStatus.posture.shouldSkipOptionalBackgroundSync
-            val currentAddr = EvmAddress.parse(host.state.smartAccountAddress)
+            val authAccount = (host.state.authStatus as? RegentsAuthStatus.Authenticated)?.account
+            // T2: Always anchor Android's active spendable address to the Privy embedded signer so the address
+            // shown on Receive & balance matches the exact wallet that signs transactions.
+            val embeddedAddr = host.container.authManager.embeddedWalletAddress()
+                ?: EvmAddress.parse(authAccount?.activeSignerAddress)
+            val currentAddr = embeddedAddr ?: EvmAddress.parse(host.state.smartAccountAddress)
+            val allowRemoteCloud = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+
+            // Best-effort unified Privy wallet sync: register Android's Privy Embedded EOA alongside
+            // iOS's CDP Smart Account under the same privyUserId without clobbering either surface.
+            if (embeddedAddr != null && allowRemoteCloud) {
+                val regKey = "${authAccount?.privyUserId.orEmpty()}:${embeddedAddr.canonical}"
+                if (syncedEmbeddedWalletKey != regKey) {
+                    runCatching {
+                        host.container.apiClient.registerMobileWallet(
+                            address = embeddedAddr,
+                            kind = "embedded",
+                            label = "Android Embedded Wallet",
+                            platform = "android",
+                        )
+                    }.onSuccess {
+                        syncedEmbeddedWalletKey = regKey
+                    }
+                }
+            }
 
             // Fan out independent backend reads in parallel (~3-4x faster on high-latency cellular links).
             coroutineScope {
                 val accountAndPortfolioJob = async {
-                    // T2: Always anchor Android's active spendable address to the Privy embedded signer so the address
-                    // shown on Receive & balance matches the exact wallet that signs transactions.
-                    val localSigner = host.container.authManager.embeddedWalletAddress()
-                    runCatching { host.container.apiClient.fetchAccountSummary(localSigner ?: currentAddr) }.onSuccess { account ->
-                        val activeSpendable = localSigner?.value ?: account.primarySmartAccount
+                    runCatching {
+                        host.container.apiClient.fetchAccountSummary(
+                            walletAddress = currentAddr,
+                            walletKind = if (embeddedAddr != null) "embedded" else null,
+                        )
+                    }.onSuccess { account ->
+                        val reconciled = account.reconcileWithAndroidSigner(
+                            androidEmbeddedAddress = embeddedAddr?.value,
+                            localFallback = authAccount,
+                        )
+                        val activeSpendable = embeddedAddr?.value ?: reconciled.resolvedSigningAddress
                         host.updateState {
                             it.copy(
-                                serverAccount = account,
+                                serverAccount = reconciled,
+                                // Always keep Android's active Privy Embedded EOA as signing wallet on Android.
                                 smartAccountAddress = activeSpendable ?: it.smartAccountAddress,
                             )
                         }
                     }
+                    val currentAccount = host.state.serverAccount ?: authAccount
+                    val activeSigningAddr = embeddedAddr?.value
+                        ?: currentAccount?.resolvedSigningAddress
+                        ?: host.state.smartAccountAddress
                     val walletsToQuery = buildList {
-                        localSigner?.let { add(it) }
-                        EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
-                        host.state.serverAccount?.primarySmartAccount?.let { EvmAddress.parse(it) }?.let { add(it) }
-                        host.state.serverAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
+                        EvmAddress.parse(activeSigningAddr)?.let { add(it) }
+                        EvmAddress.parse(currentAccount?.primarySmartAccount)?.let { add(it) }
+                        currentAccount?.linkedWallets?.mapNotNull { EvmAddress.parse(it.address) }?.forEach { add(it) }
                     }.distinctBy { it.canonical }
 
                     if (walletsToQuery.isNotEmpty()) {
                         runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
-                            val primaryAddr = localSigner?.value ?: host.state.smartAccountAddress
+                            val linkedByAddr = currentAccount?.linkedWallets.orEmpty()
+                                .associateBy { it.address.trim().lowercase(Locale.US) }
                             // T2: Never promote an unrelated linked vault into the primary spendable wallet.
-                            val primary = primaryAddr?.let { target ->
+                            val signingHolding = activeSigningAddr?.let { target ->
                                 portfolio.wallets.firstOrNull { it.walletAddress.equals(target, ignoreCase = true) }
-                            }
-                            val serverSmartAddr = host.state.serverAccount?.primarySmartAccount
-                            val vaults = portfolio.wallets
-                                .filterNot { primaryAddr != null && it.walletAddress.equals(primaryAddr, ignoreCase = true) }
+                            } ?: if (activeSigningAddr == null) portfolio.wallets.firstOrNull() else null
+                            val signingAddrCanonical = activeSigningAddr?.lowercase(Locale.US)
+                                ?: signingHolding?.walletAddress?.lowercase(Locale.US)
+                            val serverSmartAddr = currentAccount?.primarySmartAccount
+                            val portfolioVaults = portfolio.wallets
+                                .filterNot { signingAddrCanonical != null && it.walletAddress.lowercase(Locale.US) == signingAddrCanonical }
                                 .map { h ->
+                                    val meta = linkedByAddr[h.walletAddress.lowercase(Locale.US)]
                                     val isIosSmartAcct = serverSmartAddr != null &&
                                         h.walletAddress.equals(serverSmartAddr, ignoreCase = true) &&
-                                        localSigner != null &&
-                                        !localSigner.equalsIgnoreCase(serverSmartAddr)
+                                        embeddedAddr != null &&
+                                        !embeddedAddr.equalsIgnoreCase(serverSmartAddr)
                                     WalletSummaryItem(
                                         address = h.walletAddress,
-                                        label = if (isIosSmartAcct) "Smart Account (iOS / Read-Only)" else "Linked Vault",
-                                        kind = if (isIosSmartAcct) "smart_account" else "external",
+                                        label = meta?.displayRoleLabel(activeSigningAddr)
+                                            ?: if (isIosSmartAcct) "iOS Smart Account (CDP)" else "Linked Vault",
+                                        kind = meta?.kind ?: if (isIosSmartAcct) "smart_account" else "external",
                                         usdcMicroUnits = h.usdc.microUnits,
                                         ethBalance = h.ethBalance,
+                                        isPrimary = meta?.isPrimary == true,
                                         isConnectedVault = true,
+                                        source = meta?.surface ?: "privy",
+                                    )
+                                }
+                            val portfolioAddrs = portfolio.wallets.map { it.walletAddress.lowercase(Locale.US) }.toSet()
+                            val extraCrossSurface = currentAccount?.linkedWallets.orEmpty()
+                                .filterNot { w ->
+                                    val lower = w.address.trim().lowercase(Locale.US)
+                                    lower == signingAddrCanonical || lower in portfolioAddrs
+                                }
+                                .map { w ->
+                                    WalletSummaryItem(
+                                        address = w.address,
+                                        label = w.displayRoleLabel(activeSigningAddr),
+                                        kind = w.kind,
+                                        usdcMicroUnits = 0L,
+                                        isPrimary = w.isPrimary,
+                                        isConnectedVault = true,
+                                        source = w.surface ?: "privy",
                                     )
                                 }
                             host.updateState {
                                 it.copy(
-                                    smartAccountAddress = primaryAddr ?: it.smartAccountAddress,
-                                    smartAccountUsdc = primary?.usdc ?: if (primaryAddr != null) BaseUSDC.ZERO else it.smartAccountUsdc,
-                                    connectedVaults = vaults,
+                                    smartAccountAddress = activeSigningAddr ?: signingHolding?.walletAddress ?: it.smartAccountAddress,
+                                    smartAccountUsdc = signingHolding?.usdc
+                                        ?: if (activeSigningAddr != null) BaseUSDC.ZERO else it.smartAccountUsdc,
+                                    connectedVaults = portfolioVaults + extraCrossSurface,
                                 )
                             }
                         }
                     }
                 }
+                val directoryJob = if (allowRemoteCloud) {
+                    async {
+                        // Strict never-wake rule: GET /mobile/directory is read-only and NEVER wakes sleeping sprites.
+                        runCatching { host.container.apiClient.fetchMachineDirectory() }.onSuccess { directory ->
+                            host.updateState { it.copy(machineDirectory = directory) }
+                        }
+                    }
+                } else null
+                val inboxJob = if (allowRemoteCloud) {
+                    async {
+                        runCatching { host.container.apiClient.fetchUnifiedInbox(limit = 50) }.onSuccess { inbox ->
+                            host.updateState {
+                                it.copy(
+                                    unifiedInbox = inbox.items,
+                                    inboxDesktopActiveAtKeyboard = inbox.desktopActiveAtKeyboard,
+                                )
+                            }
+                        }
+                    }
+                } else null
                 val activityJob = async {
                     val limit = host.state.networkStatus.posture.recommendedActivityPageLimit
                     runCatching { host.container.apiClient.fetchUnifiedActivity(limit = limit) }.onSuccess { page ->
@@ -492,6 +579,8 @@ class WalletStore(
                 } else null
 
                 accountAndPortfolioJob.await()
+                directoryJob?.await()
+                inboxJob?.await()
                 activityJob.await()
                 agentsJob.await()
                 requestsJob.await()
@@ -507,9 +596,36 @@ class WalletStore(
             host.updateState { it.copy(isRefreshing = false) }
             host.syncHomeScreenWidget()
             val pending = host.state.pendingApprovalsCount
-            if (pending > 0) {
+            // Suppress phone notifications while user is actively typing on Cloak Desktop.
+            if (pending > 0 && !host.state.isDesktopActiveAtKeyboard) {
                 host.container.notificationCoordinator.notifyPendingApprovals(pending, "Review pending USDC & Cloak actions.")
             }
+        }
+    }
+
+    fun ackInboxItem(item: UnifiedInboxItem, status: String = "acknowledged") {
+        host.scope.launch {
+            val updated = if (host.state.isPreviewSession) {
+                item.copy(status = status)
+            } else {
+                runCatching { host.container.apiClient.ackInboxItem(item.id, status) }.getOrElse { err ->
+                    host.postSnackbar("Could not update inbox item: ${err.message}")
+                    return@launch
+                }
+            }
+            host.updateState { state ->
+                state.copy(
+                    unifiedInbox = state.unifiedInbox.map { if (it.id == item.id) updated else it },
+                )
+            }
+            host.syncHomeScreenWidget()
+            host.postSnackbar(
+                when (status) {
+                    "approved" -> "Approved ${item.title}"
+                    "rejected" -> "Rejected ${item.title}"
+                    else -> "Acknowledged ${item.title}"
+                }
+            )
         }
     }
 

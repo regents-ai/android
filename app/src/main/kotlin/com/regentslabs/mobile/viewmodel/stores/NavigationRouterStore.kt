@@ -50,6 +50,7 @@ class NavigationRouterStore(
 
     fun dismissModal() {
         onClearPendingCloudReview()
+        host.updateState { it.copy(pendingPairDesktopHint = null) }
         host.dismissModal()
     }
 

@@ -60,6 +60,31 @@ class SecureVaultStore(private val context: Context) {
         vaultPrefs.edit().remove(key).apply()
     }
 
+    /**
+     * Stores a Cloak Desktop bearer token scoped to a specific paired [deviceId] (supporting up to
+     * 8 paired desktops cleanly without token cross-contamination).
+     */
+    suspend fun putCloakBearerToken(deviceId: String, token: String) {
+        putSecret(cloakBearerTokenKey(deviceId), token)
+    }
+
+    /**
+     * Loads the bearer token for [deviceId], transparently migrating any legacy single-desktop
+     * [KEY_CLOAK_BEARER_TOKEN] secret on first read so existing pairings never break.
+     */
+    suspend fun getCloakBearerToken(deviceId: String): String? {
+        val scopedKey = cloakBearerTokenKey(deviceId)
+        getSecret(scopedKey)?.let { return it }
+        val legacy = getSecret(KEY_CLOAK_BEARER_TOKEN) ?: return null
+        putSecret(scopedKey, legacy)
+        removeSecret(KEY_CLOAK_BEARER_TOKEN)
+        return legacy
+    }
+
+    suspend fun removeCloakBearerToken(deviceId: String) {
+        removeSecret(cloakBearerTokenKey(deviceId))
+    }
+
     suspend fun encryptBlob(plaintext: String, associatedData: String): String = withContext(Dispatchers.IO) {
         val encrypted = aead.encrypt(
             plaintext.toByteArray(Charsets.UTF_8),
@@ -318,5 +343,8 @@ class SecureVaultStore(private val context: Context) {
         const val KEY_DEMO_SESSION_USER = "demo_session_user"
         const val KEY_OFFLINE_WALLET_SNAPSHOT = "offline_wallet_snapshot_v1"
         const val KEY_OFFLINE_CHAT_OUTBOX = "offline_chat_outbox_v1"
+
+        fun cloakBearerTokenKey(deviceId: String): String =
+            "cloak_bearer_token_${deviceId.trim()}"
     }
 }

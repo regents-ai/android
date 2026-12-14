@@ -18,6 +18,7 @@ import com.regentslabs.mobile.core.model.CloakPendingApproval
 import com.regentslabs.mobile.core.model.CloakRefillTarget
 import com.regentslabs.mobile.core.model.CloakTranscript
 import com.regentslabs.mobile.core.model.CloakVaultGuardianBundle
+import com.regentslabs.mobile.core.model.CloudSpriteMachine
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.DownloadNetworkPolicy
 import com.regentslabs.mobile.core.model.EvmAddress
@@ -28,6 +29,7 @@ import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.core.network.FeedbackSubmissionReceipt
 import com.regentslabs.mobile.core.network.FeedbackSubmissionRequest
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
@@ -158,7 +160,7 @@ class RegentsAppViewModel(
                                 state.serverAccount.privyUserId != acct.privyUserId
                             state.copy(
                                 authStatus = status,
-                                smartAccountAddress = acct.primarySmartAccount,
+                                smartAccountAddress = acct.resolvedSigningAddress,
                                 smartAccountUsdc = if (switchedAccount) BaseUSDC.ZERO else state.smartAccountUsdc,
                                 connectedVaults = if (switchedAccount) emptyList() else state.connectedVaults,
                                 serverAccount = if (switchedAccount) null else state.serverAccount,
@@ -166,6 +168,10 @@ class RegentsAppViewModel(
                                 paymentRequests = if (switchedAccount) emptyList() else state.paymentRequests,
                                 activityFeed = if (switchedAccount) emptyList() else state.activityFeed,
                                 veniceBalance = if (switchedAccount) null else state.veniceBalance,
+                                machineDirectory = if (switchedAccount) null else state.machineDirectory,
+                                wakingMachineId = if (switchedAccount) null else state.wakingMachineId,
+                                unifiedInbox = if (switchedAccount) emptyList() else state.unifiedInbox,
+                                inboxDesktopActiveAtKeyboard = if (switchedAccount) false else state.inboxDesktopActiveAtKeyboard,
                                 authBusy = false,
                                 authError = null,
                                 otpSentTarget = null,
@@ -187,6 +193,10 @@ class RegentsAppViewModel(
                                 veniceBalance = null,
                                 globalSpendPolicy = null,
                                 agentPolicies = emptyMap(),
+                                machineDirectory = null,
+                                wakingMachineId = null,
+                                unifiedInbox = emptyList(),
+                                inboxDesktopActiveAtKeyboard = false,
                                 authBusy = false,
                                 authError = null,
                                 otpSentTarget = null,
@@ -268,10 +278,12 @@ class RegentsAppViewModel(
             container.speechController.speakingMessageId.collect { id -> _uiState.update { it.copy(speakingMessageId = id) } }
         }
         viewModelScope.launch {
-            // Security: mDNS LAN advertisements are unauthenticated and strictly display-only.
-            // Never auto-overwrite paired endpointUrl/tailscaleUrl from mDNS broadcasts.
+            // Security: mDNS LAN advertisements are unauthenticated on their own.
+            // Endpoint adoption ONLY occurs after cryptographic HMAC + challenge-nonce + fingerprint
+            // verification via GET /v1/probe (without ever sending the bearer token).
             container.cloakNsdDiscovery.services.collect { svcs ->
                 _uiState.update { it.copy(discoveredCloakServices = svcs) }
+                cloakStore.reconcileDiscoveredServices(svcs)
             }
         }
         viewModelScope.launch {
@@ -431,6 +443,7 @@ class RegentsAppViewModel(
     fun approvePaymentRequest(activity: FragmentActivity?, request: PaymentRequestRecord) =
         walletStore.approvePaymentRequest(activity, request)
     fun declinePaymentRequest(request: PaymentRequestRecord) = walletStore.declinePaymentRequest(request)
+    fun ackInboxItem(item: UnifiedInboxItem, status: String = "acknowledged") = walletStore.ackInboxItem(item, status)
 
     fun openModal(modal: ActiveModalSheet) = routerStore.openModal(modal)
     fun dismissModal() = routerStore.dismissModal()
@@ -491,11 +504,17 @@ class RegentsAppViewModel(
     fun handleScannerResult(scanner: ActiveModalSheet, payload: String) {
         val current = host.state
         if (current.activeModal != scanner || current.isAppLocked) return
-        if (scanner is ActiveModalSheet.ScanCloak && current.preferences.pairedCloakDevice != null) {
-            openModal(ActiveModalSheet.CloakControlDeck)
-        } else {
-            handleQrOrDeepLink(payload)
+        if (scanner is ActiveModalSheet.ScanCloak) {
+            val targetFp = scanner.computer.txt?.fingerprint?.trim()?.lowercase()
+            val alreadyPaired = targetFp != null && current.preferences.pairedCloakDevices.any {
+                it.fingerprint?.trim()?.lowercase() == targetFp
+            }
+            if (alreadyPaired) {
+                openModal(ActiveModalSheet.CloakControlDeck)
+                return
+            }
         }
+        handleQrOrDeepLink(payload)
     }
 
     fun selectDiscoveredComputer(computer: DiscoveredCloakService) {
@@ -503,11 +522,18 @@ class RegentsAppViewModel(
             host.postSnackbar("Computer no longer nearby. Scan again.")
             return
         }
-        if (host.state.preferences.pairedCloakDevice == null) openModal(ActiveModalSheet.ScanCloak(computer))
+        cloakStore.tapDiscoveredCloakService(computer)
     }
 
     fun startLanDiscovery() = cloakStore.startLanDiscovery()
     fun stopLanDiscovery() = cloakStore.stopLanDiscovery()
+    fun tapDiscoveredCloakService(service: DiscoveredCloakService) = cloakStore.tapDiscoveredCloakService(service)
+    fun clearScannerHint() = cloakStore.clearScannerHint()
+    fun switchActiveCloakDesktop(deviceId: String) = cloakStore.switchActiveCloakDesktop(deviceId)
+    fun refreshMachineDirectory() = cloakStore.refreshMachineDirectory()
+    fun openCloudSprite(sprite: CloudSpriteMachine) = cloakStore.openCloudSprite(sprite)
+    fun requestMachinePass(machineId: String, targetKind: String, machineLabel: String) =
+        cloakStore.requestMachinePass(machineId, targetKind, machineLabel)
     fun syncCloakWallets() = cloakStore.syncCloakWallets()
     fun refreshCloakModels() = cloakStore.refreshCloakModels()
     fun selectCloakMeshModel(modelId: String?) = cloakStore.selectCloakMeshModel(modelId)
@@ -521,7 +547,7 @@ class RegentsAppViewModel(
     fun pullCloakTranscript(transcript: CloakTranscript) = cloakStore.pullCloakTranscript(transcript)
     fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) =
         cloakStore.submitCloakApprovalDecision(activity, approval, approved)
-    fun unpairCloakDesktop() = cloakStore.unpairCloakDesktop()
+    fun unpairCloakDesktop(deviceId: String? = null) = cloakStore.unpairCloakDesktop(deviceId)
     fun refreshScreenshotFolders() = cloakStore.refreshScreenshotFolders()
     fun searchScreenshots(query: String, folderId: String?) = cloakStore.searchScreenshots(query, folderId)
     fun loadScreenshotPreview(searchId: String, resultId: String) = cloakStore.loadScreenshotPreview(searchId, resultId)

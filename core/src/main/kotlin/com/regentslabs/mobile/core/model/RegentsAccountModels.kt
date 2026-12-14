@@ -30,9 +30,41 @@ data class RegentsLinkedWallet(
     val kind: String = "smart_account", // smart_account | embedded | external | agent | hardware
     val chainId: Int? = BaseChain.CHAIN_ID.toInt(),
     val isPrimary: Boolean = false,
+    val surface: String? = null, // "android" | "ios" | "web" | "cloak"
 ) {
     val shortAddress: String
         get() = EvmAddress.parse(address)?.shortened ?: address
+
+    fun isSameAddress(other: String?): Boolean {
+        if (other.isNullOrBlank()) return false
+        return address.trim().equals(other.trim(), ignoreCase = true)
+    }
+
+    fun displayRoleLabel(activeSignerAddress: String? = null): String {
+        val trimmedLabel = label.trim()
+        val isGeneric = trimmedLabel.isEmpty() ||
+            trimmedLabel.equals("Wallet", ignoreCase = true) ||
+            trimmedLabel.equals("Linked Vault", ignoreCase = true) ||
+            trimmedLabel.equals("Embedded Wallet", ignoreCase = true) ||
+            trimmedLabel.equals("Primary Smart Account", ignoreCase = true) ||
+            trimmedLabel.equals("Smart Account", ignoreCase = true)
+        if (!isGeneric) return trimmedLabel
+        return when {
+            isSameAddress(activeSignerAddress) || surface.equals("android", ignoreCase = true) ->
+                if (kind.equals("embedded", ignoreCase = true)) "Android Embedded Wallet" else "Android Wallet"
+            kind.equals("smart_account", ignoreCase = true) ->
+                if (surface.equals("ios", ignoreCase = true) || (!activeSignerAddress.isNullOrBlank() && !isSameAddress(activeSignerAddress))) {
+                    "iOS Smart Account (CDP)"
+                } else {
+                    "Smart Account (CDP)"
+                }
+            kind.equals("embedded", ignoreCase = true) -> "Embedded Wallet"
+            kind.equals("external", ignoreCase = true) -> "Web Wallet"
+            kind.equals("hardware", ignoreCase = true) -> "Hardware Wallet"
+            kind.equals("agent", ignoreCase = true) -> "Agent Wallet"
+            else -> trimmedLabel.ifEmpty { "Linked Wallet" }
+        }
+    }
 }
 
 @Serializable
@@ -53,6 +85,7 @@ data class RegentsAccountSummary(
     val phone: String? = null,
     val keyfleetKey: KeyfleetKeyBadge? = null,
     val primarySmartAccount: String? = null,
+    val activeSignerAddress: String? = null,
     val linkedWallets: List<RegentsLinkedWallet> = emptyList(),
     val pairedDevices: List<RegentsPairedDevice> = emptyList(),
     val source: String = "local_fallback", // "regents_bridge" | "local_fallback"
@@ -71,6 +104,123 @@ data class RegentsAccountSummary(
 
     val shortPrimarySmartAccount: String?
         get() = primarySmartAccount?.let { EvmAddress.parse(it)?.shortened ?: it }
+
+    /**
+     * Effective Base signing wallet on Android: strictly prefers Android's Privy Embedded EOA
+     * ([activeSignerAddress]) so Android never attempts to sign on-chain with iOS's CDP Smart Account.
+     */
+    val resolvedSigningAddress: String?
+        get() = activeSignerAddress?.takeIf { EvmAddress.parse(it) != null }
+            ?: primarySmartAccount?.takeIf { EvmAddress.parse(it) != null }
+            ?: linkedWallets.firstOrNull { it.kind.equals("embedded", ignoreCase = true) }?.address
+            ?: linkedWallets.firstOrNull { it.isPrimary }?.address
+
+    /**
+     * Reconciles a unified server `/mobile/account` response with Android's active Privy Embedded EOA:
+     * - Preserves Android's Privy Embedded EOA as [activeSignerAddress] (signing wallet on Android).
+     * - Preserves cross-surface [primarySmartAccount] (e.g. iOS CDP Smart Account) without clobbering it.
+     * - Merges and deduplicates [linkedWallets] across Android, iOS, and Web with clear surface labels.
+     */
+    fun reconcileWithAndroidSigner(
+        androidEmbeddedAddress: String?,
+        localFallback: RegentsAccountSummary? = null,
+    ): RegentsAccountSummary {
+        val validAndroid = EvmAddress.parse(androidEmbeddedAddress)?.value
+        val validServerPrimary = EvmAddress.parse(primarySmartAccount)?.value
+        val validFallbackPrimary = EvmAddress.parse(localFallback?.primarySmartAccount)?.value
+        val effectivePrimary = validServerPrimary ?: validAndroid ?: validFallbackPrimary
+        val effectiveSigner = validAndroid
+            ?: EvmAddress.parse(activeSignerAddress)?.value
+            ?: EvmAddress.parse(localFallback?.activeSignerAddress)?.value
+            ?: effectivePrimary
+
+        val mergedByKey = LinkedHashMap<String, RegentsLinkedWallet>()
+
+        fun putOrEnrich(wallet: RegentsLinkedWallet) {
+            val parsed = EvmAddress.parse(wallet.address) ?: return
+            val key = parsed.canonical
+            val isAndroidSigner = validAndroid != null && parsed.equalsIgnoreCase(validAndroid)
+            val isDistinctSmartAccount = wallet.kind.equals("smart_account", ignoreCase = true) &&
+                validAndroid != null &&
+                !parsed.equalsIgnoreCase(validAndroid)
+            val enrichedSurface = when {
+                !wallet.surface.isNullOrBlank() -> wallet.surface
+                isAndroidSigner -> "android"
+                isDistinctSmartAccount -> "ios"
+                wallet.kind.equals("external", ignoreCase = true) -> "web"
+                else -> null
+            }
+            val normalized = wallet.copy(
+                address = parsed.value,
+                surface = enrichedSurface,
+                label = wallet.copy(surface = enrichedSurface).displayRoleLabel(validAndroid),
+                isPrimary = if (effectivePrimary != null) parsed.equalsIgnoreCase(effectivePrimary) else wallet.isPrimary,
+            )
+            val existing = mergedByKey[key]
+            if (existing == null) {
+                mergedByKey[key] = normalized
+            } else {
+                mergedByKey[key] = existing.copy(
+                    label = if (isAndroidSigner) "Android Embedded Wallet" else existing.label,
+                    kind = if (isAndroidSigner) "embedded" else existing.kind,
+                    surface = existing.surface ?: normalized.surface,
+                    isPrimary = existing.isPrimary || normalized.isPrimary,
+                    chainId = existing.chainId ?: normalized.chainId,
+                )
+            }
+        }
+
+        if (validServerPrimary != null && linkedWallets.none { it.isSameAddress(validServerPrimary) }) {
+            putOrEnrich(
+                RegentsLinkedWallet(
+                    address = validServerPrimary,
+                    label = if (validAndroid != null && !validServerPrimary.equals(validAndroid, ignoreCase = true)) {
+                        "iOS Smart Account (CDP)"
+                    } else {
+                        "Smart Account"
+                    },
+                    kind = "smart_account",
+                    chainId = BaseChain.CHAIN_ID.toInt(),
+                    isPrimary = true,
+                    surface = if (validAndroid != null && !validServerPrimary.equals(validAndroid, ignoreCase = true)) "ios" else null,
+                )
+            )
+        }
+
+        linkedWallets.forEach(::putOrEnrich)
+
+        if (validAndroid != null) {
+            val androidIsAlsoPrimary = effectivePrimary == null || validAndroid.equals(effectivePrimary, ignoreCase = true)
+            putOrEnrich(
+                RegentsLinkedWallet(
+                    address = validAndroid,
+                    label = "Android Embedded Wallet",
+                    kind = "embedded",
+                    chainId = BaseChain.CHAIN_ID.toInt(),
+                    isPrimary = androidIsAlsoPrimary,
+                    surface = "android",
+                )
+            )
+        }
+
+        localFallback?.linkedWallets?.forEach { fallbackWallet ->
+            val parsed = EvmAddress.parse(fallbackWallet.address)
+            if (parsed != null && !mergedByKey.containsKey(parsed.canonical)) {
+                putOrEnrich(fallbackWallet)
+            }
+        }
+
+        return copy(
+            handle = handle.ifBlank { localFallback?.handle.orEmpty() },
+            displayName = displayName?.takeIf { it.isNotBlank() } ?: localFallback?.displayName,
+            privyUserId = privyUserId.ifBlank { localFallback?.privyUserId.orEmpty() },
+            email = email?.takeIf { it.isNotBlank() } ?: localFallback?.email,
+            phone = phone?.takeIf { it.isNotBlank() } ?: localFallback?.phone,
+            primarySmartAccount = effectivePrimary,
+            activeSignerAddress = effectiveSigner,
+            linkedWallets = mergedByKey.values.toList(),
+        )
+    }
 }
 
 @Serializable

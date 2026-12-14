@@ -10,6 +10,9 @@ import com.regentslabs.mobile.core.model.CdpSessionTokenResponse
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.EvmBalancesResponse
 import com.regentslabs.mobile.core.model.HostedOnrampSessionResponse
+import com.regentslabs.mobile.core.model.MachineDirectoryPolicy
+import com.regentslabs.mobile.core.model.MachinePassRequest
+import com.regentslabs.mobile.core.model.MachinePassResponse
 import com.regentslabs.mobile.core.model.MobilePortfolioResponse
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.PairingCodeIssued
@@ -32,10 +35,16 @@ import com.regentslabs.mobile.core.model.RegentQrSignInChallenge
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.RegentsAccountResponse
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.RegentsMachineDirectory
+import com.regentslabs.mobile.core.model.RegisterMobileWalletRequest
 import com.regentslabs.mobile.core.model.SingleAgentResponse
 import com.regentslabs.mobile.core.model.SpendPoliciesListResponse
 import com.regentslabs.mobile.core.model.SpendPolicySingleResponse
 import com.regentslabs.mobile.core.model.UnifiedActivityPage
+import com.regentslabs.mobile.core.model.UnifiedInboxAckRequest
+import com.regentslabs.mobile.core.model.UnifiedInboxAckResponse
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
+import com.regentslabs.mobile.core.model.UnifiedInboxResponse
 import com.regentslabs.mobile.core.model.UpdateSpendPolicyRequest
 import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.core.model.WritingModelOrdersResponse
@@ -108,16 +117,114 @@ class RegentsApiClient(
         return executeJson("GET", url)
     }
 
-    suspend fun fetchAccountSummary(walletAddress: EvmAddress? = null): RegentsAccountSummary {
+    suspend fun fetchAccountSummary(
+        walletAddress: EvmAddress? = null,
+        walletKind: String? = null,
+    ): RegentsAccountSummary {
         val urlBuilder = "$normalizedBase/mobile/account".toHttpUrl().newBuilder()
+        val extraHeaders = LinkedHashMap<String, String>()
         if (walletAddress != null) {
             urlBuilder.addQueryParameter("walletAddress", walletAddress.value)
+            extraHeaders["x-smart-account-address"] = walletAddress.value
+        }
+        if (!walletKind.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("walletKind", walletKind.trim())
         }
         return executeJson<RegentsAccountResponse>(
             method = "GET",
             url = urlBuilder.build().toString(),
             includeIdToken = true,
+            extraHeaders = extraHeaders,
         ).account
+    }
+
+    /**
+     * Best-effort registration of Android's Privy Embedded EOA alongside iOS's CDP Smart Account
+     * under the same unified `privyUserId`.
+     */
+    suspend fun registerMobileWallet(
+        address: EvmAddress,
+        kind: String = "embedded",
+        label: String = "Android Embedded Wallet",
+        platform: String = "android",
+        chainId: Int = BaseChain.CHAIN_ID.toInt(),
+    ) {
+        val body = RegisterMobileWalletRequest(
+            address = address.value,
+            kind = kind,
+            label = label,
+            platform = platform,
+            chainId = chainId,
+        )
+        executeRaw(
+            method = "POST",
+            url = "$normalizedBase/mobile/account/wallet",
+            bodyJson = json.encodeToString(body),
+            includeIdToken = true,
+        )
+    }
+
+    // MARK: - Unified Machine Directory & Signed Pass (/mobile/directory*)
+
+    suspend fun fetchMachineDirectory(): RegentsMachineDirectory {
+        val raw = executeRaw(
+            method = "GET",
+            url = "$normalizedBase/mobile/directory",
+            includeIdToken = true,
+        )
+        @Serializable
+        data class DirectoryEnvelope(val directory: RegentsMachineDirectory)
+        return runCatching { json.decodeFromString<DirectoryEnvelope>(raw).directory }
+            .getOrElse { json.decodeFromString<RegentsMachineDirectory>(raw) }
+    }
+
+    suspend fun mintMachinePass(
+        machineId: String,
+        targetKind: String,
+        backgroundPoll: Boolean = false,
+        knownStatus: String? = null,
+    ): MachinePassResponse {
+        if (knownStatus != null && !MachineDirectoryPolicy.canRequestPass(targetKind, knownStatus, backgroundPoll)) {
+            throw IllegalStateException("Never-wake policy: refusing background pass request for sleeping cloud sprite.")
+        }
+        val body = MachinePassRequest(targetKind = targetKind, backgroundPoll = backgroundPoll)
+        return executeJson(
+            method = "POST",
+            url = "$normalizedBase/mobile/directory/machines/${encodePath(machineId)}/pass",
+            bodyJson = json.encodeToString(body),
+            includeIdToken = true,
+        )
+    }
+
+    // MARK: - Unified Trio Inbox (/mobile/inbox*)
+
+    suspend fun fetchUnifiedInbox(
+        status: String? = null,
+        limit: Int = 50,
+    ): UnifiedInboxResponse {
+        val urlBuilder = "$normalizedBase/mobile/inbox".toHttpUrl().newBuilder()
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+        if (!status.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("status", status.trim())
+        }
+        return executeJson(
+            method = "GET",
+            url = urlBuilder.build().toString(),
+            includeIdToken = true,
+        )
+    }
+
+    suspend fun ackInboxItem(
+        id: String,
+        status: String = "acknowledged",
+    ): UnifiedInboxItem {
+        val body = UnifiedInboxAckRequest(status = status)
+        return executeJson<UnifiedInboxAckResponse>(
+            method = "POST",
+            url = "$normalizedBase/mobile/inbox/${encodePath(id)}/ack",
+            bodyJson = json.encodeToString(body),
+            includeIdToken = true,
+        ).item
     }
 
     suspend fun registerNativePushToken(userId: String, pushToken: String) {
@@ -410,8 +517,16 @@ class RegentsApiClient(
         bodyJson: String? = null,
         includeIdToken: Boolean = false,
         requireIdToken: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): T {
-        val raw = executeRaw(method, url, bodyJson, includeIdToken = includeIdToken, requireIdToken = requireIdToken)
+        val raw = executeRaw(
+            method = method,
+            url = url,
+            bodyJson = bodyJson,
+            includeIdToken = includeIdToken,
+            requireIdToken = requireIdToken,
+            extraHeaders = extraHeaders,
+        )
         return json.decodeFromString(raw)
     }
 
@@ -422,11 +537,13 @@ class RegentsApiClient(
         accept: String = "application/json",
         includeIdToken: Boolean = false,
         requireIdToken: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url(url)
             .header("Accept", accept)
             .header("X-Regents-Client", "android/3.0.0")
+        extraHeaders.forEach { (k, v) -> builder.header(k, v) }
 
         val accessToken = accessTokenProvider()
         if (!accessToken.isNullOrBlank()) {

@@ -103,6 +103,7 @@ import androidx.navigation3.ui.NavDisplay
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.debug.DebugUiStressToggleBar
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RampDirection
@@ -436,7 +437,9 @@ fun RegentsRootApp(
             if (state.activeThread?.messages.isNullOrEmpty()) RegentBackdropStyle.FIELD else RegentBackdropStyle.PLAIN
         }
         selectedTabIndex == 3 -> {
-            if (!state.isSignedIn || (state.paymentRequests.isEmpty() && state.cloakApprovals.isEmpty())) {
+            if ((!state.isSignedIn && state.cloakApprovals.isEmpty()) ||
+                (state.paymentRequests.isEmpty() && state.cloakApprovals.isEmpty() && state.dedupedUnifiedInbox.isEmpty())
+            ) {
                 RegentBackdropStyle.FIELD
             } else {
                 RegentBackdropStyle.GLOWS
@@ -542,7 +545,7 @@ fun RegentsRootApp(
                     if (currentKey == RegentsNavKey.MainTabs) {
                         RegentsBottomTabBar(
                             selectedIndex = selectedTabIndex,
-                            pendingRequestsCount = if (state.isSignedIn) state.pendingApprovalsCount else 0,
+                            pendingRequestsCount = if (state.isSignedIn) state.pendingApprovalsCount else state.cloakApprovals.size,
                             onSelect = viewModel::setSelectedTab,
                         )
                     }
@@ -623,6 +626,7 @@ fun RegentsRootApp(
 
                                     1 -> WalletTabScreen(
                                         isSignedIn = state.isSignedIn,
+                                        account = state.currentAccount,
                                         smartAccountAddress = state.smartAccountAddress,
                                         smartAccountUsdc = state.smartAccountUsdc,
                                         connectedVaults = state.connectedVaults,
@@ -711,6 +715,8 @@ fun RegentsRootApp(
                                         isSignedIn = state.isSignedIn,
                                         paymentRequests = state.paymentRequests,
                                         cloakApprovals = state.cloakApprovals,
+                                        unifiedInbox = state.dedupedUnifiedInbox,
+                                        desktopActiveAtKeyboard = state.isDesktopActiveAtKeyboard,
                                         hideBalances = state.preferences.privacyState.hideBalances,
                                         networkStatus = state.networkStatus,
                                         walletSnapshotCachedAtMs = state.walletSnapshotCachedAtMs,
@@ -726,6 +732,7 @@ fun RegentsRootApp(
                                         onSelectCloakApproval = { app ->
                                             viewModel.openModal(ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(app)))
                                         },
+                                        onAckInboxItem = viewModel::ackInboxItem,
                                     )
                                 }
                             }
@@ -841,7 +848,9 @@ fun RegentsRootApp(
             val deck = state.activeModal == ActiveModalSheet.CloakControlDeck
             // The guide scans automatically. The deck waits for a tap. A failed scan can be retried.
             var scanAttempt by rememberSaveable(guide, deck) { mutableIntStateOf(if (guide) 1 else 0) }
-            if ((guide || deck) && scanAttempt > 0 && !state.isAppLocked && state.preferences.pairedCloakDevice == null) {
+            if ((guide || deck) && scanAttempt > 0 && !state.isAppLocked &&
+                state.preferences.pairedCloakDevices.size < CloakPairedDevice.MAX_PAIRED_DEVICES
+            ) {
                 LifecycleStartEffect(viewModel, scanAttempt) {
                     viewModel.startLanDiscovery()
                     onStopOrDispose { viewModel.stopLanDiscovery() }
@@ -850,6 +859,7 @@ fun RegentsRootApp(
             val nearby: LazyListScope.() -> Unit = {
                 nearbyComputers(
                     computers = if (state.isScanningLan && scanAttempt > 0) state.discoveredCloakServices else emptyList(),
+                    pairedDevices = state.preferences.pairedCloakDevices,
                     scanning = state.isScanningLan,
                     requested = scanAttempt > 0,
                     onToggleScan = { scanAttempt = if (state.isScanningLan) 0 else scanAttempt + 1 },
@@ -890,6 +900,7 @@ fun RegentsRootApp(
                 ActiveModalSheet.UniversalScanner, is ActiveModalSheet.ScanCloak -> if (!state.isAppLocked) key(modal) {
                     UniversalQrScannerSheet(
                         targetComputer = (modal as? ActiveModalSheet.ScanCloak)?.computer,
+                        targetDeviceHint = state.pendingPairDesktopHint,
                         onPayloadScanned = { payload ->
                             val parsed = RegentUniversalQR.parse(payload)
                             if (parsed is RegentUniversalQR.Payload.CloakPairing ||
@@ -993,6 +1004,7 @@ fun RegentsRootApp(
                         }
                     },
                     pairedDevice = state.preferences.pairedCloakDevice,
+                    pairedDevices = state.preferences.pairedCloakDevices,
                     controlStatus = state.cloakControlStatus,
                     lockdownDeliveryState = state.cloakLockdownState,
                     lockdownNote = state.cloakLockdownNote,
@@ -1000,9 +1012,14 @@ fun RegentsRootApp(
                     activeRoute = state.preferences.activeRoute,
                     activeModelId = state.preferences.activeModelId,
                     nearbyComputers = nearby,
+                    machineDirectory = state.machineDirectory,
+                    wakingMachineId = state.wakingMachineId,
                     isBusy = state.isSubmittingAction,
                     incomingTranscripts = state.incomingCloakTranscripts,
                     canPushActiveThread = state.activeThread?.messages?.isNotEmpty() == true,
+                    onSelectPairedDevice = viewModel::switchActiveCloakDesktop,
+                    onRefreshDirectory = viewModel::refreshMachineDirectory,
+                    onOpenCloudSprite = viewModel::openCloudSprite,
                     onPairViaQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
                     onCheckPairing = { device ->
                         requestNotificationsIfNeeded()
@@ -1031,7 +1048,7 @@ fun RegentsRootApp(
                         viewModel.refreshScreenshotFolders()
                         if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
                     },
-                    onUnpair = viewModel::unpairCloakDesktop,
+                    onUnpair = { viewModel.unpairCloakDesktop() },
                     notificationAccessState = notificationAccessState,
                     onRequestNotificationPermission = { requestNotificationsIfNeeded(explicitUserTap = true) },
                     onOpenNotificationSettings = ::openNotificationSettings,
@@ -1118,6 +1135,7 @@ fun RegentsRootApp(
                 }
 
                 ActiveModalSheet.ConnectedVaults -> ConnectedVaultsSheet(
+                    account = state.currentAccount,
                     smartAccountAddress = state.smartAccountAddress,
                     smartAccountUsdc = state.smartAccountUsdc,
                     connectedVaults = state.connectedVaults,
@@ -1136,6 +1154,7 @@ fun RegentsRootApp(
                     smartAccountAddress = state.smartAccountAddress,
                     hasLocalModelInstalled = hasLocalModelInstalled,
                     pairedCloak = state.preferences.pairedCloakDevice,
+                    pairedCloakDevices = state.preferences.pairedCloakDevices,
                     account = state.currentAccount,
                     nearbyComputers = nearby,
                     dismissedCard = state.preferences.dismissedTrioSetupGuide,

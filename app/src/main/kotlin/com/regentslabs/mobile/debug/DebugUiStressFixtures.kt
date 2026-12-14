@@ -628,7 +628,8 @@ object DebugUiStressFixtures {
             preferences = base.preferences.copy(
                 activeRoute = InferenceRoute.VENICE_TEE,
                 activeModelId = longModel.id,
-                pairedCloakDevice = pairedCloak,
+                pairedCloakDevices = listOf(pairedCloak),
+                activeCloakDeviceId = pairedCloak.deviceId,
             ),
             availableModels = listOf(longModel) + DefaultModels.curatedModels,
             cloakWallets = cloakWallets,
@@ -676,7 +677,10 @@ object DebugUiStressFixtures {
             serverAccount = account,
             smartAccountAddress = smartAddr,
             smartAccountUsdc = BaseUSDC.ZERO,
-            preferences = base.preferences.copy(pairedCloakDevice = null),
+            preferences = base.preferences.copy(
+                pairedCloakDevices = emptyList(),
+                activeCloakDeviceId = null,
+            ),
             connectedVaults = emptyList(),
             agents = emptyList(),
             agentPolicies = emptyMap(),
@@ -770,7 +774,10 @@ object DebugUiStressFixtures {
             serverAccount = account,
             smartAccountAddress = smartAddr,
             smartAccountUsdc = BaseUSDC.ONE_DOLLAR,
-            preferences = base.preferences.copy(pairedCloakDevice = pairedCloak),
+            preferences = base.preferences.copy(
+                pairedCloakDevices = listOf(pairedCloak),
+                activeCloakDeviceId = pairedCloak.deviceId,
+            ),
             cloakWallets = CloakWalletsSummaryResponse(
                 deviceName = pairedCloak.deviceName,
                 totalSpendableMicroUSD = 1_000_000L,

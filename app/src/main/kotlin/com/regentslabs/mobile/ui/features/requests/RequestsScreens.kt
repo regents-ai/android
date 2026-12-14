@@ -18,10 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,9 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.CloakPendingApproval
+import com.regentslabs.mobile.core.model.CloakRemoteApprovalKind
 import com.regentslabs.mobile.core.model.NetworkPosture
 import com.regentslabs.mobile.core.model.OfflineWalletSnapshot
 import com.regentslabs.mobile.core.model.PaymentRequestRecord
+import com.regentslabs.mobile.core.model.UnifiedInboxItem
 import com.regentslabs.mobile.data.hardware.NetworkMonitor
 import com.regentslabs.mobile.data.hardware.NotificationAccessState
 import com.regentslabs.mobile.ui.components.RegentCard
@@ -48,6 +54,7 @@ import com.regentslabs.mobile.ui.components.RegentEmptyState
 import com.regentslabs.mobile.ui.components.RegentHairlineList
 import com.regentslabs.mobile.ui.components.RegentNotificationRecoveryNotice
 import com.regentslabs.mobile.ui.components.RegentSectionEyebrow
+import com.regentslabs.mobile.ui.components.RegentStatusPill
 import com.regentslabs.mobile.ui.components.YukonMineralCard
 import com.regentslabs.mobile.ui.components.YukonSignalBars
 import com.regentslabs.mobile.ui.components.formatCount
@@ -67,6 +74,8 @@ fun RequestsTabScreen(
     isSignedIn: Boolean,
     paymentRequests: List<PaymentRequestRecord>,
     cloakApprovals: List<CloakPendingApproval>,
+    unifiedInbox: List<UnifiedInboxItem> = emptyList(),
+    desktopActiveAtKeyboard: Boolean = false,
     hideBalances: Boolean,
     networkStatus: NetworkMonitor.Status = NetworkMonitor.Status(),
     walletSnapshotCachedAtMs: Long? = null,
@@ -78,17 +87,18 @@ fun RequestsTabScreen(
     onRefresh: () -> Unit,
     onSelectPaymentRequest: (PaymentRequestRecord) -> Unit,
     onSelectCloakApproval: (CloakPendingApproval) -> Unit,
+    onAckInboxItem: (UnifiedInboxItem, String) -> Unit = { _, _ -> },
 ) {
     val chapter = LocalRegentChapter.current
 
-    if (!isSignedIn) {
+    if (!isSignedIn && cloakApprovals.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             RegentEmptyState(
-                title = "Payment requests",
-                message = "Sign in to review Base USDC requests. Each payment needs your signature.",
+                title = "Unified Inbox",
+                message = "Sign in to review Base USDC requests, Cloak desktop approvals, and routine updates.",
                 actionLabel = "Sign In",
                 onAction = onOpenSignIn,
             )
@@ -96,19 +106,24 @@ fun RequestsTabScreen(
         return
     }
 
-    if (paymentRequests.isEmpty() && cloakApprovals.isEmpty()) {
+    if (paymentRequests.isEmpty() && cloakApprovals.isEmpty() && unifiedInbox.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (desktopActiveAtKeyboard) {
+                    DesktopKeyboardPresenceChip()
+                }
                 RegentEmptyState(
                     title = "You’re all caught up",
-                    message = "When a paired agent requests USDC, you’ll see the amount and recipient here.",
+                    message = "Cloak biometric approvals, SIWA payment requests, and Keyfleet/Techtree routines appear here.",
                     actionLabel = "View Agents",
                     onAction = onViewAgents,
                 )
@@ -119,7 +134,6 @@ fun RequestsTabScreen(
                         blockedMessage = "Approval alerts are blocked in Android Settings.",
                         onEnable = onRequestNotificationPermission,
                         onOpenSettings = onOpenNotificationSettings,
-                        modifier = Modifier.padding(horizontal = 20.dp),
                     )
                 }
             }
@@ -129,7 +143,10 @@ fun RequestsTabScreen(
 
     val waitingPayments = paymentRequests.filter { it.isWaiting }
     val resolvedPayments = paymentRequests.filterNot { it.isWaiting }
-    val pendingTotalCount = waitingPayments.size + cloakApprovals.size
+    val pendingInboxApprovals = unifiedInbox.filter { it.isPending() && !it.isRoutine }
+    val pendingRoutines = unifiedInbox.filter { it.isPending() && it.isRoutine }
+    val resolvedInbox = unifiedInbox.filterNot { it.isPending() }
+    val pendingTotalCount = waitingPayments.size + cloakApprovals.size + pendingInboxApprovals.size + pendingRoutines.size
     val pendingUsdc = waitingPayments.fold(BaseUSDC.ZERO) { acc, r -> acc.saturatingPlus(r.parsedAmount) }
 
     LazyColumn(
@@ -137,7 +154,7 @@ fun RequestsTabScreen(
         verticalArrangement = Arrangement.Top,
         modifier = Modifier.fillMaxSize(),
     ) {
-        // Warm Ochre Yukon mineral hero summary card for pending approvals
+        // Warm Ochre Yukon mineral hero summary card for unified inbox
         item {
             YukonMineralCard(
                 tone = YukonTileTone.WARM_OCHRE,
@@ -154,15 +171,15 @@ fun RequestsTabScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "Biometric approval queue",
+                            text = "Unified Inbox · Trio Queue",
                             style = RegentType.Eyebrow,
                             color = RegentColors.MineralInkSecondary,
                         )
                         Text(
                             text = if (pendingTotalCount > 0) {
-                                "${formatCount(pendingTotalCount)} waiting for signature"
+                                "${formatCount(pendingTotalCount)} waiting for your review"
                             } else {
-                                "All requests resolved"
+                                "All items resolved"
                             },
                             style = RegentType.Title,
                             color = RegentColors.MineralInkPrimary,
@@ -185,6 +202,12 @@ fun RequestsTabScreen(
                         color = RegentColors.MineralInkSecondary,
                     )
                 }
+            }
+        }
+        if (desktopActiveAtKeyboard) {
+            item {
+                Spacer(Modifier.height(12.dp))
+                DesktopKeyboardPresenceChip()
             }
         }
         if (notificationAccessState != NotificationAccessState.ENABLED) {
@@ -287,33 +310,235 @@ fun RequestsTabScreen(
             }
         }
 
-        if (resolvedPayments.isNotEmpty()) {
-            val recentResolved = resolvedPayments.take(50)
+        if (pendingInboxApprovals.isNotEmpty()) {
             itemsIndexed(
-                items = recentResolved,
-                key = { _, req -> "resolved_req_${req.id}" },
-            ) { idx, req ->
+                items = pendingInboxApprovals,
+                key = { _, item -> "inbox_app_${item.id}" },
+            ) { idx, item ->
                 RegentCardSlice(
                     isFirst = idx == 0,
-                    isLast = idx == recentResolved.lastIndex,
+                    isLast = idx == pendingInboxApprovals.lastIndex,
                     modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = if (idx == 0) 14.dp else 0.dp,
-                        bottom = if (idx == recentResolved.lastIndex) 10.dp else 0.dp,
+                        bottom = if (idx == pendingInboxApprovals.lastIndex) 10.dp else 0.dp,
                     ),
                 ) {
                     if (idx == 0) {
-                        RegentSectionEyebrow(text = "History", accent = chapter.key)
+                        RegentSectionEyebrow(text = "Synced Desktop & Agent Prompts", accent = RegentColors.Warning)
                         Spacer(Modifier.height(6.dp))
                     }
-                    PaymentRequestHairlineRow(
-                        request = req,
-                        hideBalances = hideBalances,
-                        onClick = { onSelectPaymentRequest(req) },
+                    UnifiedInboxHairlineRow(
+                        item = item,
+                        onAck = { status -> onAckInboxItem(item, status) },
                     )
                 }
+            }
+        }
+
+        if (pendingRoutines.isNotEmpty()) {
+            itemsIndexed(
+                items = pendingRoutines,
+                key = { _, item -> "inbox_routine_${item.id}" },
+            ) { idx, item ->
+                RegentCardSlice(
+                    isFirst = idx == 0,
+                    isLast = idx == pendingRoutines.lastIndex,
+                    modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (idx == 0) 14.dp else 0.dp,
+                        bottom = if (idx == pendingRoutines.lastIndex) 10.dp else 0.dp,
+                    ),
+                ) {
+                    if (idx == 0) {
+                        RegentSectionEyebrow(text = "Keyfleet & Techtree Routines", accent = chapter.key)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    UnifiedInboxHairlineRow(
+                        item = item,
+                        onAck = { status -> onAckInboxItem(item, status) },
+                    )
+                }
+            }
+        }
+
+        if (resolvedPayments.isNotEmpty() || resolvedInbox.isNotEmpty()) {
+            val recentResolvedPayments = resolvedPayments.take(50)
+            val recentResolvedInbox = resolvedInbox.take(15)
+            val totalResolved = recentResolvedPayments.size + recentResolvedInbox.size
+            if (recentResolvedPayments.isNotEmpty()) {
+                itemsIndexed(
+                    items = recentResolvedPayments,
+                    key = { _, req -> "resolved_req_${req.id}" },
+                ) { idx, req ->
+                    val isLastOverall = recentResolvedInbox.isEmpty() && idx == recentResolvedPayments.lastIndex
+                    RegentCardSlice(
+                        isFirst = idx == 0,
+                        isLast = isLastOverall,
+                        modifier = Modifier.padding(top = if (idx == 0) 16.dp else 0.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (idx == 0) 14.dp else 0.dp,
+                            bottom = if (isLastOverall) 10.dp else 0.dp,
+                        ),
+                    ) {
+                        if (idx == 0) {
+                            RegentSectionEyebrow(text = "History", accent = chapter.key)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        PaymentRequestHairlineRow(
+                            request = req,
+                            hideBalances = hideBalances,
+                            onClick = { onSelectPaymentRequest(req) },
+                        )
+                    }
+                }
+            }
+            if (recentResolvedInbox.isNotEmpty()) {
+                itemsIndexed(
+                    items = recentResolvedInbox,
+                    key = { _, item -> "resolved_inbox_${item.id}" },
+                ) { idx, item ->
+                    val isFirstOverall = recentResolvedPayments.isEmpty() && idx == 0
+                    val isLastOverall = idx == recentResolvedInbox.lastIndex
+                    RegentCardSlice(
+                        isFirst = isFirstOverall,
+                        isLast = isLastOverall,
+                        modifier = Modifier.padding(top = if (isFirstOverall) 16.dp else 0.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = if (isFirstOverall) 14.dp else 0.dp,
+                            bottom = if (isLastOverall) 10.dp else 0.dp,
+                        ),
+                    ) {
+                        if (isFirstOverall && totalResolved > 0) {
+                            RegentSectionEyebrow(text = "History", accent = chapter.key)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        UnifiedInboxHairlineRow(
+                            item = item,
+                            onAck = { status -> onAckInboxItem(item, status) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopKeyboardPresenceChip() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(RegentColors.Surface)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Keyboard,
+            contentDescription = null,
+            tint = RegentColors.Success,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = "Active on Cloak Desktop · phone alerts paused",
+            style = RegentType.MonoSmall,
+            color = RegentColors.Chrome,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun UnifiedInboxHairlineRow(
+    item: UnifiedInboxItem,
+    onAck: (String) -> Unit,
+) {
+    val chapter = LocalRegentChapter.current
+    val pending = item.isPending()
+    val approvalKind = item.resolvedApprovalKind
+    val tone = when {
+        !pending -> RegentColors.TextMuted
+        approvalKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> RegentColors.Error
+        approvalKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> chapter.key
+        item.isCloakApproval -> RegentColors.Warning
+        item.isRoutine -> chapter.key
+        else -> RegentColors.Warning
+    }
+    val icon = when {
+        approvalKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> Icons.Rounded.GppMaybe
+        approvalKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> Icons.Rounded.VerifiedUser
+        item.isCloakApproval -> Icons.Rounded.Computer
+        item.isRoutine -> Icons.Rounded.AutoAwesome
+        else -> Icons.Rounded.Schedule
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = normalizeDisplayName(item.title),
+                style = RegentType.DisplayItem,
+                color = if (pending) tone else RegentColors.Chrome,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.summary.isNotBlank()) {
+                Text(
+                    text = item.summary,
+                    style = RegentType.Body14,
+                    color = RegentColors.TextMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val meta = listOfNotNull(
+                item.machineName?.takeIf { it.isNotBlank() },
+                item.pushSuppressedReason?.takeIf { it.isNotBlank() }?.let { "Desktop alert" },
+            ).joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(
+                    text = meta,
+                    style = RegentType.MonoSmall,
+                    color = RegentColors.TextSubtle,
+                )
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RequestStatusBadge(
+                label = if (pending) item.kindLabel else item.status.replaceFirstChar { it.uppercase() },
+                icon = icon,
+                tone = tone,
+            )
+            if (pending) {
+                RegentStatusPill(
+                    label = if (item.isRoutine) "Ack" else "Dismiss",
+                    color = chapter.key,
+                    onClick = { onAck("acknowledged") },
+                )
             }
         }
     }
@@ -327,16 +552,26 @@ private fun CloakApprovalHairlineRow(
 ) {
     val chapter = LocalRegentChapter.current
     val isLargeFont = LocalDensity.current.fontScale >= 1.4f
+    val resolvedKind = approval.resolvedKind
     val tone = when {
         approval.safetyBlockReason != null -> RegentColors.Error
+        resolvedKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> RegentColors.Error
+        resolvedKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> chapter.key
         approval.isPrivateMoneyRail -> chapter.key
         else -> RegentColors.Warning
     }
     val badgeLabel = when {
         approval.safetyBlockReason != null -> "Blocked"
+        resolvedKind == CloakRemoteApprovalKind.SECRET_TRIPWIRE -> "Secret Tripwire"
+        resolvedKind == CloakRemoteApprovalKind.PERMISSION_CENTER -> "Permission"
         !approval.privacyMetadata?.protocolBadge.isNullOrBlank() -> approval.privacyMetadata?.protocolBadge.orEmpty()
-        approval.isPrivateMoneyRail -> approval.resolvedKind.label
+        approval.isPrivateMoneyRail -> resolvedKind.label
         else -> "Cloak"
+    }
+    val badgeIcon = when (resolvedKind) {
+        CloakRemoteApprovalKind.SECRET_TRIPWIRE -> Icons.Rounded.GppMaybe
+        CloakRemoteApprovalKind.PERMISSION_CENTER -> Icons.Rounded.VerifiedUser
+        else -> Icons.Rounded.Computer
     }
     val amountDisplay = approval.formattedAmount?.takeIf { it.isNotBlank() }
         ?: approval.amount?.let { "${it.formattedDollars()} USDC" }
@@ -359,7 +594,7 @@ private fun CloakApprovalHairlineRow(
             }
             RequestStatusBadge(
                 label = badgeLabel,
-                icon = Icons.Rounded.Computer,
+                icon = badgeIcon,
                 tone = tone,
             )
         } else {
@@ -382,7 +617,7 @@ private fun CloakApprovalHairlineRow(
                 }
                 RequestStatusBadge(
                     label = badgeLabel,
-                    icon = Icons.Rounded.Computer,
+                    icon = badgeIcon,
                     tone = tone,
                     modifier = Modifier.weight(1f, fill = false),
                 )

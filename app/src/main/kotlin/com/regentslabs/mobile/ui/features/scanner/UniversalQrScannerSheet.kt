@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,6 +96,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 fun UniversalQrScannerSheet(
     onPayloadScanned: (String) -> Unit,
     targetComputer: DiscoveredCloakService? = null,
+    targetDeviceHint: String? = null,
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -236,6 +238,31 @@ fun UniversalQrScannerSheet(
                         Text(targetComputer.displayName, style = RegentType.SemiBold)
                         Text(targetComputer.endpointUrl, style = RegentType.MonoSmall, color = RegentColors.TextMuted)
                         Text("Scan the pairing QR on this computer, then approve in Cloak Desktop.", style = RegentType.Caption)
+                    }
+                }
+
+                if (targetComputer == null && !targetDeviceHint.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(RegentDimens.CardRadius))
+                            .background(RegentColors.Success.copy(alpha = RegentColors.TintFillAlpha))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Wifi,
+                            contentDescription = null,
+                            tint = RegentColors.Success,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = targetDeviceHint,
+                            style = RegentType.Caption,
+                            color = RegentColors.Chrome,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
 
