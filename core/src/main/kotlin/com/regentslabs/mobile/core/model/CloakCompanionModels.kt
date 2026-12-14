@@ -320,6 +320,117 @@ data class CloakApprovalPrivacyMetadata(
 }
 
 @Serializable
+enum class CloakApprovalStage(val wire: String) {
+    CLAIM_OR_FUND("claimOrFund"),
+    FINAL_PUBLISH("finalPublish"),
+    EXECUTE("execute"),
+    CONFIGURE("configure");
+
+    companion object {
+        fun parse(raw: String?): CloakApprovalStage? = entries.firstOrNull { it.wire == raw?.trim() }
+    }
+}
+
+@Serializable
+enum class CloakDeviceGrantScope(val wire: String) {
+    APPROVALS_SIGN("approvals:sign"),
+    CONTROL_LOCKDOWN("control:lockdown"),
+    WORK_MONITOR("work:monitor"),
+    CHAT_MESH("chat:mesh"),
+    GUARDIAN_BACKUP("guardian:backup"),
+}
+
+@Serializable
+enum class CloakRemoteCommandDeliveryState(val wire: String) {
+    QUEUED_LOCALLY("queued_locally"),
+    SENT("sent"),
+    DELIVERED("delivered"),
+    ACKNOWLEDGED("acknowledged"),
+    EXECUTED("executed"),
+    UNREACHABLE_PENDING_CONNECTIVITY("unreachable_pending_connectivity"),
+    EXPIRED("expired"),
+    REJECTED_EPOCH_DRIFT("rejected_epoch_drift"),
+}
+
+/**
+ * Minimal-info push wakeup payload carried over FCM. Structurally omits amounts, destinations,
+ * titles, and prompts; Android pulls full signed ApprovalBindingV3 details directly from Desktop.
+ */
+@Serializable
+data class CloakMinimalPushWakeupPayload(
+    val type: String = "cloak_proposal_pending",
+    val deviceFingerprint: String,
+    val proposalId: String,
+    val urgency: String = "normal",
+)
+
+/**
+ * Exact-effect RFC 8785 JCS approval binding matching Rust `approval_contract::ApprovalBindingV3`,
+ * Go `handoff/companion.go`, and iOS `CloakApprovalBindingV3` byte-for-byte.
+ */
+@Serializable
+data class CloakApprovalBindingV3(
+    val schemaVersion: Int = 3,
+    val approvalId: String,
+    val operationKind: String,
+    val stage: String,
+    val destination: String,
+    val artifactOrArgsSha256: String,
+    val maxCostMicroUsd: Long,
+    val currency: String,
+    val expiresAtRfc3339: String,
+    val policyEpoch: Long,
+    val postureHash: String,
+    val challengeNonce: String,
+    val approvingPrincipalId: String,
+    val approvingDeviceId: String,
+) {
+    fun canonicalJcsString(): String {
+        fun esc(s: String): String = buildString {
+            append('"')
+            for (ch in s) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) append("\\u%04x".format(Locale.US, ch.code)) else append(ch)
+                }
+            }
+            append('"')
+        }
+        return buildString {
+            append('{')
+            append("\"approvalId\":").append(esc(approvalId.lowercase(Locale.US)))
+            append(",\"approvingDeviceId\":").append(esc(approvingDeviceId))
+            append(",\"approvingPrincipalId\":").append(esc(approvingPrincipalId))
+            append(",\"artifactOrArgsSha256\":").append(esc(artifactOrArgsSha256))
+            append(",\"challengeNonce\":").append(esc(challengeNonce))
+            append(",\"currency\":").append(esc(currency))
+            append(",\"destination\":").append(esc(destination))
+            append(",\"expiresAtRfc3339\":").append(esc(expiresAtRfc3339))
+            append(",\"maxCostMicroUsd\":").append(maxCostMicroUsd)
+            append(",\"operationKind\":").append(esc(operationKind))
+            append(",\"policyEpoch\":").append(policyEpoch)
+            append(",\"postureHash\":").append(esc(postureHash))
+            append(",\"schemaVersion\":").append(schemaVersion)
+            append(",\"stage\":").append(esc(stage))
+            append('}')
+        }
+    }
+
+    fun canonicalJcsBytes(): ByteArray = canonicalJcsString().toByteArray(Charsets.UTF_8)
+
+    fun canonicalSha256(): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonicalJcsBytes())
+        return "sha256:" + digest.joinToString("") { "%02x".format(Locale.US, it) }
+    }
+}
+
+@Serializable
 data class CloakPendingApproval(
     val id: String,
     val kind: String = "wallet_transfer",
@@ -338,6 +449,13 @@ data class CloakPendingApproval(
     val expiresAt: String? = null,
     val challengeNonce: String = "",
     val privacyMetadata: CloakApprovalPrivacyMetadata? = null,
+    val schemaVersion: Int? = null,
+    val stage: String? = null,
+    val artifactOrArgsSha256: String? = null,
+    val currency: String? = null,
+    val policyEpoch: Long? = null,
+    val postureHash: String? = null,
+    val approvingPrincipalId: String? = null,
 ) {
     val resolvedKind: CloakRemoteApprovalKind
         get() = CloakRemoteApprovalKind.parse(kind)
@@ -410,7 +528,9 @@ data class CloakRemoteApprovalDecisionRequest(
     val decidedByDevice: String,
     val signature: String? = null,
     val publicKey: String? = null,
-    val signaturePayloadVersion: Int = 2,
+    val signaturePayloadVersion: Int = 3,
+    val approvingDeviceId: String? = null,
+    val expectedPolicyEpoch: Long? = null,
     val note: String? = null,
 ) {
     init {
@@ -422,6 +542,23 @@ data class CloakRemoteApprovalDecisionRequest(
 
     companion object {
         const val APPROVAL_SIGNATURE_PREFIX = "ecdsa-p256-sha256="
+
+        fun canonicalSigningPayloadV3(
+            binding: CloakApprovalBindingV3,
+            decision: String,
+        ): ByteArray = ("v3|${decision.trim().lowercase(Locale.US)}|${binding.canonicalJcsString()}")
+            .toByteArray(Charsets.UTF_8)
+
+        fun verifyEcdsaP256BindingV3Signature(
+            signatureHeader: String?,
+            binding: CloakApprovalBindingV3,
+            decision: String,
+            publicKey: java.security.PublicKey,
+        ): Boolean = verifyEcdsaP256Payload(
+            signatureHeader = signatureHeader,
+            payload = canonicalSigningPayloadV3(binding, decision),
+            publicKey = publicKey,
+        )
 
         fun canonicalSigningPayload(
             approvalId: String,
@@ -500,6 +637,8 @@ data class CloakRemoteApprovalDecisionResponse(
     val status: String,
     val decidedAt: String = "",
     val biometricVerified: Boolean = false,
+    val deliveryState: String? = null,
+    val policyEpoch: Long? = null,
     val message: String? = null,
 )
 

@@ -247,6 +247,12 @@ class CloakCompanionClient(
         bodyJson = json.encodeToString(CloakControlEarnRequest(provider = provider, action = if (start) "start" else "stop")),
     )
 
+    data class CloakLockdownDeliveryResult(
+        val deliveryState: com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState,
+        val status: CloakRemoteControlStatus? = null,
+        val note: String,
+    )
+
     suspend fun lockDesktopToLocalOnly(device: CloakPairedDevice, bearerToken: String): CloakRemoteControlStatus =
         executeControlRequest(
             device = device,
@@ -255,6 +261,28 @@ class CloakCompanionClient(
             method = "POST",
             bodyJson = json.encodeToString(CloakControlSecurityProfileRequest(securityProfile = "localOnly")),
         )
+
+    /**
+     * Explicit delivery-tracked lockdown call: never claims immediate execution when the desktop
+     * is asleep or unreachable over LAN/Tailscale.
+     */
+    suspend fun lockDesktopToLocalOnlyTracked(
+        device: CloakPairedDevice,
+        bearerToken: String,
+    ): CloakLockdownDeliveryResult = runCatching {
+        val st = lockDesktopToLocalOnly(device, bearerToken)
+        CloakLockdownDeliveryResult(
+            deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.EXECUTED,
+            status = st,
+            note = "Desktop confirmed Local-only lockdown.",
+        )
+    }.getOrElse { err ->
+        CloakLockdownDeliveryResult(
+            deliveryState = com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState.UNREACHABLE_PENDING_CONNECTIVITY,
+            status = null,
+            note = "Lockdown not confirmed — desktop is unreachable or asleep (${err.message ?: "no response"}). Immediate execution cannot be guaranteed until connectivity returns.",
+        )
+    }
 
     private suspend fun executeControlRequest(
         device: CloakPairedDevice,
@@ -310,6 +338,25 @@ class CloakCompanionClient(
         val list = runCatching { json.decodeFromString<CloakPendingApprovalsResponse>(raw).approvals }
             .getOrElse { json.decodeFromString<List<CloakPendingApproval>>(raw) }
         return list.filter { it.status.equals("pending", ignoreCase = true) && !it.isExpired() }
+    }
+
+    /** Direct authenticated pull of a single bound proposal triggered by a minimal-info FCM wakeup. */
+    suspend fun fetchApproval(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        approvalId: String,
+    ): CloakPendingApproval {
+        val validApprovalId = validateUuidPathParam(approvalId, "approvalId")
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/approvals/$validApprovalId",
+            method = "GET",
+            bearerToken = bearerToken,
+            requireHmacSignature = true,
+            expectedFingerprint = device.fingerprint,
+        )
+        return json.decodeFromString(raw)
     }
 
     suspend fun submitApprovalDecision(
