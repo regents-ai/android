@@ -35,6 +35,7 @@ import com.regentslabs.mobile.core.model.ToolCallTrace
 import com.regentslabs.mobile.core.model.UnifiedActivityItem
 import com.regentslabs.mobile.core.model.VeniceAccountBalance
 import com.regentslabs.mobile.core.model.WalletSummaryItem
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrder
 import com.regentslabs.mobile.core.model.WritingModelOrder
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.SecretTripwire
@@ -191,6 +192,11 @@ data class RegentsUiState(
     val agentPolicies: Map<String, RegentSpendPolicy> = emptyMap(),
     val paymentRequests: List<PaymentRequestRecord> = emptyList(),
     val writingOrders: List<WritingModelOrder> = emptyList(),
+    val techtreeUpliftOrders: List<TechtreeUpliftOrder> = emptyList(),
+    val isLoadingTechtreeUpliftOrders: Boolean = false,
+    val downloadingTechtreeOrderId: String? = null,
+    val downloadedTechtreeOrderPaths: Map<String, String> = emptyMap(),
+    val techtreeUpliftError: String? = null,
 
     // Chat, Privacy Shield & Memory
     val threads: List<ChatThread> = emptyList(),

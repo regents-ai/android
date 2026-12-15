@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -28,9 +29,11 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.regentslabs.mobile.BuildConfig
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrder
 import com.regentslabs.mobile.ui.components.RegentBackdrop
 import com.regentslabs.mobile.ui.components.RegentBackdropStyle
 import com.regentslabs.mobile.ui.components.RegentCard
@@ -646,6 +650,13 @@ fun RegentsAccountCard(
 @Composable
 fun RegentsAccountDetailSheet(
     account: RegentsAccountSummary,
+    upliftOrders: List<TechtreeUpliftOrder> = emptyList(),
+    isLoadingUpliftOrders: Boolean = false,
+    downloadingOrderId: String? = null,
+    downloadedOrderPaths: Map<String, String> = emptyMap(),
+    upliftError: String? = null,
+    onRefreshUpliftOrders: () -> Unit = {},
+    onDownloadUpliftPackage: (TechtreeUpliftOrder) -> Unit = {},
     onScanQr: () -> Unit,
     onOpenHelp: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -765,6 +776,97 @@ fun RegentsAccountDetailSheet(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                item {
+                    RegentCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            RegentSectionEyebrow("Techtree Uplift Deliveries (${upliftOrders.size})", accent = chapter.key)
+                            TextButton(
+                                onClick = onRefreshUpliftOrders,
+                                enabled = !isLoadingUpliftOrders,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh Techtree deliveries",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isLoadingUpliftOrders) "Refreshing…" else "Refresh", style = RegentType.Caption)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        if (upliftOrders.isEmpty()) {
+                            Text(
+                                text = upliftError ?: "No Base x402 or Tempo MPP Skill uplift orders yet.",
+                                style = RegentType.Body14,
+                                color = RegentColors.TextMuted,
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                upliftOrders.forEach { order ->
+                                    val savedPath = downloadedOrderPaths[order.id]
+                                    val isDownloading = downloadingOrderId == order.id
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = order.title,
+                                                style = RegentType.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = order.paymentRailLabel,
+                                                style = RegentType.MonoSmall,
+                                                color = chapter.key,
+                                            )
+                                        }
+                                        Text(
+                                            text = order.statusSummary,
+                                            style = RegentType.Caption,
+                                            color = RegentColors.TextMuted,
+                                        )
+                                        if (savedPath != null) {
+                                            Text(
+                                                text = "Saved to $savedPath",
+                                                style = RegentType.MonoSmall,
+                                                color = RegentColors.Success,
+                                            )
+                                        }
+                                        if (order.packageReady) {
+                                            RegentSecondaryButton(
+                                                text = when {
+                                                    isDownloading -> "Verifying & downloading…"
+                                                    savedPath != null -> "Download .tar.gz again"
+                                                    else -> "Download .tar.gz"
+                                                },
+                                                icon = Icons.Rounded.Download,
+                                                loading = isDownloading,
+                                                enabled = downloadingOrderId == null,
+                                                onClick = { onDownloadUpliftPackage(order) },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (!upliftError.isNullOrBlank() && upliftOrders.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(upliftError, style = RegentType.Caption, color = RegentColors.Error)
                         }
                     }
                 }

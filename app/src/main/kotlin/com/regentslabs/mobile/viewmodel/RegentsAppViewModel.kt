@@ -28,6 +28,7 @@ import com.regentslabs.mobile.core.model.RampDirection
 import com.regentslabs.mobile.core.model.RampTransaction
 import com.regentslabs.mobile.core.model.RegentPrivacySubsystem
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrder
 import com.regentslabs.mobile.core.network.FeedbackSubmissionReceipt
 import com.regentslabs.mobile.core.network.FeedbackSubmissionRequest
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
@@ -459,6 +460,8 @@ class RegentsAppViewModel(
     fun deleteAgent(agent: AgentRecord) = agentsStore.deleteAgent(agent)
     fun refreshWritingOrders() = agentsStore.refreshWritingOrders()
     fun createWritingModelDraft() = agentsStore.createWritingModelDraft()
+    fun refreshTechtreeUpliftOrders() = agentsStore.refreshTechtreeUpliftOrders()
+    fun downloadTechtreeUpliftPackage(order: TechtreeUpliftOrder) = agentsStore.downloadTechtreeUpliftPackage(order)
 
     fun updateComposerText(text: String) = chatStore.updateComposerText(text)
     fun selectThread(threadId: String) = chatStore.selectThread(threadId)

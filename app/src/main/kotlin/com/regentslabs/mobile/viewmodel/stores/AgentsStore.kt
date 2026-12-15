@@ -1,16 +1,25 @@
 package com.regentslabs.mobile.viewmodel.stores
 
+import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.PairingCodeIssued
 import com.regentslabs.mobile.core.model.PairingCodeStatus
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrder
 import com.regentslabs.mobile.core.model.WritingModelOrder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 
@@ -255,4 +264,98 @@ class AgentsStore(
             }
         }
     }
+
+    fun refreshTechtreeUpliftOrders() {
+        host.scope.launch {
+            if (host.state.isPreviewSession || !host.state.isSignedIn) return@launch
+            host.updateState { it.copy(isLoadingTechtreeUpliftOrders = true, techtreeUpliftError = null) }
+            runCatching { host.container.apiClient.listTechtreeUpliftOrders() }
+                .onSuccess { orders ->
+                    host.updateState {
+                        it.copy(
+                            techtreeUpliftOrders = orders,
+                            isLoadingTechtreeUpliftOrders = false,
+                            techtreeUpliftError = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    host.updateState {
+                        it.copy(
+                            isLoadingTechtreeUpliftOrders = false,
+                            techtreeUpliftError = err.message ?: "Could not load Techtree uplift orders.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun downloadTechtreeUpliftPackage(order: TechtreeUpliftOrder) {
+        host.scope.launch {
+            if (host.state.isPreviewSession || !host.state.isSignedIn) {
+                host.postSnackbar("Sign in with Privy to download Techtree packages.")
+                return@launch
+            }
+            host.updateState { it.copy(downloadingTechtreeOrderId = order.id, techtreeUpliftError = null) }
+            try {
+                val downloaded = host.container.apiClient.downloadTechtreeOrderPackage(
+                    orderId = order.id,
+                    expectedSha256 = order.packageSha256,
+                    preferredFilename = order.packageFilename,
+                )
+                val savedLocation = saveVerifiedPackageToDownloads(downloaded.filename, downloaded.bytes)
+                host.updateState { state ->
+                    state.copy(
+                        downloadingTechtreeOrderId = null,
+                        downloadedTechtreeOrderPaths = state.downloadedTechtreeOrderPaths + (order.id to savedLocation),
+                        techtreeUpliftError = null,
+                    )
+                }
+                host.postSnackbar("Saved ${downloaded.filename} to Downloads (SHA-256 ${downloaded.sha256.take(12)}…)")
+            } catch (err: Throwable) {
+                val msg = err.message ?: "Download failed."
+                host.updateState { it.copy(downloadingTechtreeOrderId = null, techtreeUpliftError = msg) }
+                host.postSnackbar("Download failed: $msg")
+            }
+        }
+    }
+
+    private suspend fun saveVerifiedPackageToDownloads(filename: String, bytes: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            val context = host.container.application
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/gzip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IOException("Could not create entry in Android Downloads.")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: throw IOException("Could not write to Android Downloads.")
+                    val publish = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(uri, publish, null, null)
+                    "Downloads/$filename"
+                } catch (err: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw err
+                }
+            } else {
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                dir.mkdirs()
+                val target = File(dir, filename)
+                val tmp = File(dir, ".$filename.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+                target.absolutePath
+            }
+        }
 }

@@ -35,6 +35,9 @@ import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.SingleAgentResponse
 import com.regentslabs.mobile.core.model.SpendPoliciesListResponse
 import com.regentslabs.mobile.core.model.SpendPolicySingleResponse
+import com.regentslabs.mobile.core.model.TechtreeUpliftDownloadedPackage
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrder
+import com.regentslabs.mobile.core.model.TechtreeUpliftOrdersResponse
 import com.regentslabs.mobile.core.model.UnifiedActivityPage
 import com.regentslabs.mobile.core.model.UpdateSpendPolicyRequest
 import com.regentslabs.mobile.core.model.WritingModelOrder
@@ -51,9 +54,11 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -71,6 +76,7 @@ class RegentsApiException(
 class RegentsApiClient(
     private val baseUrl: String = "https://regents-mobile-server.fly.dev",
     private val writingOrderHost: String = "regents.sh",
+    private val writingOrderBaseUrl: String? = null,
     private val client: OkHttpClient = RegentsHttpFactory.createEphemeralClient(
         allowLanCleartext = false,
         readTimeoutMs = 30_000L,
@@ -85,6 +91,8 @@ class RegentsApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val normalizedBase = baseUrl.trimEnd('/')
+    private val techtreeBase: String
+        get() = (writingOrderBaseUrl ?: "https://${writingOrderHost.trimEnd('/')}").trimEnd('/')
 
     // MARK: - Auth, Account & Portfolio
 
@@ -398,8 +406,143 @@ class RegentsApiClient(
             val product: String = WritingModelOrder.TWEET_WRITER_PRODUCT,
             val requestId: String,
         )
-        val url = "https://${writingOrderHost.trimEnd('/')}/api/v1/techtree/writing/orders"
+        val url = "$techtreeBase/api/v1/techtree/writing/orders"
         return executeJson("POST", url, json.encodeToString(Draft(requestId = requestId)), includeIdToken = true, requireIdToken = true)
+    }
+
+    // MARK: - Techtree Skill & Environment Uplift Orders & Verified Packages (/api/v1/account/techtree/orders)
+
+    suspend fun listTechtreeUpliftOrders(): List<TechtreeUpliftOrder> {
+        val url = "$techtreeBase/api/v1/account/techtree/orders"
+        return executeJson<TechtreeUpliftOrdersResponse>(
+            method = "GET",
+            url = url,
+            includeIdToken = true,
+            requireIdToken = false,
+        ).orders
+    }
+
+    suspend fun downloadTechtreeOrderPackage(
+        orderId: String,
+        expectedSha256: String? = null,
+        preferredFilename: String? = null,
+    ): TechtreeUpliftDownloadedPackage = withContext(Dispatchers.IO) {
+        val safeOrderId = validateTechtreeOrderId(orderId)
+        val url = "$techtreeBase/api/v1/account/techtree/orders/$safeOrderId/package"
+
+        val posture = networkPostureProvider()
+        if (!posture.isOnline && !url.startsWith("http://127.0.0.1") && !url.startsWith("http://localhost")) {
+            throw OfflineNetworkException()
+        }
+
+        val accessToken = accessTokenProvider()
+        if (accessToken.isNullOrBlank()) {
+            throw RegentsApiException(401, "Sign in with Privy to download this package.")
+        }
+        val idToken = idTokenProvider()
+
+        val builder = Request.Builder()
+            .url(url)
+            .get()
+            .header("Accept", "application/gzip, application/octet-stream, */*")
+            .header("X-Regents-Client", "android/3.0.0")
+            .header("Authorization", "Bearer $accessToken")
+        if (!idToken.isNullOrBlank()) {
+            builder.header("Privy-Id-Token", idToken)
+        }
+
+        val downloadClient = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(60_000L, TimeUnit.MILLISECONDS)
+            .build()
+
+        downloadClient.newCall(builder.build()).execute().use { response ->
+            if (response.code in 300..399) {
+                throw RegentsApiException(response.code, "Unexpected redirect while downloading Techtree package.")
+            }
+            if (response.code == 409) {
+                throw RegentsApiException(409, "This uplift package is not ready to download yet.", errorCode = "package_not_delivered")
+            }
+            if (!response.isSuccessful) {
+                val errBody = runCatching { response.body.string().take(512) }.getOrNull()
+                throw RegentsApiException(
+                    statusCode = response.code,
+                    message = "Couldn't download Techtree package (HTTP ${response.code}).",
+                    body = errBody,
+                )
+            }
+
+            val stream = response.body.byteStream()
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16_384)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_TECHTREE_PACKAGE_BYTES) {
+                    throw RegentsApiException(413, "Downloaded Techtree package exceeded the 32 MiB limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            val bytes = out.toByteArray()
+            val computedSha = sha256Hex(bytes)
+
+            val headerSha = response.header("X-Package-SHA256")?.trim()?.lowercase()
+            if (!headerSha.isNullOrEmpty() && headerSha != computedSha) {
+                throw RegentsApiException(502, "Downloaded package checksum did not match server header; file was not saved.")
+            }
+            val expSha = expectedSha256?.trim()?.lowercase()
+            if (!expSha.isNullOrEmpty() && expSha != computedSha) {
+                throw RegentsApiException(502, "Downloaded package checksum did not match order record; file was not saved.")
+            }
+
+            val headerFilename = extractDispositionFilename(response.header("Content-Disposition"))
+            val filename = sanitizePackageFilename(preferredFilename ?: headerFilename, safeOrderId)
+            TechtreeUpliftDownloadedPackage(
+                orderId = safeOrderId,
+                filename = filename,
+                sha256 = computedSha,
+                bytes = bytes,
+            )
+        }
+    }
+
+    private fun validateTechtreeOrderId(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 64 || !trimmed.all { it.isLetterOrDigit() || it == '-' }) {
+            throw RegentsApiException(400, "Invalid Techtree order identifier.")
+        }
+        return trimmed
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun extractDispositionFilename(disposition: String?): String? {
+        if (disposition.isNullOrBlank()) return null
+        val idx = disposition.indexOf("filename=", ignoreCase = true)
+        if (idx < 0) return null
+        val raw = disposition.substring(idx + 9).substringBefore(';').trim().trim('"')
+        return raw.takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizePackageFilename(raw: String?, orderId: String): String {
+        val fallback = "techtree-order-${orderId.take(8)}.tar.gz"
+        if (raw.isNullOrBlank()) return fallback
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\')
+        val clean = leaf.filter { it.code < 128 && (it.isLetterOrDigit() || it == '-' || it == '_' || it == '.') }
+            .trim('.')
+        if (clean.isEmpty()) return fallback
+        val suffixed = if (clean.endsWith(".tar.gz")) clean else "$clean.tar.gz"
+        return suffixed.take(120)
+    }
+
+    companion object {
+        private const val MAX_TECHTREE_PACKAGE_BYTES = 32 * 1024 * 1024
     }
 
     // MARK: - Internal Pipeline

@@ -1212,12 +1212,22 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
-                ActiveModalSheet.AccountDetail -> RegentsAccountDetailSheet(
-                    account = state.currentAccount,
-                    onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
-                    onOpenHelp = { openHelpFor(RegentHelpTopic.ACCOUNT_CARD) },
-                    onDismiss = viewModel::dismissModal,
-                )
+                ActiveModalSheet.AccountDetail -> {
+                    LaunchedEffect(Unit) { viewModel.refreshTechtreeUpliftOrders() }
+                    RegentsAccountDetailSheet(
+                        account = state.currentAccount,
+                        upliftOrders = state.techtreeUpliftOrders,
+                        isLoadingUpliftOrders = state.isLoadingTechtreeUpliftOrders,
+                        downloadingOrderId = state.downloadingTechtreeOrderId,
+                        downloadedOrderPaths = state.downloadedTechtreeOrderPaths,
+                        upliftError = state.techtreeUpliftError,
+                        onRefreshUpliftOrders = viewModel::refreshTechtreeUpliftOrders,
+                        onDownloadUpliftPackage = viewModel::downloadTechtreeUpliftPackage,
+                        onScanQr = { viewModel.openModal(ActiveModalSheet.UniversalScanner) },
+                        onOpenHelp = { openHelpFor(RegentHelpTopic.ACCOUNT_CARD) },
+                        onDismiss = viewModel::dismissModal,
+                    )
+                }
 
                 is ActiveModalSheet.PairAgent -> PairAgentSheet(
                     initialCode = modal.initialCode,
