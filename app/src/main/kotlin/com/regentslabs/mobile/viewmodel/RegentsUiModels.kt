@@ -104,6 +104,7 @@ sealed interface ActiveModalSheet {
     data class ScanCloak(val computer: DiscoveredCloakService) : ActiveModalSheet
     data object CommandPalette : ActiveModalSheet
     data object ModelPicker : ActiveModalSheet
+    data class ModelTransfer(val modelId: String) : ActiveModalSheet
     data class CloakMeshModelDetail(val model: CloakMeshModel) : ActiveModalSheet
     data object OpenFaceDesktopBrowse : ActiveModalSheet
     data object CloakControlDeck : ActiveModalSheet

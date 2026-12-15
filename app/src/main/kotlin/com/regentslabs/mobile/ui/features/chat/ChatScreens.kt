@@ -97,7 +97,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -171,7 +173,7 @@ fun ChatTabScreen(
     activeRoute: InferenceRoute,
     modifier: Modifier = Modifier,
     activeModelId: String = "",
-    activeModelName: String,
+    hasModelTransfer: Boolean,
     modelStatus: String? = null,
     availableRamGb: Double? = null,
     hasLocalMemory: Boolean = false,
@@ -218,6 +220,11 @@ fun ChatTabScreen(
     val chapter = LocalRegentChapter.current
     val isShortViewport = with(LocalDensity.current) {
         LocalWindowInfo.current.containerSize.height - WindowInsets.ime.getBottom(this) < 480.dp.roundToPx()
+    }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val openModels = {
+        keyboard?.hide()
+        onOpenModelPicker()
     }
     val listState = rememberLazyListState()
     val streamingOverlay by streamingOverlayFlow.collectAsStateWithLifecycle()
@@ -280,7 +287,7 @@ fun ChatTabScreen(
             .fillMaxSize()
             .imePadding(),
     ) {
-        // Keep RAM and Tools together when they need a second line.
+        // Keep the transfer shortcut or RAM alongside Tools when the row wraps.
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -298,7 +305,22 @@ fun ChatTabScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isLocalRoute && availableRamGb != null) {
+                if (isShortViewport && hasModelTransfer && modelStatus != null) {
+                    TextButton(
+                        onClick = openModels,
+                        modifier = Modifier.widthIn(max = 144.dp)
+                            .semantics { onClick(label = "Manage in Models", action = null) },
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = modelStatus,
+                            style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (isLocalRoute && availableRamGb != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -343,9 +365,9 @@ fun ChatTabScreen(
         }
 
         if (modelStatus != null && !isShortViewport) {
-            TextButton(onClick = onOpenModelPicker, modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = openModels, modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "$modelStatus · $activeModelName",
+                    text = modelStatus,
                     style = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1284,6 +1306,7 @@ fun ModelPickerSheet(
     supportsOpenFaceBrowse: Boolean = false,
     onInspectMeshModel: (CloakMeshModel) -> Unit = {},
     onOpenOpenFaceBrowse: () -> Unit = {},
+    transferModelId: String? = null,
 ) {
     val chapter = LocalRegentChapter.current
     val grouped = remember(models) { models.groupBy { it.route } }
@@ -1319,8 +1342,10 @@ fun ModelPickerSheet(
                 )
             }
 
-            InferenceRoute.entries.sortedByDescending { it == activeRoute }.forEach { route ->
-                val routeModels = grouped[route].orEmpty().sortedByDescending { it.id == activeModelId }
+            val firstRoute = if (transferModelId != null) InferenceRoute.ON_DEVICE else activeRoute
+            InferenceRoute.entries.sortedByDescending { it == firstRoute }.forEach { route ->
+                val firstId = if (route == InferenceRoute.ON_DEVICE) transferModelId ?: activeModelId else activeModelId
+                val routeModels = grouped[route].orEmpty().sortedByDescending { it.id == firstId }
                 if (routeModels.isNotEmpty()) {
                     item {
                         FlowRow(

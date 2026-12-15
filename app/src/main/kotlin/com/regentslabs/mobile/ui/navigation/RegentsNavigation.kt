@@ -385,6 +385,10 @@ fun RegentsRootApp(
     val selectedModel = state.localModelStates.firstOrNull {
         state.preferences.activeRoute == InferenceRoute.ON_DEVICE && it.modelId == state.preferences.activeModelId
     }
+    val chatTransfer = pendingModel
+        ?: selectedModel?.takeIf { it.failure != null || (!it.installed && it.installedBytes > 0) }
+        ?: state.localModelStates.firstOrNull { !it.installed && it.installedBytes > 0 }
+        ?: state.localModelStates.firstOrNull { it.transferFailure != null }
     val deckModel = pendingModel ?: selectedModel ?: state.localModelStates.firstOrNull { it.installedFailure != null }
         ?: state.localModelStates.firstOrNull { it.failure != null }
         ?: state.localModelStates.firstOrNull { it.hasUsableFile } ?: state.localModelStates.firstOrNull()
@@ -566,17 +570,25 @@ fun RegentsRootApp(
                                         pendingAttachments = state.pendingAttachments,
                                         activeRoute = state.preferences.activeRoute,
                                         activeModelId = state.preferences.activeModelId,
-                                        activeModelName = compactModelTitle,
-                                        modelStatus = selectedModel?.let { transfer ->
-                                            val model = DefaultModels.curatedModels.firstOrNull { it.id == transfer.modelId }
-                                            when {
+                                        hasModelTransfer = chatTransfer != null,
+                                        modelStatus = (chatTransfer ?: selectedModel)?.let { transfer ->
+                                            val hardware = state.telemetry ?: return@let null
+                                            val model = state.availableModels.firstOrNull {
+                                                it.route == InferenceRoute.ON_DEVICE && it.id == transfer.modelId
+                                            } ?: return@let null
+                                            val status = when {
                                                 transfer.downloading || transfer.waitingForWifi -> transfer.statusLabel
                                                 transfer.installedFailure != null -> "Replace in Models"
-                                                transfer.installed -> null
+                                                transfer.fromFile && transfer.failure != null -> "Retry import"
+                                                transfer.installed && transfer.failure != null -> "Review in Models"
                                                 transfer.failure != null -> "Retry in Models"
-                                                model != null && (state.telemetry?.totalRamGb ?: 0.0) >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
-                                                else -> null
+                                                transfer.installed -> return@let null
+                                                transfer.installedBytes > 0 -> transfer.statusLabel
+                                                hardware.totalRamGb >= OnDeviceInferenceEngine.requiredTotalRamGb(model) -> "Manage in Models"
+                                                else -> return@let null
                                             }
+                                            if (chatTransfer == null) "$status · $compactModelTitle"
+                                            else "${model.displayName.substringBefore(" (")} · $status"
                                         },
                                         availableRamGb = state.telemetry?.availableRamGb,
                                         hasLocalMemory = state.userMdContent.isNotBlank() || state.memoryMdContent.isNotBlank(),
@@ -606,7 +618,12 @@ fun RegentsRootApp(
                                         onAttachDocument = viewModel::attachDocument,
                                         onRemoveAttachment = viewModel::removeAttachment,
                                         onToggleReadAloud = viewModel::toggleReadAloud,
-                                        onOpenModelPicker = { viewModel.openModal(ActiveModalSheet.ModelPicker) },
+                                        onOpenModelPicker = {
+                                            viewModel.openModal(
+                                                chatTransfer?.let { ActiveModalSheet.ModelTransfer(it.modelId) }
+                                                    ?: ActiveModalSheet.ModelPicker,
+                                            )
+                                        },
                                         onOpenCloakDeck = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
                                         onOpenInspector = { viewModel.openModal(ActiveModalSheet.InferenceInspector) },
                                         onOpenSamplingControls = { viewModel.openModal(ActiveModalSheet.SamplingControls) },
@@ -945,8 +962,9 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
-                ActiveModalSheet.ModelPicker -> state.telemetry?.let { tel ->
+                ActiveModalSheet.ModelPicker, is ActiveModalSheet.ModelTransfer -> state.telemetry?.let { tel ->
                     ModelPickerSheet(
+                        transferModelId = (modal as? ActiveModalSheet.ModelTransfer)?.modelId,
                         modelControls = modelControls,
                         models = state.availableModels,
                         cloakMeshModels = state.cloakMeshModels,
