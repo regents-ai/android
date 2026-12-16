@@ -1538,6 +1538,7 @@ fun CloakControlDeckSheet(
     onSelectMeshModel: (String?) -> Unit = {},
     supportsOpenFaceBrowse: Boolean = false,
     onOpenOpenFaceBrowse: () -> Unit = {},
+    onOpenAztecZkMoney: () -> Unit = {},
     onToggleAppsPaused: (Boolean) -> Unit,
     onToggleEarnServing: (provider: String, start: Boolean) -> Unit,
     onLockLocalOnly: () -> Unit,
@@ -1841,6 +1842,13 @@ fun CloakControlDeckSheet(
                             RegentSecondaryButton("Sync Vaults", onClick = onSyncWallets, modifier = Modifier.weight(1f))
                             RegentSecondaryButton("Guardian", onClick = onSyncGuardian, modifier = Modifier.weight(1f))
                         }
+                        Spacer(Modifier.height(8.dp))
+                        RegentSecondaryButton(
+                            text = "Aztec · zk.money (Revolut)",
+                            icon = Icons.Rounded.VerifiedUser,
+                            onClick = onOpenAztecZkMoney,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Spacer(Modifier.height(8.dp))
                         RegentPrimaryButton(
                             text = "Push Thread to Desktop",

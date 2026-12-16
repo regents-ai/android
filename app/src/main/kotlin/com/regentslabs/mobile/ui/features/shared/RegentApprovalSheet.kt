@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.ui.features.shared
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -24,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -169,9 +173,12 @@ fun RegentApprovalSheet(
                         val approval = target.approval
                         val expired = approval.isExpired(nowMs) || isExpiredByClock
                         val safetyBlock = approval.safetyBlockReason
-                        val canApprove = !expired && safetyBlock == null
+                        val needsRiskAck = approval.requiresExplicitRiskAck
+                        var riskAcknowledged by remember(approval.id) { mutableStateOf(false) }
+                        val canApprove = !expired && safetyBlock == null && (!needsRiskAck || riskAcknowledged)
                         ApprovalHeaderRow(
                             eyebrow = when {
+                                approval.isAztecZkTlsAction -> "Aztec · zk.money zkTLS Co-Sign"
                                 approval.isPrivateMoneyRail -> "Private Money Co-Sign"
                                 approval.isClearSignWalletAction -> "ERC-7730 Wallet Clear-Sign"
                                 approval.resolvedKind == CloakRemoteApprovalKind.AGENT_HOME_PROPOSAL -> "Agent Home Proposal"
@@ -184,6 +191,91 @@ fun RegentApprovalSheet(
                         Text(text = approval.title, style = RegentType.Title)
                         if (approval.effectiveDetail.isNotBlank()) {
                             Text(text = approval.effectiveDetail, style = RegentType.Body, color = RegentColors.TextMuted)
+                        }
+
+                        approval.aztecZkTlsMetadata?.let { az ->
+                            RegentCard(
+                                containerColor = RegentColors.Bg,
+                                borderColor = if (safetyBlock != null) RegentColors.Error.copy(alpha = 0.55f) else chapter.key.copy(alpha = 0.45f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RegentSectionEyebrow(
+                                        text = "Aztec · zkTLS Proof",
+                                        accent = if (safetyBlock != null) RegentColors.Error else chapter.key,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    az.protocolBadge?.trim()?.takeIf { it.isNotEmpty() }?.let { badge ->
+                                        RegentStatusPill(
+                                            label = badge,
+                                            color = if (safetyBlock != null) RegentColors.Error else chapter.key,
+                                            leadingIcon = Icons.Rounded.VerifiedUser,
+                                        )
+                                    }
+                                }
+                                RegentMetricRow(
+                                    label = "Network",
+                                    value = az.resolvedNetwork.label,
+                                    valueColor = if (az.isPreviewSafeNetwork) RegentColors.Success else RegentColors.Error,
+                                )
+                                RegentMetricRow(
+                                    label = "Fiat Rail",
+                                    value = listOfNotNull(
+                                        az.fiatRail.replaceFirstChar { it.uppercase() },
+                                        az.fiatAmountDisplay?.takeIf { it.isNotBlank() },
+                                    ).joinToString(" · "),
+                                )
+                                az.zkTlsScheme?.trim()?.takeIf { it.isNotEmpty() }?.let { scheme ->
+                                    RegentMetricRow("zkTLS Scheme", scheme, mono = true)
+                                }
+                                az.notaryLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { notary ->
+                                    RegentMetricRow("Notary", notary)
+                                }
+                                RegentMetricRow(
+                                    label = "Local Proof",
+                                    value = if (az.localProofVerified) "Verified on Android" else "Not verified (blocked)",
+                                    valueColor = if (az.localProofVerified) RegentColors.Success else RegentColors.Error,
+                                )
+                                RegentMetricRow(
+                                    label = "Network Path",
+                                    value = when {
+                                        az.torRouted -> "Isolated Tor circuit"
+                                        !az.resolvedNetwork.requiresTor -> "Local Sandbox loopback"
+                                        else -> "Clearnet (blocked)"
+                                    },
+                                    valueColor = if (az.torRouted || !az.resolvedNetwork.requiresTor) RegentColors.Success else RegentColors.Error,
+                                )
+                                az.aztecRecipientShort?.trim()?.takeIf { it.isNotEmpty() }?.let { recipient ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Aztec Recipient", recipient, mono = true)
+                                    }
+                                }
+                                az.shortProofCommitment?.let { commit ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Proof Commitment", commit, mono = true)
+                                    }
+                                }
+                                az.shortNullifierHash?.let { nullifier ->
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        RegentMetricRow("Nullifier Hash", nullifier, mono = true)
+                                    }
+                                }
+                                if (az.warnings.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    az.warnings.forEach { warn ->
+                                        if (warn.isNotBlank()) {
+                                            Text(
+                                                text = "Notice: $warn",
+                                                style = RegentType.Caption,
+                                                color = RegentColors.Warning,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         approval.clearSignMetadata?.let { cs ->
@@ -412,6 +504,37 @@ fun RegentApprovalSheet(
                                 style = RegentType.Caption,
                                 color = RegentColors.Success,
                             )
+                        }
+
+                        if (!expired && safetyBlock == null && needsRiskAck) {
+                            RegentCard(
+                                containerColor = RegentColors.Bg,
+                                borderColor = RegentColors.Warning.copy(alpha = 0.5f),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable { riskAcknowledged = !riskAcknowledged },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = riskAcknowledged,
+                                        onCheckedChange = { riskAcknowledged = it },
+                                    )
+                                    Text(
+                                        text = if (approval.isAztecZkTlsAction) {
+                                            "I confirm this is an Aztec Sandbox/Testnet preview action and verified the zkTLS commitment above."
+                                        } else {
+                                            "I reviewed the warnings above and explicitly confirm this wallet action."
+                                        },
+                                        style = RegentType.Caption,
+                                        color = RegentColors.Prose,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
                         }
 
                         if (canApprove) {

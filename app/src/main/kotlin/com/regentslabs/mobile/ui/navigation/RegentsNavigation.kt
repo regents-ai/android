@@ -149,6 +149,7 @@ import com.regentslabs.mobile.ui.features.settings.SettingsScreen
 import com.regentslabs.mobile.ui.features.shared.RegentApprovalSheet
 import com.regentslabs.mobile.ui.features.shared.RegentTrioConnectSheet
 import com.regentslabs.mobile.ui.features.shared.nearbyComputers
+import com.regentslabs.mobile.ui.features.wallet.AztecZkMoneySheet
 import com.regentslabs.mobile.ui.features.wallet.ConnectedVaultsSheet
 import com.regentslabs.mobile.ui.features.wallet.ReceiveUsdcSheet
 import com.regentslabs.mobile.ui.features.wallet.RegentFundingSheet
@@ -671,6 +672,7 @@ fun RegentsRootApp(
                                             if (backStack.lastOrNull() != RegentsNavKey.UnifiedActivity) backStack.add(RegentsNavKey.UnifiedActivity)
                                         },
                                         onOpenCloakHandoff = { viewModel.openModal(ActiveModalSheet.CloakControlDeck) },
+                                        onOpenAztecZkMoney = { viewModel.openModal(ActiveModalSheet.AztecZkMoney) },
                                         onOpenGuardian = {
                                             if (backStack.lastOrNull() != RegentsNavKey.GuardianVault) backStack.add(RegentsNavKey.GuardianVault)
                                         },
@@ -944,6 +946,9 @@ fun RegentsRootApp(
                         add(CommandPaletteAction("cloak", "Cloak Control Deck", "Pair desktop, push/pull threads & LAN scan", "Cloak", Icons.Rounded.Computer) {
                             viewModel.openModal(ActiveModalSheet.CloakControlDeck)
                         })
+                        add(CommandPaletteAction("aztec", "Aztec · zk.money (Revolut)", "Preview Revolut zkTLS private funding & shielded notes", "Wallet", Icons.Rounded.Shield) {
+                            viewModel.openModal(ActiveModalSheet.AztecZkMoney)
+                        })
                         add(CommandPaletteAction("screenshots", "Cloak Screenshot Search", "Search local desktop screenshots privately", "Cloak", Icons.Rounded.ImageSearch) {
                             viewModel.refreshScreenshotFolders()
                             if (backStack.lastOrNull() != RegentsNavKey.ScreenshotSearch) backStack.add(RegentsNavKey.ScreenshotSearch)
@@ -1013,6 +1018,32 @@ fun RegentsRootApp(
                     onDismiss = viewModel::dismissModal,
                 )
 
+                ActiveModalSheet.AztecZkMoney -> AztecZkMoneySheet(
+                    pairedCloak = state.preferences.pairedCloakDevice,
+                    aztecSummary = state.cloakWallets?.aztec,
+                    supportsLiveAztecZkTls = state.supportsAztecZkTls,
+                    connectionsPolicy = state.preferences.privacyState.allowedConnectionsPolicy,
+                    hideBalances = state.preferences.privacyState.hideBalances,
+                    handoffs = state.aztecHandoffs,
+                    activeHandoff = state.activeAztecHandoff,
+                    isLoading = state.aztecHandoffLoading,
+                    errorMessage = state.aztecHandoffError,
+                    proofBusy = state.aztecProofBusy,
+                    verifiedProof = state.aztecVerifiedProof,
+                    proofErrors = state.aztecProofErrors,
+                    onRefresh = viewModel::refreshAztecHandoffs,
+                    onPrepareIntent = viewModel::prepareAztecRevolutIntent,
+                    onSelectHandoff = viewModel::selectAztecHandoff,
+                    onClearActiveHandoff = viewModel::clearActiveAztecHandoff,
+                    onMarkRevolutInitiated = viewModel::markAztecRevolutPaymentInitiated,
+                    onVerifyLocalProof = viewModel::verifyLocalAztecZkTlsProof,
+                    onSubmitProofForApproval = viewModel::submitVerifiedAztecProof,
+                    onOpenRevolutPayUrl = viewModel::openExternalUrl,
+                    onCopyValue = { label, _ -> viewModel.postSnackbar("Copied $label") },
+                    onOpenHelp = { openHelpFor(RegentHelpTopic.AZTEC_ZKMONEY) },
+                    onDismiss = viewModel::dismissModal,
+                )
+
                 ActiveModalSheet.SamplingControls -> SamplingControlsSheet(
                     parameters = state.preferences.inferenceParameters,
                     selectedPresetId = state.preferences.systemPromptPresetId,
@@ -1079,6 +1110,9 @@ fun RegentsRootApp(
                     supportsOpenFaceBrowse = state.supportsOpenFaceBrowse,
                     onOpenOpenFaceBrowse = {
                         viewModel.openModal(ActiveModalSheet.OpenFaceDesktopBrowse)
+                    },
+                    onOpenAztecZkMoney = {
+                        viewModel.openModal(ActiveModalSheet.AztecZkMoney)
                     },
                     onToggleAppsPaused = viewModel::setCloakAppsPaused,
                     onToggleEarnServing = viewModel::setCloakEarnServing,

@@ -126,6 +126,7 @@ class RegentsAppViewModel(
         host = host,
         onRefreshLiveData = { walletStore.refreshAllLiveData() },
         onPairCloakDesktop = { payload -> cloakStore.pairCloakDesktop(payload) },
+        onHandleAztecHandoffQr = { payload -> cloakStore.handleAztecHandoffQr(payload) },
         onClearPendingCloudReview = { chatStore.clearPendingCloudReview() },
         onAppendSharedText = { shared -> chatStore.appendSharedText(shared) },
         onCreateNewThread = { chatStore.createNewThread() },
@@ -521,6 +522,48 @@ class RegentsAppViewModel(
         model: com.regentslabs.mobile.core.model.OpenFaceDiscoverModel,
         quantOption: com.regentslabs.mobile.core.model.OpenFaceDiscoverQuantOption? = null,
     ) = cloakStore.stageOpenFaceModel(model = model, quantOption = quantOption)
+
+    // Priority #7: Aztec / zk.money + Revolut zkTLS Handoff
+    fun refreshAztecHandoffs() = cloakStore.refreshAztecHandoffs()
+    fun prepareAztecRevolutIntent(
+        action: com.regentslabs.mobile.core.model.AztecHandoffAction,
+        network: com.regentslabs.mobile.core.model.AztecNetworkKind,
+        fiatCurrency: com.regentslabs.mobile.core.model.AztecFiatCurrency,
+        fiatAmountMinor: Int,
+        targetAsset: com.regentslabs.mobile.core.model.AztecTargetAsset,
+        zkTlsScheme: com.regentslabs.mobile.core.model.AztecZkTlsScheme,
+        revolutRevtag: String? = null,
+        memoTag: String? = null,
+        forceSandboxWalkthrough: Boolean = false,
+    ) = cloakStore.prepareAztecRevolutIntent(
+        action = action,
+        network = network,
+        fiatCurrency = fiatCurrency,
+        fiatAmountMinor = fiatAmountMinor,
+        targetAsset = targetAsset,
+        zkTlsScheme = zkTlsScheme,
+        revolutRevtag = revolutRevtag,
+        memoTag = memoTag,
+        forceSandboxWalkthrough = forceSandboxWalkthrough,
+    )
+    fun selectAztecHandoff(session: com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession) =
+        cloakStore.selectAztecHandoff(session)
+    fun markAztecRevolutPaymentInitiated(session: com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession) =
+        cloakStore.markAztecRevolutPaymentInitiated(session)
+    fun verifyLocalAztecZkTlsProof(
+        session: com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession,
+        rawProofPayloadText: String?,
+        nullifierHashInput: String?,
+        useSandboxPreviewProof: Boolean = false,
+    ) = cloakStore.verifyLocalAztecZkTlsProof(
+        session = session,
+        rawProofPayloadText = rawProofPayloadText,
+        nullifierHashInput = nullifierHashInput,
+        useSandboxPreviewProof = useSandboxPreviewProof,
+    )
+    fun submitVerifiedAztecProof(session: com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession) =
+        cloakStore.submitVerifiedAztecProof(session)
+    fun clearActiveAztecHandoff() = cloakStore.clearActiveAztecHandoff()
     fun setCloakAppsPaused(paused: Boolean) = cloakStore.setCloakAppsPaused(paused)
     fun setCloakEarnServing(provider: String, start: Boolean) = cloakStore.setCloakEarnServing(provider, start)
     fun lockCloakDesktopToLocalOnly() = cloakStore.lockCloakDesktopToLocalOnly()
@@ -540,12 +583,16 @@ class RegentsAppViewModel(
     // --- Preferences & Keystore Settings ---
 
     fun setMasterPrivacyEnabled(enabled: Boolean) {
+        if (enabled) cloakStore.teardownForLocalOnly()
         viewModelScope.launch {
             container.preferencesRepository.updatePrivacyState { it.withMasterEnabled(enabled) }
         }
     }
 
     fun setPrivacySubsystem(subsystem: RegentPrivacySubsystem, enabled: Boolean) {
+        if (enabled && subsystem == RegentPrivacySubsystem.CLOAK_LOCAL_ONLY) {
+            cloakStore.teardownForLocalOnly()
+        }
         viewModelScope.launch {
             container.preferencesRepository.updatePrivacyState { it.withSubsystem(subsystem, enabled) }
         }

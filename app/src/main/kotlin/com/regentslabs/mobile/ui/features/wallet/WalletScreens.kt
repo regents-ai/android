@@ -154,6 +154,7 @@ fun WalletTabScreen(
     onOpenVeniceTopUp: () -> Unit,
     onOpenFullActivity: () -> Unit,
     onOpenCloakHandoff: () -> Unit,
+    onOpenAztecZkMoney: () -> Unit = {},
     onOpenGuardian: () -> Unit,
     onToggleCloakAppsPaused: (Boolean) -> Unit,
     onRefillCloakTarget: (CloakRefillTarget) -> Unit,
@@ -392,6 +393,7 @@ fun WalletTabScreen(
                 onToggleCloakAppsPaused = onToggleCloakAppsPaused,
                 onRefillTarget = onRefillCloakTarget,
                 onOpenCloakHandoff = onOpenCloakHandoff,
+                onOpenAztecZkMoney = onOpenAztecZkMoney,
                 onOpenGuardian = onOpenGuardian,
                 onOpenVeniceTopUp = onOpenVeniceTopUp,
                 onSelectApproval = onSelectCloakApproval,
@@ -592,6 +594,7 @@ private fun ConnectedVaultsDrawerCard(
     onToggleCloakAppsPaused: (Boolean) -> Unit,
     onRefillTarget: (CloakRefillTarget) -> Unit,
     onOpenCloakHandoff: () -> Unit,
+    onOpenAztecZkMoney: () -> Unit = {},
     onOpenGuardian: () -> Unit,
     onOpenVeniceTopUp: () -> Unit,
     onSelectApproval: (CloakPendingApproval) -> Unit,
@@ -736,6 +739,12 @@ private fun ConnectedVaultsDrawerCard(
                             onClick = onOpenCloakHandoff,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        RegentSecondaryButton(
+                            text = "Aztec · zk.money (Revolut Preview)",
+                            icon = Icons.Rounded.Shield,
+                            onClick = onOpenAztecZkMoney,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     } else {
                         cloakControlStatus?.let { ctrl ->
                             val serving = ctrl.earn.providers.firstOrNull { it.isServing }
@@ -824,6 +833,20 @@ private fun ConnectedVaultsDrawerCard(
                                     it.isAvailable,
                                 )
                             }
+                            cloakWallets.aztec?.let { az ->
+                                DrawerRailRow(
+                                    "Aztec · zk.money",
+                                    "${az.resolvedNetwork.label} · ${az.torPosture} · ${pluralize(az.sanitizedNoteCount, "note")}",
+                                    if (hideBalances) "••••" else (az.shieldedBalanceText ?: az.status),
+                                    az.isAvailable,
+                                )
+                            }
+                            RegentSecondaryButton(
+                                text = "Aztec · zk.money (Revolut Preview)",
+                                icon = Icons.Rounded.Shield,
+                                onClick = onOpenAztecZkMoney,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

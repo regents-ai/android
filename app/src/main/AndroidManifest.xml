@@ -71,6 +71,9 @@
                 <data
                     android:host="cloak-pair"
                     android:scheme="cloak" />
+                <data
+                    android:host="aztec-handoff"
+                    android:scheme="cloak" />
             </intent-filter>
 
             <!-- HTTPS App Links (regents.sh & mobile server return URLs) -->

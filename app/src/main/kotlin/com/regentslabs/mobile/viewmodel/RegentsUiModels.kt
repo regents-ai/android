@@ -2,6 +2,8 @@ package com.regentslabs.mobile.viewmodel
 
 import com.regentslabs.mobile.core.model.ActiveGuarantee
 import com.regentslabs.mobile.core.model.AgentRecord
+import com.regentslabs.mobile.core.model.AztecLocalProofVerifier
+import com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.ChatAttachment
 import com.regentslabs.mobile.core.model.ChatThread
@@ -108,6 +110,7 @@ sealed interface ActiveModalSheet {
     data class ModelTransfer(val modelId: String) : ActiveModalSheet
     data class CloakMeshModelDetail(val model: CloakMeshModel) : ActiveModalSheet
     data object OpenFaceDesktopBrowse : ActiveModalSheet
+    data object AztecZkMoney : ActiveModalSheet
     data object CloakControlDeck : ActiveModalSheet
     data object InferenceInspector : ActiveModalSheet
     data object SamplingControls : ActiveModalSheet
@@ -226,6 +229,14 @@ data class RegentsUiState(
     val openFaceStagingModelIds: Set<String> = emptySet(),
     val openFaceStagedMessages: Map<String, String> = emptyMap(),
     val openFaceNeedsRebrowse: Boolean = false,
+    // Priority #7: Aztec / zk.money + Revolut zkTLS Handoff
+    val aztecHandoffs: List<AztecZkTlsHandoffSession> = emptyList(),
+    val activeAztecHandoff: AztecZkTlsHandoffSession? = null,
+    val aztecHandoffLoading: Boolean = false,
+    val aztecHandoffError: String? = null,
+    val aztecProofBusy: Boolean = false,
+    val aztecVerifiedProof: AztecLocalProofVerifier.VerificationResult.Verified? = null,
+    val aztecProofErrors: List<String> = emptyList(),
     val cloakApprovals: List<CloakPendingApproval> = emptyList(),
     val incomingCloakTranscripts: List<CloakTranscript> = emptyList(),
     val cloakGuardianBundle: CloakVaultGuardianBundle? = null,
@@ -272,6 +283,10 @@ data class RegentsUiState(
     val supportsOpenFaceBrowse: Boolean
         get() = preferences.pairedCloakDevice?.confirmed == true &&
             "openface-browse" in cloakCapabilities
+
+    val supportsAztecZkTls: Boolean
+        get() = preferences.pairedCloakDevice?.confirmed == true &&
+            "aztec-zktls" in cloakCapabilities
 
     val currentAccount: RegentsAccountSummary
         get() = serverAccount

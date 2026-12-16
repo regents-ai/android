@@ -22,6 +22,7 @@ class NavigationRouterStore(
     private val host: RegentsStoreHost,
     private val onRefreshLiveData: () -> Unit,
     private val onPairCloakDesktop: (RegentUniversalQR.Payload.CloakPairing) -> Unit,
+    private val onHandleAztecHandoffQr: (RegentUniversalQR.Payload.AztecHandoff) -> Unit = {},
     private val onClearPendingCloudReview: () -> Unit,
     private val onAppendSharedText: (String) -> Unit,
     private val onCreateNewThread: () -> Unit,
@@ -142,6 +143,8 @@ class NavigationRouterStore(
             }
 
             is RegentUniversalQR.Payload.CloakPairing -> onPairCloakDesktop(parsed)
+
+            is RegentUniversalQR.Payload.AztecHandoff -> onHandleAztecHandoffQr(parsed)
 
             is RegentUniversalQR.Payload.RegentsAuth -> fetchQrAuthChallenge(parsed)
 

@@ -217,6 +217,7 @@ data class CloakWalletsSummaryResponse(
     val venice: CloakVeniceWalletSummary? = null,
     val arc: CloakArcWalletSummary? = null,
     val shielded: CloakShieldedWalletSummary? = null,
+    val aztec: CloakAztecWalletSummary? = null,
     val wallets: List<CloakWalletSummaryItem> = emptyList(),
     val signatureVerified: Boolean = false,
     val fetchedAtEpochMs: Long = 0L,
@@ -257,7 +258,8 @@ data class CloakWalletsSummaryResponse(
             arc?.depositAddress.orEmpty(),
             shielded?.shieldedBalanceText.orEmpty(),
         ) + wallets.flatMap { listOf(it.label, it.address) }
-        return fields.flatMap { CloakRedactionGuard.findViolations(it) }
+        return fields.flatMap { CloakRedactionGuard.findViolations(it) } +
+            aztec?.redactionViolations().orEmpty()
     }
 }
 
@@ -285,10 +287,15 @@ enum class CloakRemoteApprovalKind(
     ARKHAI_DEAL("arkhai_deal", "Arkhai GPU Deal", false),
     SECRETS_BROKER_LEASE("secrets_broker_lease", "Secrets & SSH Lease", false),
     SECRET_TRIPWIRE("secret_tripwire", "Privacy Shield Tripwire", false),
+    AZTEC_ZKTLS_FUND("aztec_zktls_fund", "Aztec zkTLS Funding", true),
+    AZTEC_ZKTLS_CLAIM("aztec_zktls_claim", "Aztec zkTLS Claim", true),
     UNKNOWN("unknown", "Unknown Desktop Action", false);
 
     val isClearSignWalletAction: Boolean
         get() = this == ERC7730_CLEAR_SIGN || this == SAFE_EXEC_TX || this == ALLOWANCE_REVOKE
+
+    val isAztecZkTlsAction: Boolean
+        get() = this == AZTEC_ZKTLS_FUND || this == AZTEC_ZKTLS_CLAIM
 
     companion object {
         fun parse(raw: String?): CloakRemoteApprovalKind =
@@ -568,6 +575,7 @@ data class CloakPendingApproval(
     val privacyMetadata: CloakApprovalPrivacyMetadata? = null,
     val clearSignMetadata: CloakApprovalClearSignMetadata? = null,
     val agentHomeMetadata: CloakApprovalAgentHomeMetadata? = null,
+    val aztecZkTlsMetadata: CloakApprovalAztecZkTlsMetadata? = null,
     val schemaVersion: Int? = null,
     val stage: String? = null,
     val artifactOrArgsSha256: String? = null,
@@ -584,6 +592,12 @@ data class CloakPendingApproval(
 
     val isClearSignWalletAction: Boolean
         get() = resolvedKind.isClearSignWalletAction
+
+    val isAztecZkTlsAction: Boolean
+        get() = resolvedKind.isAztecZkTlsAction
+
+    val requiresExplicitRiskAck: Boolean
+        get() = isAztecZkTlsAction || clearSignMetadata?.requiresExplicitRiskAck == true
 
     val isBindingV3: Boolean
         get() = schemaVersion == 3
@@ -680,6 +694,7 @@ data class CloakPendingApproval(
     fun redactionViolations(): List<String> = buildList {
         clearSignMetadata?.let { addAll(it.redactionViolations()) }
         agentHomeMetadata?.let { addAll(it.redactionViolations()) }
+        aztecZkTlsMetadata?.let { addAll(it.redactionViolations()) }
     }
 
     val effectiveDetail: String
@@ -733,6 +748,16 @@ data class CloakPendingApproval(
                 "Blocked: Privacy Pools v2 Association Set (ASP) root is not verified (status: ${privacyMetadata?.aspStatus ?: "missing"})."
             resolvedKind == CloakRemoteApprovalKind.PQ_FRAME_TX && privacyMetadata?.torRouted != true ->
                 "Blocked: Post-quantum Frame transactions require confirmed Tor routing."
+            isAztecZkTlsAction && aztecZkTlsMetadata == null ->
+                "Blocked: Aztec zkTLS approval is missing required verification metadata."
+            isAztecZkTlsAction && aztecZkTlsMetadata?.isPreviewSafeNetwork != true ->
+                "Blocked: Aztec Mainnet is locked until audited — only Aztec Sandbox and Aztec Testnet preview approvals are allowed."
+            isAztecZkTlsAction && aztecZkTlsMetadata?.resolvedNetwork?.requiresTor == true && aztecZkTlsMetadata.torRouted != true ->
+                "Blocked: Aztec Testnet zkTLS approvals require confirmed Tor routing."
+            isAztecZkTlsAction && aztecZkTlsMetadata?.localProofVerified != true ->
+                "Blocked: Verify the local Revolut zkTLS payment proof on this device before approving."
+            aztecZkTlsMetadata?.redactionViolations()?.isNotEmpty() == true ->
+                "Blocked: Sensitive banking or secret material detected in Aztec zkTLS approval metadata."
             else -> null
         }
 }

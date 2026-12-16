@@ -249,4 +249,17 @@ enum class RegentHelpTopic(
             HelpTip("On-device voice privacy", "Once available, trained adapters download directly to Inkling & Cloak so drafts stay private on your hardware."),
         ),
     ),
+    AZTEC_ZKMONEY(
+        screenTitle = "Aztec / zk.money",
+        activeViewTag = "Android · Aztec zk.money",
+        summary = "Preview-only Revolut zkTLS private funding and shielded balance handoff paired with your Cloak Desktop Aztec rail (Sandbox and Testnet Alpha only).",
+        privacyNote = "Raw banking credentials, IBANs, payment card numbers, cookies, and bank statements are blocked locally and never leave your phone. Only redacted cryptographic commitments are sent to your paired desktop over authenticated LAN/Tailscale.",
+        offlineNote = "Local Sandbox walkthrough verification works offline on-device. Live desktop sync requires local Wi-Fi or Tailscale and is blocked in Local-Only mode.",
+        exposesFinancialBalances = true,
+        tips = listOf(
+            HelpTip("Preview safety lock", "Aztec Mainnet is locked until audited. Only Aztec Local Sandbox and Aztec Testnet Alpha are enabled, with a $5,000 policy limit ($2,500 early-launch guidance)."),
+            HelpTip("Local zkTLS verification", "Every proof payload is scanned on Android for banking PII and checked against its exact SHA-256 commitment before reaching Cloak Desktop."),
+            HelpTip("Biometric ApprovalBindingV3", "Shielded funding and claim actions require explicit preview risk acknowledgement plus Android hardware biometrics and ECDSA P-256 signing."),
+        ),
+    ),
 }

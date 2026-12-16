@@ -1,9 +1,13 @@
 package com.regentslabs.mobile.core.qr
 
+import com.regentslabs.mobile.core.model.AztecHandoffAction
+import com.regentslabs.mobile.core.model.AztecNetworkKind
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
+import com.regentslabs.mobile.core.model.CloakBonjourTxtRecord
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.security.BankingPiiGuard
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -251,6 +255,16 @@ object RegentUniversalQR {
         ) : Payload
 
         @Serializable
+        data class AztecHandoff(
+            val sessionId: String,
+            val action: String = "fund",
+            val network: String = "aztec-sandbox",
+            val fingerprint: String? = null,
+            val expiresAt: String? = null,
+            val rawPayload: String,
+        ) : Payload
+
+        @Serializable
         data class Unsupported(
             val reason: String,
             val rawPayload: String,
@@ -307,6 +321,18 @@ object RegentUniversalQR {
     private fun parseJson(raw: String): Payload? {
         val obj = json.decodeFromString<JsonObject>(raw)
         val type = obj.str("type")?.lowercase(Locale.US)
+
+        // Aztec / zk.money Revolut zkTLS handoff JSON (`aztec_handoff`, `aztec-handoff`, `cloak_aztec_handoff`)
+        if (type == "aztec_handoff" || type == "aztec-handoff" || type == "cloak_aztec_handoff") {
+            return buildAztecHandoff(
+                sessionId = obj.str("sessionId") ?: obj.str("session_id") ?: obj.str("handoffId") ?: obj.str("id"),
+                action = obj.str("action") ?: "fund",
+                network = obj.str("network") ?: "aztec-sandbox",
+                fingerprint = obj.str("fp") ?: obj.str("fingerprint"),
+                expiresAt = obj.str("expiresAt") ?: obj.str("expires_at"),
+                raw = raw,
+            )
+        }
 
         // Cloak pairing JSON (supports exact iOS v2 keys `invite`, `lan`, `server`, `bonjour`, `fp` + aliases)
         val pairingCode = obj.str("invite") ?: obj.str("pairingCode") ?: obj.str("pairing_code") ?: obj.str("token")
@@ -366,6 +392,24 @@ object RegentUniversalQR {
         val host = uri.host?.lowercase(Locale.US).orEmpty()
         val path = uri.path.orEmpty().lowercase(Locale.US)
         val params = parseQueryParams(uri.rawQuery)
+
+        // Aztec / zk.money handoff via `regentsmobile://aztec-handoff?...`, `cloak://aztec-handoff?...`,
+        // or `https://regents.sh/mobile/aztec-handoff?...`
+        val isAztecUri = ((scheme == "regentsmobile" || scheme == "cloak") &&
+            (host == "aztec-handoff" || path == "/aztec-handoff" || path.startsWith("/aztec-handoff/"))) ||
+            (scheme == "https" && uri.rawUserInfo == null && (uri.port == -1 || uri.port == 443) &&
+                isTrustedRegentsHost(host) && (path == "/mobile/aztec-handoff" || path.startsWith("/mobile/aztec-handoff/")))
+        if (isAztecUri) {
+            return buildAztecHandoff(
+                sessionId = params["sessionId"] ?: params["session_id"] ?: params["id"]
+                    ?: uri.path?.substringAfter("/aztec-handoff/", "")?.substringBefore('/')?.takeIf { it.isNotBlank() },
+                action = params["action"] ?: "fund",
+                network = params["network"] ?: "aztec-sandbox",
+                fingerprint = params["fp"] ?: params["fingerprint"],
+                expiresAt = params["expiresAt"] ?: params["expires_at"],
+                raw = raw,
+            )
+        }
 
         // Cloak pairing via `regentsmobile://cloak-pair?invite=...&lan=...&server=...` or `cloak://pair?...`
         if ((scheme == "cloak" && (host == "pair" || path.startsWith("/pair"))) ||
@@ -478,6 +522,45 @@ object RegentUniversalQR {
         }
 
         return Payload.Unsupported("Unsupported URI: ${uri.scheme}://${uri.host.orEmpty()}", raw)
+    }
+
+    private fun buildAztecHandoff(
+        sessionId: String?,
+        action: String,
+        network: String,
+        fingerprint: String?,
+        expiresAt: String?,
+        raw: String,
+    ): Payload {
+        if (!BankingPiiGuard.isClean(raw)) {
+            return Payload.Unsupported("Blocked Aztec handoff QR containing sensitive banking or secret data.", raw)
+        }
+        val cleanSessionId = sessionId?.trim().orEmpty()
+        if (cleanSessionId.isEmpty() || !CHALLENGE_ID_REGEX.matches(cleanSessionId) || cleanSessionId.contains("..")) {
+            return Payload.Unsupported("Invalid or missing Aztec handoff sessionId.", raw)
+        }
+        val resolvedAction = AztecHandoffAction.parse(action)
+            ?: return Payload.Unsupported("Unsupported Aztec handoff action '$action'.", raw)
+        val resolvedNetwork = AztecNetworkKind.parse(network)
+        if (!resolvedNetwork.isPreview || AztecNetworkKind.isBlockedMainnetName(network)) {
+            return Payload.Unsupported("Only Aztec Sandbox and Aztec Testnet preview handoffs are supported.", raw)
+        }
+        val cleanFp = fingerprint?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanFp != null && !CloakBonjourTxtRecord.isValidFingerprint(cleanFp)) {
+            return Payload.Unsupported("Invalid desktop fingerprint in Aztec handoff QR.", raw)
+        }
+        val cleanExpires = expiresAt?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExpires != null && runCatching { java.time.Instant.parse(cleanExpires) }.isFailure) {
+            return Payload.Unsupported("Invalid RFC 3339 expiresAt timestamp in Aztec handoff QR.", raw)
+        }
+        return Payload.AztecHandoff(
+            sessionId = cleanSessionId,
+            action = resolvedAction.wire,
+            network = resolvedNetwork.wire,
+            fingerprint = cleanFp?.lowercase(Locale.US),
+            expiresAt = cleanExpires,
+            rawPayload = raw,
+        )
     }
 
     private fun parseBaseScheme(raw: String): Payload {

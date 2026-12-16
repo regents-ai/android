@@ -35,6 +35,7 @@ import com.regentslabs.mobile.ui.features.chat.cloakMeshPillStateDescription
 import com.regentslabs.mobile.ui.features.chat.formatCloakMeshMetadataLine
 import com.regentslabs.mobile.ui.features.chat.resolveCloakMeshPrimaryBadge
 import com.regentslabs.mobile.ui.features.help.ActiveHelpWindowCapture
+import com.regentslabs.mobile.ui.features.wallet.parseMinorUnits
 import com.regentslabs.mobile.viewmodel.RegentsUiState
 import com.regentslabs.mobile.viewmodel.stores.ChatStore
 import org.junit.Assert.assertEquals
@@ -690,5 +691,42 @@ class RegentsParityPolicyTest {
             ),
         )
         assertTrue(matchedNsd.supportsOpenFaceBrowse)
+    }
+
+    @Test
+    fun `RegentsUiState gates supportsAztecZkTls on confirmed device capability and parseMinorUnits handles EU commas`() {
+        val paired = CloakPairedDevice(
+            deviceName = "Mac Studio",
+            endpointUrl = "http://192.168.1.50:8742",
+            fingerprint = "0123456789abcdef",
+            confirmed = true,
+            capabilities = listOf("openface-browse"),
+            pairedAtEpochMs = 1L,
+        )
+        val withoutAztec = RegentsUiState(preferences = RegentsPreferences(pairedCloakDevice = paired))
+        assertFalse(withoutAztec.supportsAztecZkTls)
+
+        val withAztecControl = withoutAztec.copy(
+            cloakControlStatus = CloakRemoteControlStatus(
+                securityProfile = "privateCloud",
+                capabilities = listOf("aztec-zktls"),
+            ),
+        )
+        assertTrue(withAztecControl.supportsAztecZkTls)
+
+        // Unconfirmed paired device must never advertise supportsAztecZkTls
+        val unconfirmed = withAztecControl.copy(
+            preferences = RegentsPreferences(pairedCloakDevice = paired.copy(confirmed = false)),
+        )
+        assertFalse(unconfirmed.supportsAztecZkTls)
+
+        // European decimal comma and standard dot amounts parse accurately without dropping fractional cents
+        assertEquals(1250, parseMinorUnits("12,50"))
+        assertEquals(1250, parseMinorUnits("12.50"))
+        assertEquals(10000, parseMinorUnits("100"))
+        assertEquals(500000, parseMinorUnits("5000.00"))
+        assertNull(parseMinorUnits("12.345"))
+        assertNull(parseMinorUnits("-5.00"))
+        assertNull(parseMinorUnits(""))
     }
 }

@@ -1,6 +1,10 @@
 package com.regentslabs.mobile.core.network
 
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
+import com.regentslabs.mobile.core.model.AztecCreateHandoffRequest
+import com.regentslabs.mobile.core.model.AztecHandoffsListResponse
+import com.regentslabs.mobile.core.model.AztecProofSubmissionRequest
+import com.regentslabs.mobile.core.model.AztecZkTlsHandoffSession
 import com.regentslabs.mobile.core.model.CloakChatTurnRequest
 import com.regentslabs.mobile.core.model.CloakChatTurnResponse
 import com.regentslabs.mobile.core.model.CloakControlAppsRequest
@@ -540,6 +544,135 @@ class CloakCompanionClient(
         return response
     }
 
+    // --- Priority #7: Aztec / zk.money + Revolut zkTLS Handoff Endpoints (HMAC-SHA256 Verified) ---
+
+    suspend fun listAztecHandoffs(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): AztecHandoffsListResponse {
+        ensureAztecRemoteAllowed()
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/wallets/aztec/handoffs",
+            method = "GET",
+            bearerToken = bearerToken,
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 20_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val parsed = runCatching { json.decodeFromString<AztecHandoffsListResponse>(raw) }
+            .getOrElse { AztecHandoffsListResponse(handoffs = json.decodeFromString<List<AztecZkTlsHandoffSession>>(raw)) }
+        val violations = parsed.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Aztec handoffs list: ${violations.first()}")
+        }
+        return parsed
+    }
+
+    suspend fun createAztecHandoff(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        request: AztecCreateHandoffRequest,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): AztecZkTlsHandoffSession {
+        ensureAztecRemoteAllowed()
+        val reqViolations = request.redactionViolations()
+        if (reqViolations.isNotEmpty()) {
+            throw IllegalArgumentException(reqViolations.first())
+        }
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/wallets/aztec/handoffs",
+            method = "POST",
+            bearerToken = bearerToken,
+            bodyJson = RegentsJson.omitNulls.encodeToString(request),
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 20_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val violations = session.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Aztec handoff response: ${violations.first()}")
+        }
+        return session
+    }
+
+    suspend fun getAztecHandoff(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        sessionId: String,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): AztecZkTlsHandoffSession {
+        ensureAztecRemoteAllowed()
+        val validSessionId = validateSessionIdPathParam(sessionId)
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/wallets/aztec/handoffs/$validSessionId",
+            method = "GET",
+            bearerToken = bearerToken,
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 20_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val violations = session.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Aztec handoff detail: ${violations.first()}")
+        }
+        return session
+    }
+
+    suspend fun submitAztecHandoffProof(
+        device: CloakPairedDevice,
+        bearerToken: String,
+        sessionId: String,
+        request: AztecProofSubmissionRequest,
+        allowTailscale: Boolean = defaultAllowTailscale(),
+    ): AztecZkTlsHandoffSession {
+        ensureAztecRemoteAllowed()
+        val validSessionId = validateSessionIdPathParam(sessionId)
+        val reqViolations = request.redactionViolations()
+        if (reqViolations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked outbound Aztec zkTLS proof: ${reqViolations.first()}")
+        }
+        val (raw, _) = executeWithFailover(
+            lanEndpoint = device.endpointUrl,
+            tailscaleEndpoint = device.tailscaleUrl,
+            path = "/v1/wallets/aztec/handoffs/$validSessionId/proof",
+            method = "POST",
+            bearerToken = bearerToken,
+            bodyJson = RegentsJson.omitNulls.encodeToString(request),
+            requireHmacSignature = true,
+            readTimeoutMsOverride = 25_000L,
+            allowTailscale = allowTailscale,
+            expectedFingerprint = device.fingerprint,
+        )
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val violations = session.redactionViolations()
+        if (violations.isNotEmpty()) {
+            throw CloakSignatureException("Blocked sensitive data in Aztec proof response: ${violations.first()}")
+        }
+        return session
+    }
+
+    private fun ensureAztecRemoteAllowed() {
+        if (RegentsHttpFactory.getGlobalConnectionsPolicy() == AllowedConnectionsPolicy.LOCAL_ONLY) {
+            throw RegentsApiException(
+                statusCode = 403,
+                message = AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE,
+                errorCode = "local_only_blocked",
+            )
+        }
+    }
+
     suspend fun sendChatTurn(
         device: CloakPairedDevice,
         bearerToken: String,
@@ -968,11 +1101,20 @@ class CloakCompanionClient(
         private const val SIG_HEADER_PREFIX = "hmac-sha256="
         private val UUID_REGEX =
             Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        private val SESSION_ID_REGEX = Regex("^[A-Za-z0-9._-]{6,128}$")
 
         fun validateUuidPathParam(raw: String, paramName: String): String {
             val trimmed = raw.trim()
             if (!UUID_REGEX.matches(trimmed)) {
                 throw IllegalArgumentException("Invalid UUID for Cloak path parameter '$paramName'.")
+            }
+            return trimmed
+        }
+
+        fun validateSessionIdPathParam(raw: String): String {
+            val trimmed = raw.trim()
+            if (!SESSION_ID_REGEX.matches(trimmed) || trimmed.contains("..")) {
+                throw IllegalArgumentException("Invalid Aztec handoff sessionId.")
             }
             return trimmed
         }
@@ -1118,6 +1260,8 @@ class CloakCompanionClient(
             "OpenFace discovery is blocked while Android is in Local-Only mode."
         const val OPENFACE_STAGE_LOCAL_ONLY_BLOCKED_MESSAGE =
             "Staging OpenFace models is blocked while Android is in Local-Only mode."
+        const val AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE =
+            "Aztec / zk.money Revolut handoffs are blocked while Android is in Local-Only mode."
 
         internal fun decodeCapabilitiesElement(element: JsonElement?): List<String> = when (element) {
             is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }

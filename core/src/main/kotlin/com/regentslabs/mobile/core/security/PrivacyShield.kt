@@ -472,3 +472,95 @@ object CloakRedactionGuard {
 
     fun isClean(text: String): Boolean = findViolations(text).isEmpty()
 }
+
+/**
+ * Banking & zkTLS privacy guard preventing raw bank credentials, IBANs, payment card PANs,
+ * session cookies, or host paths from ever entering QR payloads, PhoneCompanion JSON, or
+ * outbound Aztec / zk.money proof handoffs.
+ */
+object BankingPiiGuard {
+
+    // ISO 13616 IBAN (2-letter country + 2 check digits + 11..30 alphanumeric BBAN, allowing spaces/hyphens)
+    private val IBAN_REGEX = Regex(
+        """(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ \t-]?[A-Z0-9]{4}){2,7}(?:[ \t-]?[A-Z0-9]{1,4})?(?![A-Za-z0-9])""",
+    )
+
+    // Candidate 13..19 digit card PAN sequences (validated with Luhn before flagging to avoid order-ID false positives)
+    private val CARD_CANDIDATE_REGEX = Regex(
+        """(?<!\d)(?:\d[ \t-]?){13,19}(?!\d)""",
+    )
+
+    // Revolut / banking session cookies, bearer headers, device tokens, and raw statement dumps
+    private val BANK_CREDENTIAL_PATTERNS: List<Pair<String, Regex>> = listOf(
+        "HTTP Cookie header" to Regex("""\b(?:set-)?cookie\s*[:=]\s*[^\s;]{6,}""", RegexOption.IGNORE_CASE),
+        "Authorization header" to Regex("""\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+\S{8,}""", RegexOption.IGNORE_CASE),
+        "Revolut session token" to Regex("""\b(?:revolut[_-]?(?:session|token|cookie|passcode|pin)|x-device-id|x-revolut-[a-z-]+)\s*[:=]\s*["']?[^\s"',;]{4,}""", RegexOption.IGNORE_CASE),
+        "UK sort code & account number" to Regex("""\b\d{2}-\d{2}-\d{2}\b.*\b\d{8}\b"""),
+        "Raw bank statement header" to Regex("""\b(?:iban|bic|swift\s*code|sort\s*code|account\s*number|card\s*number|cvv|cvc)\s*[:=]\s*["']?[A-Z0-9 -]{4,}""", RegexOption.IGNORE_CASE),
+    )
+
+    fun findViolations(text: String): List<String> {
+        if (text.isBlank()) return emptyList()
+        val violations = mutableListOf<String>()
+        violations += CloakRedactionGuard.findViolations(text)
+
+        for (match in IBAN_REGEX.findAll(text)) {
+            val compact = match.value.replace(Regex("""[ \t-]"""), "")
+            if (compact.length in 15..34 && isValidIbanMod97(compact)) {
+                violations += "Raw bank IBAN detected and blocked."
+                break
+            }
+        }
+
+        for (match in CARD_CANDIDATE_REGEX.findAll(text)) {
+            val digits = match.value.filter { it.isDigit() }
+            if (digits.length in 13..19 && passesLuhn(digits)) {
+                violations += "Payment card number (PAN) detected and blocked."
+                break
+            }
+        }
+
+        for ((label, regex) in BANK_CREDENTIAL_PATTERNS) {
+            if (regex.containsMatchIn(text)) {
+                violations += "Sensitive banking credential detected: $label"
+            }
+        }
+
+        return violations.distinct()
+    }
+
+    fun isClean(text: String): Boolean = findViolations(text).isEmpty()
+
+    internal fun passesLuhn(digits: String): Boolean {
+        if (digits.length !in 13..19 || !digits.all { it.isDigit() }) return false
+        var sum = 0
+        var doubleNext = false
+        for (i in digits.lastIndex downTo 0) {
+            var d = digits[i] - '0'
+            if (doubleNext) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+            doubleNext = !doubleNext
+        }
+        return sum % 10 == 0
+    }
+
+    internal fun isValidIbanMod97(compactIban: String): Boolean {
+        if (compactIban.length !in 15..34) return false
+        val rearranged = compactIban.substring(4) + compactIban.substring(0, 4)
+        var remainder = 0
+        for (ch in rearranged) {
+            when {
+                ch in '0'..'9' -> remainder = (remainder * 10 + (ch - '0')) % 97
+                ch in 'A'..'Z' -> {
+                    val value = ch - 'A' + 10
+                    remainder = (remainder * 100 + value) % 97
+                }
+                else -> return false
+            }
+        }
+        return remainder == 1
+    }
+}
