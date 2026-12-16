@@ -565,6 +565,7 @@ class CloakCompanionClient(
         )
         val parsed = runCatching { json.decodeFromString<AztecHandoffsListResponse>(raw) }
             .getOrElse { AztecHandoffsListResponse(handoffs = json.decodeFromString<List<AztecZkTlsHandoffSession>>(raw)) }
+            .let { resp -> resp.copy(handoffs = resp.handoffs.map { it.copy(isLocalSimulation = false) }) }
         val violations = parsed.redactionViolations()
         if (violations.isNotEmpty()) {
             throw CloakSignatureException("Blocked sensitive data in Aztec handoffs list: ${violations.first()}")
@@ -595,7 +596,7 @@ class CloakCompanionClient(
             allowTailscale = allowTailscale,
             expectedFingerprint = device.fingerprint,
         )
-        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw).copy(isLocalSimulation = false)
         val violations = session.redactionViolations()
         if (violations.isNotEmpty()) {
             throw CloakSignatureException("Blocked sensitive data in Aztec handoff response: ${violations.first()}")
@@ -622,7 +623,7 @@ class CloakCompanionClient(
             allowTailscale = allowTailscale,
             expectedFingerprint = device.fingerprint,
         )
-        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw).copy(isLocalSimulation = false)
         val violations = session.redactionViolations()
         if (violations.isNotEmpty()) {
             throw CloakSignatureException("Blocked sensitive data in Aztec handoff detail: ${violations.first()}")
@@ -655,7 +656,7 @@ class CloakCompanionClient(
             allowTailscale = allowTailscale,
             expectedFingerprint = device.fingerprint,
         )
-        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw)
+        val session = json.decodeFromString<AztecZkTlsHandoffSession>(raw).copy(isLocalSimulation = false)
         val violations = session.redactionViolations()
         if (violations.isNotEmpty()) {
             throw CloakSignatureException("Blocked sensitive data in Aztec proof response: ${violations.first()}")

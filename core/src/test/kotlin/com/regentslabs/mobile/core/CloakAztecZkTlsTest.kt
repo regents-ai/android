@@ -418,4 +418,144 @@ class CloakAztecZkTlsTest {
             server.close()
         }
     }
+
+    @Test
+    fun `wire JSON isLocalSimulation is ignored by Transient, EUR and GBP approvals pass safely, and desktop aztec-mainnet throws`() = runTest {
+        val sid = "00000000-0000-4000-8000-000000000088"
+        // 1. P0-1: Wire JSON attempting to spoof `"isLocalSimulation": true` MUST decode as `false`
+        val spoofedWireJson = """
+            {
+              "sessionId": "$sid",
+              "status": "intent_ready",
+              "action": "fund",
+              "network": "aztec-sandbox",
+              "isPreviewNetwork": true,
+              "fiatRail": "revolut",
+              "expectedAmountDisplay": "${'$'}50.00 USD",
+              "fiatCurrency": "USD",
+              "fiatAmountMinor": 5000,
+              "targetAsset": "OXDAI",
+              "zkTlsScheme": "zktls_tlsnotary_v1",
+              "notaryLabel": "TLSNotary Notary",
+              "intentHash": "$validIntentHash",
+              "recipientCommitment": "$validRecipientCommit",
+              "isLocalSimulation": true
+            }
+        """.trimIndent()
+        val decoded = RegentsJson.default.decodeFromString<AztecZkTlsHandoffSession>(spoofedWireJson)
+        assertFalse("Wire JSON must never set client-only isLocalSimulation=true", decoded.isLocalSimulation)
+
+        // 2. P0-2: EUR & GBP Aztec approvals must NOT falsely trigger hasAmountMismatch, and displayAmountText keeps € / £
+        val baseMeta = CloakApprovalAztecZkTlsMetadata(
+            protocolBadge = "Aztec · zk.money",
+            network = "aztec-sandbox",
+            isPreviewNetwork = true,
+            fiatRail = "revolut",
+            fiatAmountDisplay = "€100.00 EUR",
+            zkTlsScheme = "zktls_tlsnotary_v1",
+            notaryLabel = "TLSNotary Notary",
+            proofCommitment = validProofCommit,
+            nullifierHash = validNullifier,
+            aztecRecipientShort = "0x1a2b..fe01",
+            torRouted = false,
+            localProofVerified = true,
+        )
+        val eurApproval = CloakPendingApproval(
+            id = "00000000-0000-4000-8000-000000000081",
+            kind = "aztec_zktls_fund",
+            title = "Aztec EUR Funding",
+            amountMicroUSD = 100_000_000L,
+            formattedAmount = "€100.00 EUR",
+            destinationRail = "aztec-sandbox",
+            expiresAt = "2099-12-16T12:00:00Z",
+            challengeNonce = "nonce-eur-1",
+            aztecZkTlsMetadata = baseMeta,
+            schemaVersion = 3,
+            stage = "claimOrFund",
+            artifactOrArgsSha256 = validIntentHash,
+            currency = "EUR",
+            policyEpoch = 1L,
+            postureHash = validPosture,
+        )
+        assertFalse("Valid EUR approval must not flag amount mismatch", eurApproval.hasAmountMismatch)
+        assertNull("Valid EUR approval must pass safetyBlockReason", eurApproval.safetyBlockReason)
+        assertEquals("€100.00 EUR", eurApproval.displayAmountText)
+
+        val gbpApproval = eurApproval.copy(
+            id = "00000000-0000-4000-8000-000000000082",
+            amountMicroUSD = 250_500_000L,
+            formattedAmount = "£250.50 GBP",
+            currency = "GBP",
+            aztecZkTlsMetadata = baseMeta.copy(fiatAmountDisplay = "£250.50 GBP"),
+        )
+        assertFalse("Valid GBP approval must not flag amount mismatch", gbpApproval.hasAmountMismatch)
+        assertNull("Valid GBP approval must pass safetyBlockReason", gbpApproval.safetyBlockReason)
+        assertEquals("£250.50 GBP", gbpApproval.displayAmountText)
+
+        // Mismatched numeric amount OR spoofed currency symbol MUST still block
+        val eurAmountTampered = eurApproval.copy(formattedAmount = "€10.00 EUR")
+        assertTrue(eurAmountTampered.hasAmountMismatch)
+        assertNotNull(eurAmountTampered.safetyBlockReason)
+
+        val eurSymbolSpoofed = eurApproval.copy(formattedAmount = "${'$'}100.00 USD")
+        assertTrue(eurSymbolSpoofed.hasAmountMismatch)
+        assertNotNull(eurSymbolSpoofed.safetyBlockReason)
+
+        // 3. P1-3: MockWebServer returning `network: "aztec-mainnet"` MUST throw CloakSignatureException on client
+        val server = MockWebServer()
+        server.start()
+        val prevPolicy = RegentsHttpFactory.getGlobalConnectionsPolicy()
+        try {
+            RegentsHttpFactory.setGlobalConnectionsPolicy(AllowedConnectionsPolicy.CLOUD_ALLOWED)
+            val bearer = "aztec-mainnet-guard-bearer"
+            val fp = "0123456789abcdef"
+            val device = CloakPairedDevice(
+                deviceName = "Mac Studio",
+                endpointUrl = server.url("/").toString().trimEnd('/'),
+                fingerprint = fp,
+                platform = "macos",
+                pairedAtEpochMs = 1L,
+            )
+            val client = CloakCompanionClient()
+
+            val mainnetSessionJson = spoofedWireJson.replace("aztec-sandbox", "aztec-mainnet")
+            val detailSig = CloakCompanionClient.computeSignatureHeader(bearer, mainnetSessionJson.toByteArray(Charsets.UTF_8))
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("X-Cloak-Signature", detailSig)
+                    .addHeader("X-Cloak-Device-Fingerprint", fp)
+                    .body(mainnetSessionJson)
+                    .build()
+            )
+            var detailRejected = false
+            try {
+                client.getAztecHandoff(device, bearer, sid)
+            } catch (_: CloakSignatureException) {
+                detailRejected = true
+            }
+            assertTrue("Desktop returning aztec-mainnet detail must throw CloakSignatureException", detailRejected)
+
+            val mainnetListJson = """{"handoffs":[],"network":"aztec-mainnet","isPreviewNetwork":false,"pxeReady":true,"torPosture":"connected","revolutRailEnabled":true}"""
+            val listSig = CloakCompanionClient.computeSignatureHeader(bearer, mainnetListJson.toByteArray(Charsets.UTF_8))
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .addHeader("X-Cloak-Signature", listSig)
+                    .addHeader("X-Cloak-Device-Fingerprint", fp)
+                    .body(mainnetListJson)
+                    .build()
+            )
+            var listRejected = false
+            try {
+                client.listAztecHandoffs(device, bearer)
+            } catch (_: CloakSignatureException) {
+                listRejected = true
+            }
+            assertTrue("Desktop returning aztec-mainnet list must throw CloakSignatureException", listRejected)
+        } finally {
+            RegentsHttpFactory.setGlobalConnectionsPolicy(prevPolicy)
+            server.close()
+        }
+    }
 }

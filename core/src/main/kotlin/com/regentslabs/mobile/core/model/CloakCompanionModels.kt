@@ -711,17 +711,38 @@ data class CloakPendingApproval(
 
     /**
      * Canonical formatted amount derived from `amountMicroUSD` whenever present (never trusting free-text
-     * `formattedAmount` alone if both exist and disagree).
+     * `formattedAmount` alone if both exist and disagree). Preserves fiat currency symbol for EUR/GBP.
      */
     val displayAmountText: String?
-        get() = if (amountMicroUSD > 0L) BaseUSDC(amountMicroUSD).formattedDollars() else formattedAmount
+        get() {
+            if (amountMicroUSD <= 0L) return formattedAmount
+            val numeric = BaseUSDC(amountMicroUSD).formattedDollars().removePrefix("$")
+            return when (currency?.trim()?.uppercase(Locale.US)) {
+                "EUR" -> "€$numeric EUR"
+                "GBP" -> "£$numeric GBP"
+                else -> "$$numeric"
+            }
+        }
 
     val hasAmountMismatch: Boolean
         get() {
             if (amountMicroUSD <= 0L || formattedAmount.isNullOrBlank()) return false
-            // Strip optional trailing asset ticker (e.g. "$5.00 ETH", "$10.00 USDC", "$5.00 USD") before comparing value.
-            val numericToken = formattedAmount.trim()
-                .removePrefix("$")
+            val expectedSymbol = when (currency?.trim()?.uppercase(Locale.US)) {
+                "EUR" -> "€"
+                "GBP" -> "£"
+                else -> "$"
+            }
+            val trimmed = formattedAmount.trim()
+            val leadingSymbol = when {
+                trimmed.startsWith("$") -> "$"
+                trimmed.startsWith("€") -> "€"
+                trimmed.startsWith("£") -> "£"
+                else -> null
+            }
+            if (leadingSymbol != null && leadingSymbol != expectedSymbol) return true
+            // Strip matching fiat symbol & optional trailing ticker (e.g. "€100.00 EUR", "£50.00 GBP", "$5.00 USDC")
+            val numericToken = trimmed
+                .removePrefix(expectedSymbol)
                 .trim()
                 .substringBefore(' ')
             val parsed = BaseUSDC.parse(numericToken) ?: return true
@@ -741,7 +762,7 @@ data class CloakPendingApproval(
             resolvedKind == CloakRemoteApprovalKind.UNKNOWN ->
                 "Blocked: Unrecognized Cloak Desktop approval type ('$kind'). Update Regents Mobile before approving."
             hasAmountMismatch ->
-                "Blocked: Approval display amount ('$formattedAmount') does not match canonical amount (${BaseUSDC(amountMicroUSD).formattedDollars()})."
+                "Blocked: Approval display amount ('$formattedAmount') does not match canonical amount (${displayAmountText ?: BaseUSDC(amountMicroUSD).formattedDollars()})."
             bindingV3ValidationError != null ->
                 "Blocked: $bindingV3ValidationError Refresh from Cloak Desktop before approving."
             resolvedKind == CloakRemoteApprovalKind.PRIVACY_POOLS_V2 && privacyMetadata?.isAspVerified != true ->

@@ -64,23 +64,45 @@ class CloakCompanionStore(
 
     /**
      * Unconditional teardown when transitioning into `LOCAL_ONLY` mode: cancels all in-flight
-     * remote OpenFace & Aztec handoff jobs and clears transient remote handoff state.
+     * remote companion / OpenFace / Aztec handoff jobs, clears transient remote handoff state,
+     * drops remote desktop approvals, and dismisses any open remote approval modal.
      */
     fun teardownForLocalOnly() {
         aztecHandoffGen.incrementAndGet()
+        refreshJob?.cancel()
+        refreshJob = null
         openFaceDiscoverJob?.cancel()
         openFaceDiscoverJob = null
         aztecJob?.cancel()
         aztecJob = null
         host.updateState { state ->
+            val retainedSimulations = state.aztecHandoffs.filter { it.isLocalSimulation }
+            val retainedSimIds = retainedSimulations.map { it.sessionId }.toSet()
+            val retainedSimApprovalIds = retainedSimulations.mapNotNull { it.approvalId }.toSet()
+            val retainedVerified = state.aztecVerifiedProof?.takeIf { it.submission.sessionId in retainedSimIds }
+            val retainedApprovals = state.cloakApprovals.filter { approval ->
+                approval.deviceName == SANDBOX_PREVIEW_DEVICE_NAME &&
+                    approval.isAztecZkTlsAction &&
+                    approval.id in retainedSimApprovalIds
+            }
+            val shouldDismissModal = (state.activeModal as? ActiveModalSheet.Approval)
+                ?.target
+                ?.let { target ->
+                    target is RegentApprovalTarget.CloakRemote &&
+                        retainedApprovals.none { it.id == target.approval.id }
+                } == true
             state.copy(
                 openFaceDiscoverLoading = false,
                 openFaceDiscoverError = CloakCompanionClient.OPENFACE_LOCAL_ONLY_BLOCKED_MESSAGE,
                 aztecHandoffLoading = false,
                 aztecProofBusy = false,
                 aztecHandoffError = CloakCompanionClient.AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE,
-                aztecHandoffs = state.aztecHandoffs.filter { it.isLocalSimulation },
+                aztecHandoffs = retainedSimulations,
                 activeAztecHandoff = state.activeAztecHandoff?.takeIf { it.isLocalSimulation },
+                aztecVerifiedProof = retainedVerified,
+                aztecProofErrors = emptyList(),
+                cloakApprovals = retainedApprovals,
+                activeModal = if (shouldDismissModal) null else state.activeModal,
             )
         }
     }
@@ -975,14 +997,26 @@ class CloakCompanionStore(
                     allowTailscale = allowTailscale,
                 )
             }.onSuccess { updatedSession ->
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
+                if (pairingGeneration.get() != pairGen ||
+                    aztecHandoffGen.get() != handoffGen ||
+                    host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
+                ) return@launch
                 var fetchedApproval: CloakPendingApproval? = null
                 val approvalId = updatedSession.approvalId?.trim()?.takeIf { it.isNotEmpty() }
                 if (approvalId != null) {
-                    fetchedApproval = runCatching {
+                    fetchedApproval = try {
                         host.container.cloakClient.fetchApproval(device, token, approvalId)
-                    }.getOrNull()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
+                // Re-verify generation tokens & LOCAL_ONLY policy after fetchApproval suspension.
+                if (pairingGeneration.get() != pairGen ||
+                    aztecHandoffGen.get() != handoffGen ||
+                    host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
+                ) return@launch
                 host.updateState { state ->
                     val nextApprovals = if (fetchedApproval != null) {
                         listOf(fetchedApproval) + state.cloakApprovals.filterNot { it.id == fetchedApproval.id }
@@ -1400,6 +1434,12 @@ class CloakCompanionStore(
             host.state.aztecHandoffs.any { it.isLocalSimulation && it.approvalId == approval.id }
         val device = host.state.preferences.pairedCloakDevice
         if (!isLocalSandboxApproval && device == null) return
+        if (!isLocalSandboxApproval &&
+            host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
+        ) {
+            host.postSnackbar("Blocked: remote Cloak Desktop approvals are disabled while Android is in Local-Only mode.")
+            return
+        }
         val nonce = approval.challengeNonce.trim()
         if (nonce.isEmpty()) {
             host.postSnackbar("Blocked: desktop approval is missing a required challenge nonce.")

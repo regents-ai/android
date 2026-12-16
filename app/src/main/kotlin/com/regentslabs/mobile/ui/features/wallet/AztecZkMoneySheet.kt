@@ -771,7 +771,7 @@ private fun ActiveAztecSessionCard(
                 )
                 RegentStatusPill(
                     label = session.resolvedNetwork.label,
-                    color = RegentColors.Success,
+                    color = if (session.isPreviewSafe) RegentColors.Success else RegentColors.Error,
                     leadingIcon = Icons.Rounded.Shield,
                 )
                 if (session.torRouted || session.resolvedNetwork.requiresTor) {
@@ -837,7 +837,7 @@ private fun ActiveAztecSessionCard(
                         it.startsWith("https://revolut.me/", ignoreCase = true) ||
                             it.startsWith("https://pay.revolut.com/", ignoreCase = true)
                     }
-                    if (safePayUrl != null && !isLocalOnly && !session.isLocalSimulation) {
+                    if (session.isPreviewSafe && safePayUrl != null && !isLocalOnly && !session.isLocalSimulation) {
                         RegentSecondaryButton(
                             text = "Open Revolut",
                             icon = Icons.Rounded.NorthEast,

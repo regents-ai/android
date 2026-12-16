@@ -308,7 +308,8 @@ data class AztecZkTlsHandoffSession(
     val expiresAt: String? = null,
     val updatedAt: String? = null,
     val errorMessage: String? = null,
-    /** Client-only flag (never trusted from desktop wire) for explicitly-labeled offline sandbox walkthroughs. */
+    /** Client-only flag (never deserialized from desktop wire) for explicitly-labeled offline sandbox walkthroughs. */
+    @kotlinx.serialization.Transient
     val isLocalSimulation: Boolean = false,
 ) {
     val resolvedNetwork: AztecNetworkKind get() = AztecNetworkKind.parse(network)
@@ -381,6 +382,10 @@ data class AztecZkTlsHandoffSession(
                 add("Untrusted revolutPayUrl host: only https://revolut.me/ or https://pay.revolut.com/ allowed.")
             }
         }
+
+        if (!isPreviewSafe) {
+            add("Blocked: Aztec Mainnet or unsupported network '$network' is locked until audited.")
+        }
     }
 
     companion object {
@@ -399,6 +404,9 @@ data class AztecHandoffsListResponse(
 ) {
     fun redactionViolations(): List<String> = buildList {
         listOf(network, torPosture).forEach { addAll(BankingPiiGuard.findViolations(it)) }
+        if (!isPreviewNetwork || AztecNetworkKind.isBlockedMainnetName(network) || !AztecNetworkKind.parse(network).isPreview) {
+            add("Blocked: Aztec Mainnet or unsupported network '$network' is locked until audited.")
+        }
         handoffs.forEach { addAll(it.redactionViolations()) }
     }
 }

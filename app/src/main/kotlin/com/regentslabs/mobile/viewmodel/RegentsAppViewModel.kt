@@ -12,6 +12,7 @@ import com.regentslabs.mobile.debug.DebugUiStressFixtures
 import com.regentslabs.mobile.debug.DebugUiStressPreset
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
+import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.ChatThread
 import com.regentslabs.mobile.core.model.CloakPendingApproval
@@ -140,6 +141,7 @@ class RegentsAppViewModel(
 
     private var lastSyncedCloakKey: Triple<String, String, String?>? = null
     private var lastMaskWidgetsValue: Boolean? = null
+    private var lastConnectionsPolicy: AllowedConnectionsPolicy? = null
     private var hasEvaluatedInitialAppLock: Boolean = false
 
     init {
@@ -215,7 +217,11 @@ class RegentsAppViewModel(
     private fun observePreferences() {
         viewModelScope.launch {
             container.preferencesRepository.preferences.collect { prefs ->
-                RegentsHttpFactory.setGlobalConnectionsPolicy(prefs.privacyState.allowedConnectionsPolicy)
+                val nextPolicy = prefs.privacyState.allowedConnectionsPolicy
+                RegentsHttpFactory.setGlobalConnectionsPolicy(nextPolicy)
+                val transitionedToLocalOnly = nextPolicy == AllowedConnectionsPolicy.LOCAL_ONLY &&
+                    lastConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+                lastConnectionsPolicy = nextPolicy
                 val requiresLock = prefs.biometricAppLockEnabled ||
                     prefs.privacyState.isMasterEnabled ||
                     prefs.privacyState.appSwitcherCurtain
@@ -228,6 +234,9 @@ class RegentsAppViewModel(
                         preferences = prefs,
                         isAppLocked = if (engageColdLaunchLock) true else state.isAppLocked,
                     )
+                }
+                if (transitionedToLocalOnly) {
+                    cloakStore.teardownForLocalOnly()
                 }
 
                 chatStore.modelConnectionChanged()
