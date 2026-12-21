@@ -1,0 +1,218 @@
+name: Security Review
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core-security-tests:
+    name: Core Security Regression Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Run core security regression tests
+        run: |
+          set -euo pipefail
+          ./gradlew :core:test \
+            --tests "*Security*" \
+            --tests "*Adversarial*" \
+            --tests "*NetworkPosture*" \
+            --tests "*PrivacyShield*" \
+            --tests "*CloakApprovalBindingV3*" \
+            --tests "*CloakAztecZkTls*" \
+            --stacktrace
+
+          python3 - <<'PY'
+          import glob
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+
+          files = sorted(glob.glob("core/build/test-results/test/TEST-*.xml"))
+          total = failed = skipped = 0
+          lines = ["### Android Core Security Test Results", "", "| Suite | Tests | Failures | Skipped |", "| :--- | ---: | ---: | ---: |"]
+          for path in files:
+            root = ET.parse(path).getroot()
+            name = root.attrib["name"]
+            t = int(root.attrib["tests"])
+            fl = int(root.attrib["failures"]) + int(root.attrib["errors"])
+            sk = int(root.attrib["skipped"])
+            total += t
+            failed += fl
+            skipped += sk
+            lines.append(f"| `{name}` | {t} | {fl} | {sk} |")
+          lines.append(f"| **Total** | **{total}** | **{failed}** | **{skipped}** |")
+          report = "\n".join(lines)
+          print(report)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+              fh.write(report + "\n")
+          if total == 0:
+            print("::error::Security test filter matched 0 tests.", file=sys.stderr)
+            raise SystemExit(1)
+          if failed > 0:
+            raise SystemExit(1)
+          PY
+
+  threat-model-drift:
+    name: Threat Model Drift Check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check security-sensitive changes against THREAT_MODEL.md
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          CHANGED_FILES="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+
+          MATCHED="$(printf '%s\n' "${CHANGED_FILES}" | grep -E '(^|/)data/security/|(^|/)core/(network|security)/|(^|/)ui/features/wallet/|^app/src/main/AndroidManifest\.xml$|^app/src/main/res/xml/(network_security_config|data_extraction_rules|backup_rules)\.xml$|^app/build\.gradle\.kts$|^\.github/workflows/android-release\.yml$' || true)"
+
+          if [ -z "${MATCHED}" ]; then
+            echo "No security-sensitive paths modified; threat-model check passed."
+            exit 0
+          fi
+
+          if printf '%s\n' "${CHANGED_FILES}" | grep -Fxq "THREAT_MODEL.md"; then
+            echo "Security-sensitive paths changed and THREAT_MODEL.md was updated in this PR."
+            exit 0
+          fi
+
+          if printf '%s\n' "${PR_BODY}" | grep -qiE '(^|[[:space:]])Threat-Model:[[:space:]]*reviewed\b'; then
+            echo "Security-sensitive paths changed and PR description confirms 'Threat-Model: reviewed'."
+            exit 0
+          fi
+
+          {
+            echo "### Threat Model Drift Detected"
+            echo "Security-sensitive files were modified without updating \`THREAT_MODEL.md\` or noting \`Threat-Model: reviewed\` in the PR description:"
+            echo '```'
+            printf '%s\n' "${MATCHED}"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          echo "::error::Security-sensitive files changed without updating THREAT_MODEL.md or adding 'Threat-Model: reviewed' to the PR description."
+          printf '%s\n' "${MATCHED}"
+          exit 1
+
+  advisory-ai-security-review:
+    name: Advisory AI Security Review
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run advisory AI security review (if ANTHROPIC_API_KEY is configured)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_MODEL: ${{ vars.SECURITY_REVIEW_MODEL || 'claude-sonnet-4-6' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "ANTHROPIC_API_KEY secret is not configured; skipping advisory AI security review."
+            echo 'Advisory AI security review skipped (`ANTHROPIC_API_KEY` not set).' >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import urllib.request
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          model = os.environ["REVIEW_MODEL"]
+
+          diff = subprocess.check_output(
+              ["git", "diff", f"{base_sha}...{head_sha}"],
+              text=True,
+              errors="replace",
+          )
+          if not diff.strip():
+            print("Empty diff; skipping advisory review.")
+            raise SystemExit(0)
+
+          threat_model = ""
+          if os.path.exists("THREAT_MODEL.md"):
+            with open("THREAT_MODEL.md", "r", encoding="utf-8") as fh:
+              threat_model = fh.read()[:12000]
+
+          prompt = (
+              "You are a senior Android security reviewer for regents-ai/android.\n"
+              "Review the git diff below against THREAT_MODEL.md. Focus strictly on concrete security issues: "
+              "Android Keystore/Tink regressions, backup/transfer leaks, cleartext or CGNAT bypass in StrictTransportInterceptor/"
+              "network_security_config.xml, LOCAL_ONLY teardown leaks, Aztec mainnet/PII/ApprovalBindingV3 regressions, "
+              "Techtree/model SHA-256 bypass, deep-link/manifest exposure, or release auth guard weakening. "
+              "Be concise (bulleted findings with severity and file:line, or state 'No material security findings').\n\n"
+              f"=== THREAT_MODEL.md (excerpt) ===\n{threat_model}\n\n"
+              f"=== GIT DIFF (truncated to 50 KB) ===\n{diff[:50000]}"
+          )
+
+          payload = json.dumps({
+              "model": model,
+              "max_tokens": 1200,
+              "messages": [{"role": "user", "content": prompt}],
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              "https://api.anthropic.com/v1/messages",
+              data=payload,
+              headers={
+                  "content-type": "application/json",
+                  "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+                  "anthropic-version": "2023-06-01",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=60) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+
+          text = "\n".join(
+              block.get("text", "")
+              for block in body.get("content", [])
+              if block.get("type") == "text"
+          ).strip()
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+              fh.write("### Advisory AI Security Review\n\n")
+              fh.write(text or "No output returned.")
+              fh.write("\n")
+          print(text)
+          PY
