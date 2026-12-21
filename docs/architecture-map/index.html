@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Regents Android — Architecture Map</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="site-header">
+        <div class="header-top">
+          <div class="title-block">
+            <h1>Regents Android · Mobile Companion &amp; Local AI</h1>
+            <p class="subtitle" id="meta-subtitle">
+              Commit <code>1b65221</code> (<code>v3.0.0-beta.11</code>), read 2026-12-21 · 2 Gradle modules, 4 Room tables, 157 tests.
+            </p>
+          </div>
+          <div class="header-actions">
+            <button
+              type="button"
+              class="copy-md-btn"
+              id="btn-copy-md"
+              title="Copy the entire Regents Android architecture map, state machines, cascade math, tours, dependency graph, and checks as Markdown for a coding agent"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="5" y="5" width="9" height="9" rx="1.8" stroke="currentColor" stroke-width="1.4" />
+                <path
+                  d="M3 11V3.8C3 2.8 3.8 2 4.8 2H11"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span id="copy-md-label">Copy as Markdown</span>
+            </button>
+            <nav class="tab-switcher" role="tablist" aria-label="Architecture views">
+              <button
+                class="tab-btn is-active"
+                role="tab"
+                aria-selected="true"
+                data-tab="map"
+                type="button"
+              >
+                Map
+              </button>
+              <button
+                class="tab-btn"
+                role="tab"
+                aria-selected="false"
+                data-tab="simulator"
+                type="button"
+              >
+                Cascade &amp; States
+              </button>
+              <button
+                class="tab-btn"
+                role="tab"
+                aria-selected="false"
+                data-tab="matrix"
+                type="button"
+              >
+                Matrix
+              </button>
+              <button
+                class="tab-btn"
+                role="tab"
+                aria-selected="false"
+                data-tab="checks"
+                type="button"
+              >
+                Checks
+              </button>
+            </nav>
+          </div>
+        </div>
+
+        <dl class="kpi-strip" id="kpi-strip" aria-label="Architecture summary metrics">
+          <div class="kpi-item">
+            <dt>Modules &amp; Clients</dt>
+            <dd id="kpi-modules">—</dd>
+          </div>
+          <div class="kpi-item">
+            <dt>References</dt>
+            <dd id="kpi-edges">—</dd>
+          </div>
+          <div class="kpi-item">
+            <dt>Not implied by another</dt>
+            <dd id="kpi-direct">—</dd>
+          </div>
+          <div class="kpi-item">
+            <dt>Longest chain</dt>
+            <dd id="kpi-chain">—</dd>
+          </div>
+          <div class="kpi-item">
+            <dt>Cycles</dt>
+            <dd id="kpi-cycles">0</dd>
+          </div>
+          <div class="kpi-item">
+            <dt>Lines of code</dt>
+            <dd id="kpi-loc">—</dd>
+          </div>
+        </dl>
+      </header>
+
+      <main class="main-content">
+        <!-- TAB 1: ARCHITECTURE MAP -->
+        <section class="tab-panel is-active" id="panel-map" role="tabpanel" aria-label="Interactive architecture map">
+          <div class="card map-card">
+            <div class="map-toolbar">
+              <div class="legend" aria-label="Diagram legend">
+                <span class="legend-item">
+                  <svg class="legend-icon" width="28" height="10" viewBox="0 0 28 10" aria-hidden="true">
+                    <line x1="1" y1="5" x2="21" y2="5" stroke="#475569" stroke-width="1.4" />
+                    <polygon points="21,2 27,5 21,8" fill="#475569" />
+                  </svg>
+                  references
+                </span>
+                <span class="legend-item">
+                  <svg class="legend-icon" width="28" height="10" viewBox="0 0 28 10" aria-hidden="true">
+                    <line x1="1" y1="5" x2="21" y2="5" stroke="#475569" stroke-width="1.4" stroke-dasharray="3.5 2.5" />
+                    <polygon points="21,2 27,5 21,8" fill="#475569" />
+                  </svg>
+                  reference also implied by a longer path
+                </span>
+                <span class="legend-item">
+                  <span class="legend-dot" aria-hidden="true"></span>
+                  governed by Build, CI &amp; Threat Model
+                </span>
+                <span class="legend-item">
+                  <span class="legend-bar" aria-hidden="true"><span class="legend-bar-fill"></span></span>
+                  lines of code
+                </span>
+              </div>
+
+              <div class="toolbar-controls">
+                <button class="pill-btn tour-launch-btn" id="btn-tour" type="button" aria-expanded="false">
+                  Guided tour
+                </button>
+                <button class="pill-btn" id="btn-focus-security" type="button" aria-pressed="false">
+                  Highlight privacy &amp; approvals
+                </button>
+                <button class="pill-btn is-hidden" id="btn-clear-pin" type="button">
+                  Clear selection
+                </button>
+                <label class="checkbox-toggle">
+                  <input type="checkbox" id="toggle-implied" />
+                  <span>Implied references</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="tour-stage is-hidden" id="tour-stage" aria-live="polite"></div>
+
+            <div class="map-scroll" id="map-scroll">
+              <svg
+                id="arch-svg"
+                class="arch-svg"
+                viewBox="0 0 1360 872"
+                width="1360"
+                height="872"
+                role="img"
+                aria-label="Regents Android mobile companion and local AI interactive architecture map"
+              ></svg>
+            </div>
+
+            <div class="inspector-drawer is-hidden" id="node-inspector" aria-live="polite"></div>
+          </div>
+
+          <div class="card lower-card">
+            <div class="lower-section tour-callout-section">
+              <div class="tour-callout-row">
+                <div>
+                  <h2 class="section-label">Guided interactive tours</h2>
+                  <p class="flow-subtitle">
+                    Walk step by step across Regents Android with exact Kotlin handlers, Room tables, HMAC/ECDSA wire frames, and privacy guarantees.
+                  </p>
+                </div>
+                <div class="tour-callout-actions">
+                  <button class="pill-btn tour-card-btn" data-start-tour="private_ai_chat" type="button">
+                    Private AI &amp; Privacy Shield tour (7 steps)
+                  </button>
+                  <button class="pill-btn tour-card-btn" data-start-tour="cloak_aztec_approvals" type="button">
+                    Cloak Desktop, Aztec &amp; Approvals tour (8 steps)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="lower-section">
+              <div class="section-head">
+                <h2 class="section-label">Groups</h2>
+                <span class="section-hint">Hover or click a group to isolate it on the map</span>
+              </div>
+              <div class="groups-list" id="groups-list"></div>
+            </div>
+
+            <div class="lower-section flows-section">
+              <div class="flows-header">
+                <div>
+                  <h2 class="section-label" id="flow-section-title">Execution &amp; security flows, in order</h2>
+                  <p class="flow-subtitle" id="flow-subtitle"></p>
+                </div>
+                <div class="flow-controls">
+                  <div class="flow-tabs" id="flow-tabs" role="tablist" aria-label="Execution flows"></div>
+                  <button class="play-flow-btn" id="btn-play-flow" type="button">
+                    Step through
+                  </button>
+                </div>
+              </div>
+              <ol class="flow-steps" id="flow-steps"></ol>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: HYBRID CASCADE & FUNDING SIMULATOR + STATE MACHINES -->
+        <section class="tab-panel" id="panel-simulator" role="tabpanel" aria-label="Hybrid inference cascade, Base USDC waterfall simulator, and state machines">
+          <div class="payments-grid">
+            <div class="card calc-card">
+              <div class="card-head-row">
+                <div>
+                  <h2 class="card-title">Hybrid Inference Cascade &amp; RAM Gate Simulator</h2>
+                  <p class="card-desc">
+                    Exact deterministic planner from <code>HybridInferenceCascade.resolve()</code> and
+                    <code>DeviceTelemetry.MIN_ON_DEVICE_RAM_GB</code> (6.8 GB threshold).
+                  </p>
+                </div>
+                <div class="schedule-toggle" role="group" aria-label="Preferred route">
+                  <button class="sched-btn is-active" data-route="ON_DEVICE" type="button">On-Device</button>
+                  <button class="sched-btn" data-route="CLOAK_DESKTOP" type="button">Cloak Mesh</button>
+                  <button class="sched-btn" data-route="VENICE_TEE" type="button">Venice TEE</button>
+                </div>
+              </div>
+
+              <div class="preset-row" id="calc-presets">
+                <button class="preset-btn is-active" data-preset="offline_local" type="button">Airplane Mode · Local Only</button>
+                <button class="preset-btn" data-preset="home_lan" type="button">Home Wi-Fi · Cloak LAN</button>
+                <button class="preset-btn" data-preset="cellular_tailscale" type="button">Cellular · Tailscale Mesh</button>
+                <button class="preset-btn" data-preset="low_ram_cloud" type="button">6 GB Phone · Cloud Consent</button>
+              </div>
+
+              <div class="sim-toggle-grid" id="sim-toggles">
+                <button class="sim-chip is-on" data-flag="localOnly" type="button">Policy: Local Only</button>
+                <button class="sim-chip" data-flag="isOnline" type="button">Internet Online</button>
+                <button class="sim-chip is-on" data-flag="isWifi" type="button">Local Wi-Fi / LAN</button>
+                <button class="sim-chip is-on" data-flag="cloakLan" type="button">Cloak LAN Paired</button>
+                <button class="sim-chip" data-flag="cloakTailscale" type="button">Cloak Tailscale</button>
+                <button class="sim-chip is-on" data-flag="weightsInstalled" type="button">LiteRT Weights Installed</button>
+                <button class="sim-chip" data-flag="allowCloudEscalation" type="button">Explicit Cloud Opt-In</button>
+              </div>
+
+              <div class="slider-group">
+                <div class="slider-label-row">
+                  <label for="input-ram">Device usable RAM (<code>ActivityManager.MemoryInfo.totalMem</code>)</label>
+                  <span class="slider-readout" id="readout-ram">12.0 GB</span>
+                </div>
+                <input id="input-ram" type="range" min="4.0" max="16.0" step="0.4" value="12.0" />
+              </div>
+
+              <div class="cascade-chain" id="cascade-chain" aria-label="Resolved inference cascade"></div>
+
+              <div class="calc-metrics" id="calc-metrics"></div>
+
+              <div class="cap-verdict" id="cap-verdict"></div>
+
+              <div class="waterfall-section">
+                <div class="card-head-row" style="margin-bottom: 10px">
+                  <div>
+                    <h3 class="section-label">Base USDC Funding Waterfall (<code>RegentFundingWaterfallPolicy.evaluate</code>)</h3>
+                    <p class="card-desc">Exact integer micro-unit waterfall: Smart Account → Connected Vaults → Hosted Onramp (rounded up to nearest $5, $10 minimum).</p>
+                  </div>
+                </div>
+                <div class="slider-group">
+                  <div class="slider-label-row">
+                    <label for="input-req-usdc">Payment required (Base USDC)</label>
+                    <span class="slider-readout" id="readout-req-usdc">$25.00</span>
+                  </div>
+                  <input id="input-req-usdc" type="range" min="1" max="250" step="1" value="25" />
+                </div>
+                <div class="slider-group">
+                  <div class="slider-label-row">
+                    <label for="input-acct-usdc">Smart Account balance (Base USDC) · Linked Vault fixed at $40.00</label>
+                    <span class="slider-readout" id="readout-acct-usdc">$12.00</span>
+                  </div>
+                  <input id="input-acct-usdc" type="range" min="0" max="250" step="1" value="12" />
+                </div>
+                <div class="cap-verdict" id="waterfall-verdict" style="margin-bottom: 0"></div>
+              </div>
+            </div>
+
+            <div class="card state-card">
+              <div class="card-head-row">
+                <div>
+                  <h2 class="card-title">Privacy, Chat, Download &amp; Approval State Machines</h2>
+                  <p class="card-desc">
+                    Click any state below to inspect the exact Kotlin module, Room/Vault storage, wire contract,
+                    and safety guarantee enforced on Android.
+                  </p>
+                </div>
+              </div>
+
+              <div class="sm-list" id="domain-state-machines"></div>
+              <div class="sm-detail" id="sm-detail"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: DEPENDENCY MATRIX -->
+        <section class="tab-panel" id="panel-matrix" role="tabpanel" aria-label="Module dependency matrix">
+          <div class="card matrix-card">
+            <div class="map-toolbar">
+              <div class="legend">
+                <span class="legend-item">
+                  <span class="matrix-dot solid" aria-hidden="true"></span>
+                  direct reference
+                </span>
+                <span class="legend-item">
+                  <span class="matrix-dot implied" aria-hidden="true"></span>
+                  implied by a longer path
+                </span>
+                <span class="legend-item">Rows call columns · hover any dot for call details</span>
+              </div>
+              <div class="toolbar-controls">
+                <select id="matrix-filter" class="select-control" aria-label="Filter matrix modules">
+                  <option value="all">All modules</option>
+                  <option value="ai_privacy">Private AI &amp; Privacy Shield focus</option>
+                  <option value="cloak_aztec">Cloak Companion &amp; Aztec zk.money focus</option>
+                  <option value="wallet_security">Wallet, Auth &amp; Security Spine focus</option>
+                </select>
+                <label class="checkbox-toggle">
+                  <input type="checkbox" id="toggle-matrix-implied" checked />
+                  <span>Show implied</span>
+                </label>
+              </div>
+            </div>
+            <div class="matrix-scroll" id="matrix-container"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4: VERIFICATION CHECKS -->
+        <section class="tab-panel" id="panel-checks" role="tabpanel" aria-label="Architecture, security, domain, and operations checks">
+          <div class="card checks-card">
+            <div class="checks-header">
+              <div>
+                <h2 class="card-title">Architecture, Security, Domain &amp; Ops Checks</h2>
+                <p class="card-desc" id="checks-desc">
+                  Verified directly against <code>regents-ai/android</code> at <code>1b65221</code> (<code>v3.0.0-beta.11</code>).
+                </p>
+              </div>
+              <div class="check-filters" id="check-filters" role="tablist" aria-label="Filter checks">
+                <button class="pill-btn is-active" data-cat="all" type="button">All</button>
+                <button class="pill-btn" data-cat="security" type="button">Security &amp; Crypto</button>
+                <button class="pill-btn" data-cat="privacy" type="button">Privacy &amp; Offline</button>
+                <button class="pill-btn" data-cat="architecture" type="button">Architecture &amp; State</button>
+                <button class="pill-btn" data-cat="ops" type="button">Build, CI &amp; Tests</button>
+              </div>
+            </div>
+            <div class="checks-summary" id="checks-summary"></div>
+            <div class="checks-list" id="checks-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Floating dark edge tooltip -->
+    <div class="edge-tooltip" id="edge-tooltip" role="tooltip" aria-hidden="true">
+      <div class="edge-tooltip-title" id="edge-tooltip-title"></div>
+      <div class="edge-tooltip-body" id="edge-tooltip-body"></div>
+      <div class="edge-tooltip-meta" id="edge-tooltip-meta"></div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
