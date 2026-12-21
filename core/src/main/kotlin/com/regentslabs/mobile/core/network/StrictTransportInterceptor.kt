@@ -2,10 +2,9 @@ package com.regentslabs.mobile.core.network
 
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.NetworkPosture
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.serialization.json.Json
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -20,31 +19,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 import kotlin.math.pow
-
-/**
- * Shared immutable kotlinx.serialization Json configurations to avoid per-client and per-request
- * Json instance allocations across `:core` and `:app`.
- */
-object RegentsJson {
-    val default: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        encodeDefaults = true
-    }
-
-    val omitNulls: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        encodeDefaults = true
-        explicitNulls = false
-    }
-
-    val pretty: Json = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = true
-        encodeDefaults = true
-    }
-}
 
 class PrivacyPolicyBlockedException(message: String) : IOException(message)
 

@@ -8,16 +8,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /**
- * Appearance selector matching Regents iOS Yukon Design System:
- * - [YUKON_PAPER]: Default warm architectural stone paper (`#F3F0ED`) with pure `#FFFFFF` editorial cards.
- * - [OBSIDIAN]: Optional high-contrast obsidian dark mode (`#121214`).
- * - [SYSTEM]: Follows the Android system dark-theme toggle.
+ * Re-exported typealias so existing `ui.theme` callers keep working while `data.local` imports
+ * `com.regentslabs.mobile.core.model.RegentAppearance` directly without depending on Compose UI.
  */
-enum class RegentAppearance(val label: String) {
-    YUKON_PAPER("Yukon Paper"),
-    OBSIDIAN("Obsidian"),
-    SYSTEM("System"),
-}
+typealias RegentAppearance = com.regentslabs.mobile.core.model.RegentAppearance
 
 /**
  * Signature Yukon matte mineral color-block card tones (`top -> bottom` subtle vertical matte gradient).

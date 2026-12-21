@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.model.AztecCreateHandoffRequest
 import com.regentslabs.mobile.core.model.AztecHandoffsListResponse
@@ -29,7 +30,7 @@ import com.regentslabs.mobile.core.model.CloakWalletsSummaryResponse
 import com.regentslabs.mobile.core.model.OpenFaceDiscoverResponse
 import com.regentslabs.mobile.core.model.OpenFaceStageRequest
 import com.regentslabs.mobile.core.model.OpenFaceStageResponse
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext

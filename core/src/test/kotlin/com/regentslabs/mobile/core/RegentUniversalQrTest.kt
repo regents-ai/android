@@ -2,7 +2,7 @@ package com.regentslabs.mobile.core
 
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

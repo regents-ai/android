@@ -19,7 +19,7 @@ import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsApiException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import org.junit.Assert.assertNull
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest

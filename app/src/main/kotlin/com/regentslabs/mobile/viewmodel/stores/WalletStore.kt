@@ -33,6 +33,7 @@ import com.regentslabs.mobile.viewmodel.ActiveModalSheet
 import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -41,6 +42,7 @@ import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Owns Privy/local auth sessions, biometric app lock, Base USDC smart account & linked vaults,
@@ -54,11 +56,24 @@ class WalletStore(
     private val onAppUnlocked: () -> Unit = {},
 ) {
     private var lastBackgroundTimestampMs: Long = 0L
+    // Monotonic session generation bumped on sign-out / account switch so late in-flight
+    // refresh coroutines can never write stale user balances or snapshots back into state.
+    private val sessionGeneration = AtomicLong(0L)
+    private var liveRefreshJob: Job? = null
+    private var cloudStatusJob: Job? = null
     // Cash-out only: one run per cash-out start or sale while the server keeps one transfer per sale.
     private val inFlightActionKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingPayments = PendingPaymentLedger()
     // T6: Track broadcast cash-out hashes whose server recording failed so refresh never re-offers "Sign & Send".
     private val pendingRampConfirmations = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun invalidateSessionGeneration(): Long {
+        liveRefreshJob?.cancel()
+        liveRefreshJob = null
+        cloudStatusJob?.cancel()
+        cloudStatusJob = null
+        return sessionGeneration.incrementAndGet()
+    }
 
     // --- App Lock ---
 
@@ -168,9 +183,11 @@ class WalletStore(
     }
 
     fun signOut() {
+        invalidateSessionGeneration()
         host.scope.launch {
             onStopActiveJobsForSignOut()
             host.container.speechController.stop()
+            host.container.preferencesRepository.clearDecryptionCache()
             host.container.secureVaultStore.removeSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT)
             host.container.authManager.signOut()
             host.updateState {
@@ -221,7 +238,8 @@ class WalletStore(
         }
     }
 
-    private suspend fun persistOfflineSnapshot() {
+    private suspend fun persistOfflineSnapshot(expectedGen: Long? = null) {
+        if (expectedGen != null && sessionGeneration.get() != expectedGen) return
         val state = host.state
         if (state.isPreviewSession || !state.isSignedIn) return
         val now = System.currentTimeMillis()
@@ -238,9 +256,13 @@ class WalletStore(
         val encoded = withContext(Dispatchers.Default) {
             runCatching { host.json.encodeToString(snapshot) }.getOrNull()
         } ?: return
+        if (expectedGen != null && sessionGeneration.get() != expectedGen) return
+        if (!host.state.isSignedIn) return
         runCatching {
             host.container.secureVaultStore.putSecret(SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT, encoded)
-            host.updateState { it.copy(walletSnapshotCachedAtMs = now) }
+            if (expectedGen == null || sessionGeneration.get() == expectedGen) {
+                host.updateState { it.copy(walletSnapshotCachedAtMs = now) }
+            }
         }
     }
 
@@ -343,7 +365,10 @@ class WalletStore(
             }
             return
         }
-        host.scope.launch {
+        val gen = sessionGeneration.get()
+        liveRefreshJob?.cancel()
+        liveRefreshJob = host.scope.launch {
+            if (sessionGeneration.get() != gen) return@launch
             host.updateState { it.copy(isRefreshing = true, telemetry = host.container.deviceTelemetry.snapshot()) }
             val skipOptional = host.state.networkStatus.posture.shouldSkipOptionalBackgroundSync
             val currentAddr = EvmAddress.parse(host.state.smartAccountAddress)
@@ -355,6 +380,7 @@ class WalletStore(
                     // shown on Receive & balance matches the exact wallet that signs transactions.
                     val localSigner = host.container.authManager.embeddedWalletAddress()
                     runCatching { host.container.apiClient.fetchAccountSummary(localSigner ?: currentAddr) }.onSuccess { account ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         val activeSpendable = localSigner?.value ?: account.primarySmartAccount
                         host.updateState {
                             it.copy(
@@ -363,6 +389,7 @@ class WalletStore(
                             )
                         }
                     }
+                    if (sessionGeneration.get() != gen) return@async
                     val walletsToQuery = buildList {
                         localSigner?.let { add(it) }
                         EvmAddress.parse(host.state.smartAccountAddress)?.let { add(it) }
@@ -372,6 +399,7 @@ class WalletStore(
 
                     if (walletsToQuery.isNotEmpty()) {
                         runCatching { host.container.apiClient.fetchPortfolio(walletsToQuery) }.onSuccess { portfolio ->
+                            if (sessionGeneration.get() != gen) return@onSuccess
                             val primaryAddr = localSigner?.value ?: host.state.smartAccountAddress
                             // T2: Never promote an unrelated linked vault into the primary spendable wallet.
                             val primary = primaryAddr?.let { target ->
@@ -407,11 +435,13 @@ class WalletStore(
                 val activityJob = async {
                     val limit = host.state.networkStatus.posture.recommendedActivityPageLimit
                     runCatching { host.container.apiClient.fetchUnifiedActivity(limit = limit) }.onSuccess { page ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         host.updateState { it.copy(activityFeed = page.items) }
                     }
                 }
                 val agentsJob = async {
                     runCatching { host.container.apiClient.listAgents() }.onSuccess { res ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         host.updateState { it.copy(agents = res.agents) }
                     }
                 }
@@ -432,6 +462,7 @@ class WalletStore(
                         }
                     }
                     runCatching { host.container.apiClient.listPaymentRequests() }.onSuccess { reqs ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         val reconciled = reqs.map { r ->
                             val localHash = payer?.let { pendingPayments.newestTxHash(r.id, it) }
                             if (localHash != null && r.isWaiting) r.copy(status = "submitted", txHash = localHash) else r
@@ -441,6 +472,7 @@ class WalletStore(
                 }
                 val policiesJob = async {
                     runCatching { host.container.apiClient.listSpendPolicies() }.onSuccess { policies ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         host.updateState {
                             it.copy(
                                 agentPolicies = policies.associateBy { p -> p.subjectId },
@@ -459,6 +491,7 @@ class WalletStore(
                         }
                     }
                     runCatching { host.container.apiClient.listRampActivity() }.onSuccess { ramps ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         val reconciledRamps = ramps.map { r ->
                             val localHash = pendingRampConfirmations[r.id]
                             if (localHash != null && r.transactionHash.isNullOrBlank()) {
@@ -479,6 +512,7 @@ class WalletStore(
                 val buyOptionsJob = if (!skipOptional) {
                     async {
                         runCatching { host.container.apiClient.rampOptions(RampDirection.BUY) }.onSuccess { opts ->
+                            if (sessionGeneration.get() != gen) return@onSuccess
                             host.updateState { it.copy(buyRampOptions = opts) }
                         }
                     }
@@ -486,6 +520,7 @@ class WalletStore(
                 val sellOptionsJob = if (!skipOptional) {
                     async {
                         runCatching { host.container.apiClient.rampOptions(RampDirection.SELL) }.onSuccess { opts ->
+                            if (sessionGeneration.get() != gen) return@onSuccess
                             host.updateState { it.copy(sellRampOptions = opts) }
                         }
                     }
@@ -501,9 +536,14 @@ class WalletStore(
                 sellOptionsJob?.await()
             }
 
+            if (sessionGeneration.get() != gen) {
+                host.updateState { it.copy(isRefreshing = false) }
+                return@launch
+            }
             refreshCloudStatus()
             host.state.preferences.pairedCloakDevice?.let { onRefreshCloak(it) }
-            persistOfflineSnapshot()
+            persistOfflineSnapshot(expectedGen = gen)
+            if (sessionGeneration.get() != gen) return@launch
             host.updateState { it.copy(isRefreshing = false) }
             host.syncHomeScreenWidget()
             val pending = host.state.pendingApprovalsCount
@@ -520,17 +560,21 @@ class WalletStore(
         val net = host.state.networkStatus
         if (!net.isOnline) return
         val skipOptional = net.posture.shouldSkipOptionalBackgroundSync
-        host.scope.launch {
+        val gen = sessionGeneration.get()
+        cloudStatusJob?.cancel()
+        cloudStatusJob = host.scope.launch {
             val veniceAuth = host.resolveVeniceAuth()
             if (veniceAuth != null) {
                 runCatching { host.container.veniceClient.fetchBalance(veniceAuth) }.onSuccess { bal ->
+                    if (sessionGeneration.get() != gen) return@onSuccess
                     host.updateState { it.copy(veniceBalance = bal) }
                 }
             }
-            if (skipOptional) return@launch
+            if (skipOptional || sessionGeneration.get() != gen) return@launch
             coroutineScope {
                 val veniceModelsJob = async {
                     runCatching { host.container.veniceClient.listModels() }.onSuccess { remoteModels ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         if (remoteModels.isNotEmpty()) {
                             host.updateState { state ->
                                 val merged = (state.availableModels.filterNot { it.route == InferenceRoute.VENICE_TEE } + remoteModels.take(14))
@@ -542,6 +586,7 @@ class WalletStore(
                 }
                 val boundlessModelsJob = async {
                     runCatching { host.container.boundlessClient.listModels(host.state.preferences.boundlessGatewayUrl) }.onSuccess { boundlessModels ->
+                        if (sessionGeneration.get() != gen) return@onSuccess
                         if (boundlessModels.isNotEmpty()) {
                             host.updateState { state ->
                                 val merged = (state.availableModels.filterNot { it.route == InferenceRoute.BOUNDLESS_MPP } + boundlessModels.take(10))

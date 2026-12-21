@@ -14,7 +14,7 @@ import com.regentslabs.mobile.core.model.RegentCommandPaletteMatcher
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.PrivacyPolicyBlockedException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.core.security.RegentsModelPathGuard

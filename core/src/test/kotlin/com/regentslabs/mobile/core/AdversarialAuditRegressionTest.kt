@@ -11,7 +11,7 @@ import com.regentslabs.mobile.core.model.InferenceRoute
 import com.regentslabs.mobile.core.model.RegentFundingWaterfallPolicy
 import com.regentslabs.mobile.core.model.RegentSpendPolicy
 import com.regentslabs.mobile.core.model.SpendPolicyDecision
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import com.regentslabs.mobile.core.qr.RegentsAppLink
 import com.regentslabs.mobile.core.security.RegentsModelPathGuard

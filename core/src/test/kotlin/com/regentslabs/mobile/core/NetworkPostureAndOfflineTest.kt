@@ -11,7 +11,7 @@ import com.regentslabs.mobile.core.model.QueuedOfflinePrompt
 import com.regentslabs.mobile.core.network.ParallelRangeDownloader
 import com.regentslabs.mobile.core.network.RegentsApiClient
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.network.RegentsRetryPolicy
 import com.regentslabs.mobile.core.qr.RegentsAppLink
 import kotlinx.coroutines.test.runTest

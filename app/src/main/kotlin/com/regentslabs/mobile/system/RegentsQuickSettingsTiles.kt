@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.system
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import android.app.PendingIntent
 import android.content.Intent
 import android.service.quicksettings.Tile
@@ -71,7 +72,7 @@ class RegentsPrivacyTileService : TileService() {
                     val raw = container.secureVaultStore.getSecret(
                         com.regentslabs.mobile.data.security.SecureVaultStore.KEY_OFFLINE_WALLET_SNAPSHOT
                     ) ?: return@runCatching null
-                    com.regentslabs.mobile.core.network.RegentsJson.default
+                    com.regentslabs.mobile.core.model.RegentsJson.default
                         .decodeFromString<com.regentslabs.mobile.core.model.OfflineWalletSnapshot>(raw)
                 }.getOrNull()
                 val formattedBal = cachedSnapshot?.smartAccountUsdc?.formattedDollars() ?: "$0.00"

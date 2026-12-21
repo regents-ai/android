@@ -1,7 +1,7 @@
 # Regents Mobile — Google Play Store Listing Kit
 
 **Package ID:** `com.regentslabs.mobile`  
-**Release Artifact:** the signed release `.aab` from `./gradlew :app:bundleRelease` (`versionCode: 10` / `versionName: 3.0.0-beta.10`)  
+**Release Artifact:** the signed release `.aab` from `./gradlew :app:bundleRelease` (`versionCode: 11` / `versionName: 3.0.0-beta.11`)  
 **Upload Key SHA-256:** `C0:80:D0:46:0C:B8:8D:3F:F6:5B:81:19:55:75:72:93:16:03:AE:ED:52:23:85:04:9C:F2:31:CC:C1:8C:08:5A`  
 **Digital Asset Links:** `https://regents.sh/.well-known/assetlinks.json`
 
@@ -72,11 +72,11 @@ ZERO ADS, ZERO TRACKERS, OPEN SOURCE
 *(2,732 / 4,000 characters.)*
 
 ### Store Settings & Contact Details
-- **What's New in 3.0.0-beta.10 (Play Console Release Notes, max 500 chars):**
+- **What's New in 3.0.0-beta.11 (Play Console Release Notes, max 500 chars):**
 ```text
-• Techtree Skill & Environment Uplift Deliveries: View your Base x402 and Tempo MPP uplift orders directly inside Regents Account
-• Verified .tar.gz Downloads: Download completed uplift packages straight to Android Downloads with automatic SHA-256 checksum verification
-• Keeps chat model recovery controls accessible on short IME viewports
+• Aztec / zk.money + Revolut zkTLS private funding handoffs with local banking privacy checks and hardware-signed approvals
+• Faster, leaner storage reads with memoized encrypted preferences and reduced screen-security redraws
+• Session-isolated wallet refreshes, bounded in-memory privacy caches cleared on sign-out, and StrongBox-preferred approval keys
 ```
 - **App category:** Productivity *(alternate: Tools)*
 - **Tags:** Artificial Intelligence, Privacy, Productivity

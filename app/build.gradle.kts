@@ -61,8 +61,8 @@ android {
         // T7: API 30 (Android 11+) guarantees BIOMETRIC_STRONG | DEVICE_CREDENTIAL support across all devices.
         minSdk = 30
         targetSdk = 36
-        versionCode = 10
-        versionName = "3.0.0-beta.10"
+        versionCode = 11
+        versionName = "3.0.0-beta.11"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -145,8 +145,18 @@ android {
     }
 
     lint {
-        abortOnError = false
+        abortOnError = true
         warningsAsErrors = false
+        checkReleaseBuilds = false
+        fatal += setOf(
+            "TrustAllX509TrustManager",
+            "AllowBackup",
+            "ExportedService",
+            "UnsafeCryptoAlgorithm",
+            "HardcodedDebugMode",
+            "SetWorldReadable",
+            "SetWorldWritable",
+        )
     }
 }
 

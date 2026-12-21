@@ -56,11 +56,19 @@ class CloakCompanionStore(
     private val onPersistImportedThread: suspend (ChatThread) -> Unit,
 ) {
     private val pairingGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    private val aztecHandoffGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var refreshJob: kotlinx.coroutines.Job? = null
     private var confirmationPollJob: kotlinx.coroutines.Job? = null
     private var openFaceDiscoverJob: kotlinx.coroutines.Job? = null
-    private var aztecJob: kotlinx.coroutines.Job? = null
+
+    private val aztecCoordinator = AztecHandoffCoordinator(
+        host = host,
+        pairingGeneration = pairingGeneration,
+        formatLockedOrError = ::formatLockedOrError,
+    )
+    private val approvalCoordinator = CloakApprovalCoordinator(
+        host = host,
+        onRefreshAztecHandoffs = ::refreshAztecHandoffs,
+    )
 
     /**
      * Unconditional teardown when transitioning into `LOCAL_ONLY` mode: cancels all in-flight
@@ -68,13 +76,11 @@ class CloakCompanionStore(
      * drops remote desktop approvals, and dismisses any open remote approval modal.
      */
     fun teardownForLocalOnly() {
-        aztecHandoffGen.incrementAndGet()
+        aztecCoordinator.bumpGenerationAndCancel()
         refreshJob?.cancel()
         refreshJob = null
         openFaceDiscoverJob?.cancel()
         openFaceDiscoverJob = null
-        aztecJob?.cancel()
-        aztecJob = null
         host.updateState { state ->
             val retainedSimulations = state.aztecHandoffs.filter { it.isLocalSimulation }
             val retainedSimIds = retainedSimulations.map { it.sessionId }.toSet()
@@ -524,131 +530,12 @@ class CloakCompanionStore(
         }
     }
 
-    // --- Priority #7: Aztec / zk.money + Revolut zkTLS Handoff State Machine ---
+    // --- Priority #7: Aztec / zk.money + Revolut zkTLS Handoff (delegated to AztecHandoffCoordinator) ---
 
-    fun handleAztecHandoffQr(payload: RegentUniversalQR.Payload.AztecHandoff) {
-        val device = host.state.preferences.pairedCloakDevice
-        if (device != null && payload.fingerprint != null &&
-            device.fingerprint != null &&
-            !device.fingerprint.equals(payload.fingerprint, ignoreCase = true)
-        ) {
-            host.postSnackbar("Blocked: Aztec handoff QR fingerprint does not match paired ${device.deviceName}.")
-            return
-        }
-        host.openModal(ActiveModalSheet.AztecZkMoney)
-        if (device == null || !device.confirmed) {
-            host.updateState {
-                it.copy(aztecHandoffError = "Pair and confirm Cloak Desktop first to load handoff ${payload.sessionId.take(8)}.")
-            }
-            return
-        }
-        if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
-            host.updateState { it.copy(aztecHandoffError = CloakCompanionClient.AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE) }
-            return
-        }
-        aztecJob?.cancel()
-        val pairGen = pairingGeneration.get()
-        val handoffGen = aztecHandoffGen.incrementAndGet()
-        aztecJob = host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-            if (token.isNullOrBlank()) {
-                host.updateState { it.copy(aztecHandoffError = "Cloak Desktop session token missing — re-pair Cloak Desktop.") }
-                return@launch
-            }
-            host.updateState { it.copy(aztecHandoffLoading = true, aztecHandoffError = null) }
-            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
-            runCatching {
-                host.container.cloakClient.getAztecHandoff(device, token, payload.sessionId, allowTailscale = allowTailscale)
-            }.onSuccess { session ->
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                host.updateState { state ->
-                    val merged = (listOf(session) + state.aztecHandoffs.filterNot { it.sessionId == session.sessionId })
-                    state.copy(
-                        aztecHandoffs = merged,
-                        activeAztecHandoff = session,
-                        aztecHandoffLoading = false,
-                        aztecHandoffError = null,
-                        aztecVerifiedProof = null,
-                        aztecProofErrors = emptyList(),
-                    )
-                }
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                host.updateState {
-                    it.copy(
-                        aztecHandoffLoading = false,
-                        aztecHandoffError = formatLockedOrError(
-                            device,
-                            err,
-                            "Could not load Aztec handoff from ${device.deviceName}: ${err.message ?: "unreachable"}",
-                        ),
-                    )
-                }
-            }
-        }
-    }
+    fun handleAztecHandoffQr(payload: RegentUniversalQR.Payload.AztecHandoff) =
+        aztecCoordinator.handleAztecHandoffQr(payload)
 
-    fun refreshAztecHandoffs() {
-        val device = host.state.preferences.pairedCloakDevice
-        if (device == null || !device.confirmed) {
-            host.updateState { it.copy(aztecHandoffLoading = false) }
-            return
-        }
-        if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
-            host.updateState {
-                it.copy(
-                    aztecHandoffLoading = false,
-                    aztecHandoffError = CloakCompanionClient.AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE,
-                )
-            }
-            return
-        }
-        aztecJob?.cancel()
-        val pairGen = pairingGeneration.get()
-        val handoffGen = aztecHandoffGen.incrementAndGet()
-        aztecJob = host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN) ?: return@launch
-            host.updateState { it.copy(aztecHandoffLoading = true, aztecHandoffError = null) }
-            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
-            runCatching {
-                host.container.cloakClient.listAztecHandoffs(device, token, allowTailscale = allowTailscale)
-            }.onSuccess { response ->
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                host.updateState { state ->
-                    val localWalkthroughs = state.aztecHandoffs.filter { it.isLocalSimulation }
-                    val merged = response.handoffs + localWalkthroughs.filter { sim ->
-                        response.handoffs.none { it.sessionId == sim.sessionId }
-                    }
-                    val updatedActive = state.activeAztecHandoff?.let { active ->
-                        merged.firstOrNull { it.sessionId == active.sessionId } ?: active
-                    }
-                    state.copy(
-                        aztecHandoffs = merged,
-                        activeAztecHandoff = updatedActive,
-                        aztecHandoffLoading = false,
-                        aztecHandoffError = null,
-                    )
-                }
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                val apiErr = err as? RegentsApiException
-                val msg = when {
-                    apiErr?.statusCode == 404 ->
-                        "Paired ${device.deviceName} does not expose /v1/wallets/aztec/handoffs yet — use Local Sandbox Preview below or update Cloak Desktop."
-                    CloakCompanionClient.isEmergencyLocalLockActive(err) ->
-                        "${device.deviceName} is Locked to Local Only — switch Security Profile on desktop to sync Aztec handoffs."
-                    else -> formatLockedOrError(
-                        device,
-                        err,
-                        "Could not refresh Aztec handoffs: ${err.message ?: "unreachable"}",
-                    )
-                }
-                host.updateState { it.copy(aztecHandoffLoading = false, aztecHandoffError = msg) }
-            }
-        }
-    }
+    fun refreshAztecHandoffs() = aztecCoordinator.refreshAztecHandoffs()
 
     fun prepareAztecRevolutIntent(
         action: AztecHandoffAction,
@@ -660,409 +547,39 @@ class CloakCompanionStore(
         revolutRevtag: String? = null,
         memoTag: String? = null,
         forceSandboxWalkthrough: Boolean = false,
-    ) {
-        if (!network.isPreview) {
-            host.updateState {
-                it.copy(aztecHandoffError = "Aztec Mainnet is locked until audited — choose Aztec Local Sandbox or Aztec Testnet Alpha.")
-            }
-            return
-        }
-        val cleanMemo = memoTag?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanRevtag = revolutRevtag?.trim()?.takeIf { it.isNotEmpty() }
-        val req = AztecCreateHandoffRequest(
-            action = action.wire,
-            fiatCurrency = fiatCurrency.wire,
-            fiatAmountMinor = fiatAmountMinor,
-            targetAsset = targetAsset.wire,
-            network = network.wire,
-            zkTlsScheme = zkTlsScheme.wire,
-            revolutRevtag = cleanRevtag,
-            memoTag = cleanMemo,
-        )
-        val reqViolations = req.redactionViolations()
-        if (reqViolations.isNotEmpty()) {
-            host.updateState { it.copy(aztecHandoffError = reqViolations.first()) }
-            return
-        }
+    ) = aztecCoordinator.prepareAztecRevolutIntent(
+        action = action,
+        network = network,
+        fiatCurrency = fiatCurrency,
+        fiatAmountMinor = fiatAmountMinor,
+        targetAsset = targetAsset,
+        zkTlsScheme = zkTlsScheme,
+        revolutRevtag = revolutRevtag,
+        memoTag = memoTag,
+        forceSandboxWalkthrough = forceSandboxWalkthrough,
+    )
 
-        val device = host.state.preferences.pairedCloakDevice
-        val useLiveDesktop = !forceSandboxWalkthrough &&
-            device?.confirmed == true &&
-            host.state.supportsAztecZkTls &&
-            host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
+    fun selectAztecHandoff(session: AztecZkTlsHandoffSession) = aztecCoordinator.selectAztecHandoff(session)
 
-        if (!useLiveDesktop) {
-            if (!forceSandboxWalkthrough &&
-                device?.confirmed == true &&
-                host.state.supportsAztecZkTls &&
-                host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
-            ) {
-                host.updateState { it.copy(aztecHandoffError = CloakCompanionClient.AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE) }
-                return
-            }
-            val now = Instant.now()
-            val sessionId = UUID.randomUUID().toString().lowercase(Locale.US)
-            val intentHash = AztecLocalProofVerifier.sha256Prefixed(
-                "aztec-sandbox-intent-v1|$sessionId|${network.wire}|${fiatCurrency.wire}|$fiatAmountMinor|${targetAsset.wire}"
-                    .toByteArray(Charsets.UTF_8)
-            )
-            val recipientCommitment = AztecLocalProofVerifier.sha256Prefixed(
-                "aztec-sandbox-recipient-v1|$sessionId|${cleanMemo ?: "sandbox.oxidestaging.eth"}"
-                    .toByteArray(Charsets.UTF_8)
-            )
-            val displayAmt = fiatCurrency.formatMinorUnits(fiatAmountMinor)
-            val revtag = cleanRevtag?.let { if (it.startsWith("@")) it else "@$it" } ?: "@revolut-aztec-sandbox"
-            val simulated = AztecZkTlsHandoffSession(
-                sessionId = sessionId,
-                status = AztecHandoffStatus.INTENT_READY.wire,
-                action = action.wire,
-                network = network.wire,
-                isPreviewNetwork = true,
-                fiatRail = "revolut",
-                revolutRevtag = revtag,
-                revolutPayUrl = "https://revolut.me/${revtag.removePrefix("@")}",
-                expectedAmountDisplay = displayAmt,
-                fiatCurrency = fiatCurrency.wire,
-                fiatAmountMinor = fiatAmountMinor,
-                targetAsset = targetAsset.wire,
-                zkTlsScheme = zkTlsScheme.wire,
-                notaryLabel = "${zkTlsScheme.defaultNotary} (Sandbox Preview)",
-                intentHash = intentHash,
-                recipientCommitment = recipientCommitment,
-                aztecRecipientShort = "0xaz7e..9c01",
-                torRouted = network.requiresTor,
-                localProofVerified = false,
-                memoTag = cleanMemo,
-                revision = 1L,
-                createdAt = now.toString(),
-                expiresAt = now.plusSeconds(15 * 60L).toString(),
-                updatedAt = now.toString(),
-                isLocalSimulation = true,
-            )
-            host.updateState { state ->
-                state.copy(
-                    aztecHandoffs = listOf(simulated) + state.aztecHandoffs.filterNot { it.sessionId == simulated.sessionId },
-                    activeAztecHandoff = simulated,
-                    aztecHandoffError = null,
-                    aztecVerifiedProof = null,
-                    aztecProofErrors = emptyList(),
-                )
-            }
-            host.postSnackbar("Prepared Sandbox preview intent ($displayAmt → ${targetAsset.displayLabel})")
-            return
-        }
+    fun clearActiveAztecHandoff() = aztecCoordinator.clearActiveAztecHandoff()
 
-        val liveDevice = device
-        aztecJob?.cancel()
-        val pairGen = pairingGeneration.get()
-        val handoffGen = aztecHandoffGen.incrementAndGet()
-        aztecJob = host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-            if (token.isNullOrBlank()) {
-                host.updateState { it.copy(aztecHandoffError = "Cloak Desktop session token missing — re-pair Cloak Desktop.") }
-                return@launch
-            }
-            host.updateState { it.copy(aztecHandoffLoading = true, aztecHandoffError = null) }
-            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
-            runCatching {
-                host.container.cloakClient.createAztecHandoff(liveDevice, token, req, allowTailscale = allowTailscale)
-            }.onSuccess { created ->
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                host.updateState { state ->
-                    state.copy(
-                        aztecHandoffs = listOf(created) + state.aztecHandoffs.filterNot { it.sessionId == created.sessionId },
-                        activeAztecHandoff = created,
-                        aztecHandoffLoading = false,
-                        aztecHandoffError = null,
-                        aztecVerifiedProof = null,
-                        aztecProofErrors = emptyList(),
-                    )
-                }
-                host.postSnackbar("Prepared shielded intent on ${liveDevice.deviceName}")
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                host.updateState {
-                    it.copy(
-                        aztecHandoffLoading = false,
-                        aztecHandoffError = formatLockedOrError(
-                            liveDevice,
-                            err,
-                            "Could not prepare Aztec intent: ${err.message ?: "error"}",
-                        ),
-                    )
-                }
-            }
-        }
-    }
-
-    fun selectAztecHandoff(session: AztecZkTlsHandoffSession) {
-        host.updateState {
-            it.copy(
-                activeAztecHandoff = session,
-                aztecHandoffError = null,
-                aztecVerifiedProof = null,
-                aztecProofErrors = emptyList(),
-            )
-        }
-    }
-
-    fun clearActiveAztecHandoff() {
-        host.updateState {
-            it.copy(
-                activeAztecHandoff = null,
-                aztecVerifiedProof = null,
-                aztecProofErrors = emptyList(),
-                aztecHandoffError = null,
-            )
-        }
-    }
-
-    fun markAztecRevolutPaymentInitiated(session: AztecZkTlsHandoffSession) {
-        val updated = session.copy(
-            status = AztecHandoffStatus.PAYMENT_INITIATED.wire,
-            revision = session.revision + 1L,
-            updatedAt = Instant.now().toString(),
-        )
-        host.updateState { state ->
-            state.copy(
-                activeAztecHandoff = updated,
-                aztecHandoffs = state.aztecHandoffs.map { if (it.sessionId == updated.sessionId) updated else it },
-            )
-        }
-    }
+    fun markAztecRevolutPaymentInitiated(session: AztecZkTlsHandoffSession) =
+        aztecCoordinator.markAztecRevolutPaymentInitiated(session)
 
     fun verifyLocalAztecZkTlsProof(
         session: AztecZkTlsHandoffSession,
         rawProofPayloadText: String?,
         nullifierHashInput: String?,
         useSandboxPreviewProof: Boolean = false,
-    ) {
-        val handoffGen = aztecHandoffGen.incrementAndGet()
-        host.scope.launch {
-            host.updateState { it.copy(aztecProofBusy = true, aztecProofErrors = emptyList(), aztecHandoffError = null) }
-            val result = withContext(Dispatchers.Default) {
-                if (useSandboxPreviewProof) {
-                    AztecLocalProofVerifier.buildSandboxPreviewProof(session)
-                } else {
-                    val rawBytes = rawProofPayloadText.orEmpty().trim().toByteArray(Charsets.UTF_8)
-                    AztecLocalProofVerifier.verify(
-                        session = session,
-                        proofPayloadBytes = rawBytes,
-                        nullifierHash = nullifierHashInput.orEmpty(),
-                    )
-                }
-            }
-            if (aztecHandoffGen.get() != handoffGen) return@launch
-            when (result) {
-                is AztecLocalProofVerifier.VerificationResult.Verified -> {
-                    val updated = session.copy(
-                        status = AztecHandoffStatus.PROOF_VERIFIED_LOCALLY.wire,
-                        localProofVerified = true,
-                        proofCommitment = result.submission.proofCommitment,
-                        nullifierHash = result.submission.nullifierHash,
-                        revision = session.revision + 1L,
-                        updatedAt = Instant.now().toString(),
-                    )
-                    host.updateState { state ->
-                        state.copy(
-                            aztecProofBusy = false,
-                            aztecVerifiedProof = result,
-                            aztecProofErrors = emptyList(),
-                            activeAztecHandoff = updated,
-                            aztecHandoffs = state.aztecHandoffs.map { if (it.sessionId == updated.sessionId) updated else it },
-                        )
-                    }
-                    host.postSnackbar("Local zkTLS proof verified — zero banking PII detected")
-                }
-                is AztecLocalProofVerifier.VerificationResult.Rejected -> {
-                    host.updateState {
-                        it.copy(
-                            aztecProofBusy = false,
-                            aztecVerifiedProof = null,
-                            aztecProofErrors = result.reasons,
-                        )
-                    }
-                    host.postSnackbar(result.reasons.firstOrNull() ?: "Local proof verification rejected.")
-                }
-            }
-        }
-    }
+    ) = aztecCoordinator.verifyLocalAztecZkTlsProof(
+        session = session,
+        rawProofPayloadText = rawProofPayloadText,
+        nullifierHashInput = nullifierHashInput,
+        useSandboxPreviewProof = useSandboxPreviewProof,
+    )
 
-    fun submitVerifiedAztecProof(session: AztecZkTlsHandoffSession) {
-        val verified = host.state.aztecVerifiedProof
-        if (verified == null || verified.submission.sessionId != session.sessionId) {
-            host.postSnackbar("Verify the local zkTLS proof on this device before submitting.")
-            return
-        }
-
-        if (session.isLocalSimulation) {
-            val now = Instant.now()
-            val approvalId = UUID.randomUUID().toString().lowercase(Locale.US)
-            val approvalKind = if (session.resolvedAction == AztecHandoffAction.CLAIM) {
-                CloakRemoteApprovalKind.AZTEC_ZKTLS_CLAIM
-            } else {
-                CloakRemoteApprovalKind.AZTEC_ZKTLS_FUND
-            }
-            val stage = if (approvalKind == CloakRemoteApprovalKind.AZTEC_ZKTLS_CLAIM) {
-                CloakApprovalStage.EXECUTE.wire
-            } else {
-                CloakApprovalStage.CLAIM_OR_FUND.wire
-            }
-            val postureHash = AztecLocalProofVerifier.sha256Prefixed("android-aztec-sandbox-posture-v1".toByteArray(Charsets.UTF_8))
-            val previewApproval = CloakPendingApproval(
-                id = approvalId,
-                kind = approvalKind.wire,
-                title = "Aztec ${session.targetAsset} · ${session.expectedAmountDisplay}",
-                summary = "Local Sandbox walkthrough: co-sign verified Revolut zkTLS proof commitment on ${session.resolvedNetwork.label} (no real funds moved).",
-                amountMicroUSD = session.fiatAmountMinor.toLong() * 10_000L,
-                formattedAmount = session.expectedAmountDisplay,
-                sourceRail = "revolut_zktls",
-                destinationRail = session.network,
-                destinationAddress = session.aztecRecipientShort ?: "0xaz7e..9c01",
-                deviceName = SANDBOX_PREVIEW_DEVICE_NAME,
-                status = "pending",
-                createdAt = now.toString(),
-                expiresAt = session.expiresAt ?: now.plusSeconds(600L).toString(),
-                challengeNonce = "sandbox-${approvalId.take(12)}",
-                aztecZkTlsMetadata = CloakApprovalAztecZkTlsMetadata(
-                    protocolBadge = "Aztec · zk.money Preview",
-                    network = session.network,
-                    isPreviewNetwork = true,
-                    fiatRail = "revolut",
-                    fiatAmountDisplay = session.expectedAmountDisplay,
-                    zkTlsScheme = verified.submission.proofScheme,
-                    notaryLabel = verified.submission.notaryLabel,
-                    proofCommitment = verified.submission.proofCommitment,
-                    nullifierHash = verified.submission.nullifierHash,
-                    aztecRecipientShort = session.aztecRecipientShort ?: "0xaz7e..9c01",
-                    torRouted = session.torRouted || session.resolvedNetwork == AztecNetworkKind.TESTNET,
-                    localProofVerified = true,
-                    warnings = listOf(
-                        "Preview walkthrough (${session.resolvedNetwork.label}): zero real Revolut transfers or Mainnet funds.",
-                        "Zero banking credentials, IBANs, or cookies were transmitted — only the SHA-256 commitment.",
-                    ),
-                ),
-                schemaVersion = 3,
-                stage = stage,
-                artifactOrArgsSha256 = verified.artifactOrArgsSha256,
-                currency = session.fiatCurrency,
-                policyEpoch = 1L,
-                postureHash = postureHash,
-                approvingPrincipalId = host.state.currentAccount.privyUserId.orEmpty(),
-            )
-            val awaiting = session.copy(
-                status = AztecHandoffStatus.AWAITING_DESKTOP_APPROVAL.wire,
-                approvalId = approvalId,
-                revision = session.revision + 1L,
-                updatedAt = now.toString(),
-            )
-            host.updateState { state ->
-                state.copy(
-                    activeAztecHandoff = awaiting,
-                    aztecHandoffs = state.aztecHandoffs.map { if (it.sessionId == awaiting.sessionId) awaiting else it },
-                    cloakApprovals = listOf(previewApproval) + state.cloakApprovals.filterNot { it.id == approvalId },
-                    activeModal = ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(previewApproval)),
-                )
-            }
-            return
-        }
-
-        val device = host.state.preferences.pairedCloakDevice
-        if (device == null || !device.confirmed) {
-            host.postSnackbar("Pair and confirm Cloak Desktop first.")
-            return
-        }
-        if (host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY) {
-            host.postSnackbar(CloakCompanionClient.AZTEC_LOCAL_ONLY_BLOCKED_MESSAGE)
-            return
-        }
-        aztecJob?.cancel()
-        val pairGen = pairingGeneration.get()
-        val handoffGen = aztecHandoffGen.incrementAndGet()
-        aztecJob = host.scope.launch {
-            val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-            if (token.isNullOrBlank()) {
-                host.postSnackbar("Cloak Desktop session token missing — re-pair Cloak Desktop.")
-                return@launch
-            }
-            host.updateState { it.copy(aztecProofBusy = true, aztecHandoffError = null) }
-            val allowTailscale = host.state.preferences.privacyState.allowedConnectionsPolicy != AllowedConnectionsPolicy.LOCAL_ONLY
-            runCatching {
-                host.container.cloakClient.submitAztecHandoffProof(
-                    device = device,
-                    bearerToken = token,
-                    sessionId = session.sessionId,
-                    request = verified.submission,
-                    allowTailscale = allowTailscale,
-                )
-            }.onSuccess { updatedSession ->
-                if (pairingGeneration.get() != pairGen ||
-                    aztecHandoffGen.get() != handoffGen ||
-                    host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
-                ) return@launch
-                var fetchedApproval: CloakPendingApproval? = null
-                val approvalId = updatedSession.approvalId?.trim()?.takeIf { it.isNotEmpty() }
-                if (approvalId != null) {
-                    fetchedApproval = try {
-                        host.container.cloakClient.fetchApproval(device, token, approvalId)
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        null
-                    }
-                }
-                // Re-verify generation tokens & LOCAL_ONLY policy after fetchApproval suspension.
-                if (pairingGeneration.get() != pairGen ||
-                    aztecHandoffGen.get() != handoffGen ||
-                    host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
-                ) return@launch
-                host.updateState { state ->
-                    val nextApprovals = if (fetchedApproval != null) {
-                        listOf(fetchedApproval) + state.cloakApprovals.filterNot { it.id == fetchedApproval.id }
-                    } else {
-                        state.cloakApprovals
-                    }
-                    state.copy(
-                        aztecProofBusy = false,
-                        activeAztecHandoff = updatedSession,
-                        aztecHandoffs = state.aztecHandoffs.map {
-                            if (it.sessionId == updatedSession.sessionId) updatedSession else it
-                        },
-                        cloakApprovals = nextApprovals,
-                        activeModal = if (fetchedApproval != null) {
-                            ActiveModalSheet.Approval(RegentApprovalTarget.CloakRemote(fetchedApproval))
-                        } else {
-                            state.activeModal
-                        },
-                    )
-                }
-                host.postSnackbar(
-                    if (fetchedApproval != null) {
-                        "Desktop verified proof — review & co-sign with biometrics"
-                    } else {
-                        "Proof submitted to ${device.deviceName} (${updatedSession.resolvedStatus.label})"
-                    }
-                )
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) throw err
-                if (pairingGeneration.get() != pairGen || aztecHandoffGen.get() != handoffGen) return@launch
-                val apiErr = err as? RegentsApiException
-                val message = when (apiErr?.statusCode) {
-                    409 -> "This zkTLS proof nullifier was already used — generate a fresh Revolut payment proof."
-                    422 -> "Desktop rejected proof verification: ${apiErr.body?.take(140) ?: "public signals mismatch"}."
-                    403 -> "${device.deviceName} blocked proof submission (Local-Only or Mainnet safety lock)."
-                    else -> formatLockedOrError(
-                        device,
-                        err,
-                        "Proof submission failed: ${err.message ?: "error"}",
-                    )
-                }
-                host.updateState { it.copy(aztecProofBusy = false, aztecHandoffError = message) }
-                host.postSnackbar(message)
-            }
-        }
-    }
+    fun submitVerifiedAztecProof(session: AztecZkTlsHandoffSession) =
+        aztecCoordinator.submitVerifiedAztecProof(session)
 
     fun setCloakAppsPaused(paused: Boolean) {
         val device = host.state.preferences.pairedCloakDevice ?: return host.postSnackbar("Pair Cloak Desktop first.")
@@ -1428,220 +945,20 @@ class CloakCompanionStore(
         }
     }
 
-    fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) {
-        val isLocalSandboxApproval = approval.deviceName == SANDBOX_PREVIEW_DEVICE_NAME &&
-            approval.isAztecZkTlsAction &&
-            host.state.aztecHandoffs.any { it.isLocalSimulation && it.approvalId == approval.id }
-        val device = host.state.preferences.pairedCloakDevice
-        if (!isLocalSandboxApproval && device == null) return
-        if (!isLocalSandboxApproval &&
-            host.state.preferences.privacyState.allowedConnectionsPolicy == AllowedConnectionsPolicy.LOCAL_ONLY
-        ) {
-            host.postSnackbar("Blocked: remote Cloak Desktop approvals are disabled while Android is in Local-Only mode.")
-            return
-        }
-        val nonce = approval.challengeNonce.trim()
-        if (nonce.isEmpty()) {
-            host.postSnackbar("Blocked: desktop approval is missing a required challenge nonce.")
-            return
-        }
-        if (approved && approval.safetyBlockReason != null) {
-            host.postSnackbar(approval.safetyBlockReason ?: "Blocked by Pillar 3 private-money safety guardrail.")
-            return
-        }
-        val deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Regents Android" }
-        // Validate ApprovalBindingV3 BEFORE invoking biometrics so malformed v3
-        // approvals never prompt the user or trigger signing.
-        val preValidatedBindingV3 = if (approval.isBindingV3) {
-            approval.toApprovalBindingV3(approvingDeviceId = deviceLabel) ?: run {
-                host.postSnackbar(
-                    approval.bindingV3ValidationError
-                        ?: "Blocked: approval is missing required ApprovalBindingV3 verification fields — refresh from desktop."
-                )
-                return
-            }
-        } else {
-            null
-        }
-        host.scope.launch {
-            host.beginAction()
-            try {
-                var biometricVerified = false
-                if (approved) {
-                    val amountNote = approval.displayAmountText?.let { " · $it" }.orEmpty()
-                    val bio = BiometricGate.authenticate(
-                        activity,
-                        if (approval.isPrivateMoneyRail) "Co-Sign Private Money Intent" else "Approve Desktop Action",
-                        "${approval.title}$amountNote on ${approval.deviceName}",
-                    )
-                    if (bio !is BiometricGate.Result.Authenticated) {
-                        val reason = when (bio) {
-                            is BiometricGate.Result.Unavailable -> "Biometric authentication unavailable: ${bio.reason}"
-                            is BiometricGate.Result.Failed -> "Authentication failed: ${bio.message}"
-                            else -> "Approval cancelled"
-                        }
-                        host.postSnackbar(reason)
-                        return@launch
-                    }
-                    // C9: Re-check expiry AFTER biometric prompt completes.
-                    if (approval.isExpired()) {
-                        host.postSnackbar("Approval expired before confirmation could be sent.")
-                        return@launch
-                    }
-                    biometricVerified = true
-                }
-                val decisionStr = if (approved) "approved" else "rejected"
-                if (isLocalSandboxApproval) {
-                    val binding = preValidatedBindingV3 ?: return@launch
-                    val deviceSignature = host.container.secureVaultStore.signCloakApprovalBindingV3(
-                        binding = binding,
-                        decision = decisionStr,
-                    )
-                    if (deviceSignature == null) {
-                        host.postSnackbar("Android Keystore could not sign this preview approval.")
-                        return@launch
-                    }
-                    val nowIso = Instant.now().toString()
-                    val nextStatus = if (approved) {
-                        AztecHandoffStatus.SETTLED_SHIELDED.wire
-                    } else {
-                        AztecHandoffStatus.REJECTED.wire
-                    }
-                    val noteCommit = if (approved) {
-                        AztecLocalProofVerifier.sha256Prefixed("aztec-sandbox-note-v1|${approval.id}|$deviceSignature".toByteArray(Charsets.UTF_8))
-                    } else {
-                        null
-                    }
-                    host.updateState { state ->
-                        val updatedList = state.aztecHandoffs.map { s ->
-                            if (s.approvalId == approval.id) {
-                                s.copy(
-                                    status = nextStatus,
-                                    noteCommitment = noteCommit,
-                                    revision = s.revision + 1L,
-                                    updatedAt = nowIso,
-                                )
-                            } else {
-                                s
-                            }
-                        }
-                        val updatedActive = state.activeAztecHandoff?.let { active ->
-                            updatedList.firstOrNull { it.sessionId == active.sessionId } ?: active
-                        }
-                        state.copy(
-                            activeModal = ActiveModalSheet.AztecZkMoney,
-                            cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
-                            aztecHandoffs = updatedList,
-                            activeAztecHandoff = updatedActive,
-                            settlementBurstKey = if (approved) System.currentTimeMillis() else state.settlementBurstKey,
-                        )
-                    }
-                    host.postSnackbar(
-                        if (approved) {
-                            "Signed Aztec Sandbox ApprovalBindingV3 with Android Keystore P-256 (preview only)"
-                        } else {
-                            "Rejected Aztec Sandbox preview approval"
-                        }
-                    )
-                    return@launch
-                }
-                val pairedDevice = device ?: return@launch
-                val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
-                if (token.isNullOrBlank()) {
-                    // C15: Surface clear error when bearer token is missing instead of silently returning.
-                    host.postSnackbar("Cloak Desktop session token missing — re-pair Cloak Desktop.")
-                    return@launch
-                }
-                val decisionBody = if (approval.isBindingV3) {
-                    val binding = preValidatedBindingV3 ?: return@launch
-                    val deviceSignature = host.container.secureVaultStore.signCloakApprovalBindingV3(
-                        binding = binding,
-                        decision = decisionStr,
-                    )
-                    if (deviceSignature == null) {
-                        host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
-                        return@launch
-                    }
-                    CloakRemoteApprovalDecisionRequest(
-                        decision = decisionStr,
-                        challengeNonce = nonce,
-                        biometricVerified = biometricVerified,
-                        decidedByDevice = deviceLabel,
-                        signature = deviceSignature,
-                        signaturePayloadVersion = 3,
-                        approvingDeviceId = deviceLabel,
-                        expectedPolicyEpoch = binding.policyEpoch.takeIf { it > 0L },
-                    )
-                } else {
-                    val deviceSignature = host.container.secureVaultStore.signCloakApprovalDecision(
-                        approvalId = approval.id,
-                        challengeNonce = nonce,
-                        decision = decisionStr,
-                    )
-                    if (deviceSignature == null) {
-                        host.postSnackbar("Android Keystore could not sign this approval — request aborted.")
-                        return@launch
-                    }
-                    CloakRemoteApprovalDecisionRequest(
-                        decision = decisionStr,
-                        challengeNonce = nonce,
-                        biometricVerified = biometricVerified,
-                        decidedByDevice = deviceLabel,
-                        signature = deviceSignature,
-                        signaturePayloadVersion = 1,
-                    )
-                }
-                runCatching { host.container.cloakClient.submitApprovalDecision(pairedDevice, token, approval.id, decisionBody) }
-                    .onSuccess {
-                        host.updateState { state ->
-                            state.copy(
-                                activeModal = null,
-                                cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
-                                settlementBurstKey = if (approved) System.currentTimeMillis() else state.settlementBurstKey,
-                            )
-                        }
-                        if (approval.isAztecZkTlsAction) refreshAztecHandoffs()
-                        host.syncHomeScreenWidget()
-                        host.postSnackbar(if (approved) "Approved on ${approval.deviceName}" else "Rejected on ${approval.deviceName}")
-                    }
-                    .onFailure { err ->
-                        if (CloakCompanionClient.isPolicyEpochDrift(err)) {
-                            host.updateState { state ->
-                                val isShowingThisApproval = (state.activeModal as? ActiveModalSheet.Approval)
-                                    ?.target
-                                    ?.let { it is RegentApprovalTarget.CloakRemote && it.approval.id == approval.id } == true
-                                state.copy(
-                                    activeModal = if (isShowingThisApproval) null else state.activeModal,
-                                    cloakApprovals = state.cloakApprovals.filterNot { it.id == approval.id },
-                                )
-                            }
-                            host.syncHomeScreenWidget()
-                            host.postSnackbar(CloakCompanionClient.POLICY_EPOCH_DRIFT_MESSAGE)
-                        } else if (CloakCompanionClient.isDeviceNotPaired(err)) {
-                            host.postSnackbar(CloakCompanionClient.formatPairingError(err, pairedDevice.deviceName))
-                        } else {
-                            host.postSnackbar("Decision failed: ${err.message}")
-                        }
-                    }
-            } finally {
-                host.endAction()
-            }
-        }
-    }
+    fun submitCloakApprovalDecision(activity: FragmentActivity?, approval: CloakPendingApproval, approved: Boolean) =
+        approvalCoordinator.submitCloakApprovalDecision(activity, approval, approved)
 
     fun unpairCloakDesktop() {
         val device = host.state.preferences.pairedCloakDevice ?: return
         // C14: Bump generation and cancel active refresh/polling BEFORE unpairing so stale refreshes never restore device.
         pairingGeneration.incrementAndGet()
-        aztecHandoffGen.incrementAndGet()
+        aztecCoordinator.bumpGenerationAndCancel()
         refreshJob?.cancel()
         refreshJob = null
         confirmationPollJob?.cancel()
         confirmationPollJob = null
         openFaceDiscoverJob?.cancel()
         openFaceDiscoverJob = null
-        aztecJob?.cancel()
-        aztecJob = null
         host.scope.launch {
             val token = host.container.secureVaultStore.getSecret(SecureVaultStore.KEY_CLOAK_BEARER_TOKEN)
             if (token != null) runCatching { host.container.cloakClient.unpairDevice(device, token) }

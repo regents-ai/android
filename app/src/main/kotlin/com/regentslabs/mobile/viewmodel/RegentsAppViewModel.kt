@@ -115,7 +115,7 @@ class RegentsAppViewModel(
     )
     val walletStore: WalletStore = WalletStore(
         host = host,
-        onStopActiveJobsForSignOut = { chatStore.cancelActiveJobs() },
+        onStopActiveJobsForSignOut = { chatStore.clearSensitiveMemoryOnSignOut() },
         onRefreshCloak = { device -> cloakStore.refreshCompanionState(device) },
         onAppUnlocked = { routerStore.flushDeferredActionsAfterUnlock() },
     )
@@ -145,6 +145,7 @@ class RegentsAppViewModel(
     private var hasEvaluatedInitialAppLock: Boolean = false
 
     init {
+        viewModelScope.launch { container.preferencesRepository.migrateLegacySecretsIfNeeded() }
         observeAuth()
         observePreferences()
         observeHardwareAndStorage()
@@ -154,12 +155,19 @@ class RegentsAppViewModel(
     private fun observeAuth() {
         viewModelScope.launch {
             container.authManager.authStatus.collect { status ->
+                val priorUserId = _uiState.value.serverAccount?.privyUserId
+                val switchedAccount = status is RegentsAuthStatus.Authenticated &&
+                    priorUserId != null &&
+                    priorUserId != status.account.privyUserId
+                if (switchedAccount || status is RegentsAuthStatus.SignedOut) {
+                    walletStore.invalidateSessionGeneration()
+                    chatStore.clearSensitiveMemoryOnSignOut()
+                    container.preferencesRepository.clearDecryptionCache()
+                }
                 _uiState.update { state ->
                     when (status) {
                         is RegentsAuthStatus.Authenticated -> {
                             val acct = status.account
-                            val switchedAccount = state.serverAccount?.privyUserId != null &&
-                                state.serverAccount.privyUserId != acct.privyUserId
                             state.copy(
                                 authStatus = status,
                                 smartAccountAddress = acct.primarySmartAccount,

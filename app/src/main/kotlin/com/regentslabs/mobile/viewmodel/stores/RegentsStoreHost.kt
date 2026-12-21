@@ -1,7 +1,7 @@
 package com.regentslabs.mobile.viewmodel.stores
 
 import com.regentslabs.mobile.RegentsAppContainer
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceAuth
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import com.regentslabs.mobile.viewmodel.ActiveModalSheet

@@ -13,22 +13,22 @@ This document defines the security boundaries, protected assets, threat actors, 
 +-----------------------------------------------------------------------+
 | Android Device (API 30+, allowBackup=false, Zero Firebase SDKs)       |
 |                                                                       |
-|  :app (Jetpack Compose + Navigation 3 + 5 ViewModel Stores)           |
+|  :app (Jetpack Compose + Navigation 3 + 5 Stores + 3 Isolated Coordinators) |
 |   |- SecureVaultStore (Android Keystore + Tink AES-256-GCM AEAD)      |
 |   |- Biometric Keystore AES-256-GCM (.cloakvault Guardian sealing)    |
-|   |- Android Keystore ECDSA P-256 (ApprovalBindingV3 co-signing)      |
-|   |- Tink-encrypted Room DB (chats, memories, ramp records)           |
+|   |- Android Keystore ECDSA P-256 (StrongBox preferred + TEE fallback)|
+|   |- Tink-encrypted Room DB + side-effect-free PreferencesRepository  |
 |   |- LiteRT-LM on-device inference (SHA-256 verified .litertlm)       |
 |   |- Privy SDK (Passkey/Email/SMS) + CameraX/ML Kit Universal QR      |
 |   |- CloakNsdDiscovery (mDNS hints, verified over companion API)      |
 |                                                                       |
-|  :core (Pure Kotlin/JVM Security & Transport Engine)                  |
-|   |- PrivacyShield, SecretTripwire & BankingPiiGuard                  |
-|   |- StrictTransportInterceptor & PrivacyTransportInterceptor         |
-|   |- LanHostValidator (RFC1918/link-local only; CGNAT blocked)        |
-|   |- CloakCompanionClient (HMAC-SHA256 verification, zero redirects)  |
-|   |- AztecLocalProofVerifier (preview-only zkTLS verifier)            |
-|   |- RegentsApiClient (SHA-256 verified Techtree uplift downloads)    |
+|  :core (Acyclic Pure Kotlin/JVM Security, Model, QR & Transport DAG)  |
+|   |- core.security: PrivacyShield, SecretTripwire, BankingPiiGuard,   |
+|   |                 LanHostValidator, RegentsModelPathGuard           |
+|   |- core.model:    RegentsJson, BaseUSDC, HybridCascade, BindingV3   |
+|   |- core.qr:       RegentUniversalQR, RegentsAppLink                 |
+|   |- core.network:  StrictTransportInterceptor, CloakCompanionClient, |
+|   |                 RegentsApiClient, ParallelRangeDownloader         |
 +------------------+-----------------------------+----------------------+
                    |                             |
        LAN (RFC1918) / Tailscale (*.ts.net)  HTTPS (System Root CAs)
@@ -87,7 +87,11 @@ This document defines the security boundaries, protected assets, threat actors, 
   - Uses a dedicated `AndroidKeyStore` AES-256-GCM key (`regents_cloak_guardian_bio_v2`) configured with `setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)` (per-operation `BiometricPrompt.CryptoObject` unlock), and `setInvalidatedByBiometricEnrollment(true)`.
   - Stores sealed ciphertext in `context.noBackupFilesDir/cloak_vault_guardian.sealed` (`bio-v1:<iv>:<ciphertext>` with AAD `"regents-cloak-guardian-v1"`). Refuses plaintext/Tink reads on `bio-v1:` files so biometric authentication cannot be bypassed. On devices without enrolled Strong Biometrics, falls back to Tink AEAD (`tink-v1:`) gated by device-credential authentication at the caller.
 - **ECDSA P-256 approval co-signing key (`SecureVaultStore.kt`):**
-  - Generates a non-exportable `secp256r1` key pair (`regents_cloak_approval_ec_p256_v1`) in `AndroidKeyStore`, exports its SPKI Base64 public key during `POST /v1/pair`, and signs canonical `ApprovalBindingV3` (`v3|<decision>|<jcs>`), v2, and v1 payloads with `SHA256withECDSA` (`p256-der-base64:`).
+  - Generates a non-exportable `secp256r1` key pair (`regents_cloak_approval_ec_p256_v1`) in `AndroidKeyStore`, attempting `setIsStrongBoxBacked(true)` first on API 30+ with automatic TEE fallback on `StrongBoxUnavailableException` / `ProviderException`. Exports its SPKI Base64 public key during `POST /v1/pair`, and signs canonical `ApprovalBindingV3` (`v3|<decision>|<jcs>`), v2, and v1 payloads with `SHA256withECDSA` (`p256-der-base64:`).
+- **Session-generation isolation & bounded PII memory (`WalletStore.kt`, `ChatStore.kt`, `PreferencesRepository.kt`):**
+  - `WalletStore` stamps every live refresh and offline snapshot persist with a monotonic `sessionGeneration` token bumped on sign-out and account switches, preventing late in-flight responses from re-populating a signed-out user's balances.
+  - `ChatStore` bounds `threadRedactionMaps` (LRU max 64 threads), `deletedThreadIds` (max 256), and `PendingPaymentLedger` (max 256), and purges all transient PII alias maps and pending prompts on sign-out or thread deletion.
+  - `PreferencesRepository.preferences` is strictly side-effect free (one-shot legacy plaintext migration runs explicitly at startup) and memoizes Tink-decrypted fields keyed by ciphertext (cleared on sign-out).
 - **Complete backup & transfer exclusion (`AndroidManifest.xml`, `data_extraction_rules.xml`, `backup_rules.xml`):**
   - `android:allowBackup="false"` is set on `<application>`.
   - Both `data_extraction_rules.xml` (`<cloud-backup>` and `<device-transfer>`) and `backup_rules.xml` explicitly exclude `root`, `file`, `database`, `sharedpref`, and `external`.
@@ -148,9 +152,8 @@ This document defines the security boundaries, protected assets, threat actors, 
 | :--- | :--- | :--- | :--- |
 | High | Play Integrity attestation | Not yet wired into Android client or backend verification | Integrate Google Play Integrity API (`StandardIntegrityManager`) with server-issued challenges on account, QR auth, spend-policy, push-token, and checkout mutations |
 | High | Cloak Companion LAN TLS & PQC | RFC1918 LAN allows HTTP + HMAC-SHA256 verification; Tailscale uses CA HTTPS | Add constant-time X.509 SPKI-pinned TLS 1.3 (matching iOS `CloakSPKIPinVerifier`), retire cleartext LAN HTTP fallback, and upgrade pairing + LAN TLS 1.3 to hybrid `X25519+ML-KEM-768` forward-secret key exchange |
-| Medium | Explicit StrongBox & biometric-bound ECDSA signing | `AndroidKeyStore` TEE/StrongBox default for Tink & `regents_cloak_approval_ec_p256_v1`; UI enforces `BiometricPrompt` before signing | Request `setIsStrongBoxBacked(true)` (with TEE fallback) and bind `setUserAuthenticationRequired(true)` (`AUTH_BIOMETRIC_STRONG`, timeout `0`) directly on the ECDSA P-256 approval signing key via `BiometricPrompt.CryptoObject` |
-| Medium | Android Lint security gating | `lint { abortOnError = false }` in `app/build.gradle.kts` | Keep warning visibility while enabling strict failure on high-severity security lint IDs (`TrustAllX509TrustManager`, `AllowBackup`, `ExportedService`, `UnsafeCryptoAlgorithm`) |
-| Low | Transitive Gradle dependency auditing | Dependabot alerts enabled on `regents-ai/android` | Add Gradle dependency verification (`verification-metadata.xml` or SBOM / OSV scan in CI) |
+| Medium | Per-use CryptoObject ECDSA signing | `regents_cloak_approval_ec_p256_v1` requests StrongBox with TEE fallback; UI enforces Class-3 `BiometricPrompt` before signing | Bind `setUserAuthenticationRequired(true)` (`AUTH_BIOMETRIC_STRONG`, timeout `0`) directly on a new ECDSA P-256 key alias via `BiometricPrompt.CryptoObject` (with seamless re-pair migration) |
+| Low | Transitive Gradle dependency auditing | Dependabot alerts enabled; Android Lint `abortOnError = true` enforces fatal security rules (`TrustAllX509TrustManager`, `AllowBackup`, `ExportedService`, `UnsafeCryptoAlgorithm`, `HardcodedDebugMode`, `SetWorldReadable`, `SetWorldWritable`) | Add Gradle dependency verification (`verification-metadata.xml` or SBOM / OSV scan in CI) |
 
 ---
 

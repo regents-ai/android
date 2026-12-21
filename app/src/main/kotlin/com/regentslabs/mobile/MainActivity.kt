@@ -27,6 +27,8 @@ import com.regentslabs.mobile.viewmodel.RegentTransferMode
 import com.regentslabs.mobile.viewmodel.RegentsAppViewModel
 import com.regentslabs.mobile.viewmodel.RegentsUiEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
@@ -80,16 +82,20 @@ class MainActivity : FragmentActivity() {
     private fun observeWindowSecurity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiState.collect { state ->
-                    val secureRequired = state.preferences.privacyState.appSwitcherCurtain ||
-                        state.preferences.biometricAppLockEnabled ||
-                        state.isAppLocked
-                    if (secureRequired) {
-                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    } else {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                viewModel.uiState
+                    .map { state ->
+                        state.preferences.privacyState.appSwitcherCurtain ||
+                            state.preferences.biometricAppLockEnabled ||
+                            state.isAppLocked
                     }
-                }
+                    .distinctUntilChanged()
+                    .collect { secureRequired ->
+                        if (secureRequired) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    }
             }
         }
     }

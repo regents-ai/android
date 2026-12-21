@@ -1,7 +1,6 @@
 package com.regentslabs.mobile.core.model
 
-import com.regentslabs.mobile.core.network.RegentsJson
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import com.regentslabs.mobile.core.security.CloakRedactionGuard
 import com.regentslabs.mobile.core.security.SecretTripwire
 import kotlinx.serialization.Serializable

@@ -11,16 +11,18 @@ import com.regentslabs.mobile.core.model.CloakPairedDevice
 import com.regentslabs.mobile.core.model.DefaultModels
 import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.model.InferenceRoute
+import com.regentslabs.mobile.core.model.RegentAppearance
 import com.regentslabs.mobile.core.model.RegentUniversalPrivacyState
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.data.security.SecureVaultStore
-import com.regentslabs.mobile.ui.theme.RegentAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.atomic.AtomicReference
 
 private val Context.regentsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "regents_mobile_preferences_v3",
@@ -53,7 +55,15 @@ class PreferencesRepository(
 ) {
 
     private val json: Json = RegentsJson.default
+    // Memoize Tink-decrypted values keyed by raw ciphertext so unrelated DataStore edits
+    // (e.g., bottom tab switches) never re-run AES-256-GCM decryption on the hot read path.
+    private val cachedEntities = AtomicReference<Pair<String, List<String>>?>(null)
+    private val cachedPairedCloak = AtomicReference<Pair<String, CloakPairedDevice?>?>(null)
 
+    /**
+     * Strictly side-effect-free reactive read stream of persisted preferences.
+     * Legacy plaintext-to-Tink migration is executed explicitly at startup via [migrateLegacySecretsIfNeeded].
+     */
     val preferences: Flow<RegentsPreferences> = context.regentsDataStore.data.map { prefs ->
         val privacyState = prefs[KEY_PRIVACY_STATE_JSON]
             ?.let { runCatching { json.decodeFromString<RegentUniversalPrivacyState>(it) }.getOrNull() }
@@ -65,26 +75,15 @@ class PreferencesRepository(
             ?.let { runCatching { json.decodeFromString<InferenceParameters>(it) }.getOrNull() }
             ?: InferenceParameters.BALANCED
 
-        // Decrypt Tink-sealed customPrivateEntities; lazily migrate any legacy plaintext value.
-        val entitiesPlain = prefs[KEY_CUSTOM_ENTITIES_ENC]
-            ?.let { secureVaultStore.decryptBlob(it, AAD_CUSTOM_ENTITIES) }
-            ?: prefs[KEY_CUSTOM_ENTITIES]?.also { legacy ->
-                migrateLegacyEntities(legacy)
-            }
-        val entities = entitiesPlain
-            ?.split('\n')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
-            ?: emptyList()
+        val entities = decodeCustomEntities(
+            sealedBlob = prefs[KEY_CUSTOM_ENTITIES_ENC],
+            legacyPlain = prefs[KEY_CUSTOM_ENTITIES],
+        )
 
-        // Decrypt Tink-sealed pairedCloakDevice; lazily migrate any legacy plaintext JSON.
-        val pairedCloakJson = prefs[KEY_PAIRED_CLOAK_ENC]
-            ?.let { secureVaultStore.decryptBlob(it, AAD_PAIRED_CLOAK) }
-            ?: prefs[KEY_PAIRED_CLOAK_JSON]?.also { legacy ->
-                migrateLegacyPairedCloak(legacy)
-            }
-        val pairedCloak = pairedCloakJson
-            ?.let { runCatching { json.decodeFromString<CloakPairedDevice>(it) }.getOrNull() }
+        val pairedCloak = decodePairedCloak(
+            sealedBlob = prefs[KEY_PAIRED_CLOAK_ENC],
+            legacyJson = prefs[KEY_PAIRED_CLOAK_JSON],
+        )
 
         RegentsPreferences(
             privacyState = privacyState,
@@ -111,20 +110,70 @@ class PreferencesRepository(
         )
     }.flowOn(Dispatchers.IO)
 
-    private suspend fun migrateLegacyEntities(legacyPlain: String) {
-        val sealed = runCatching { secureVaultStore.encryptBlob(legacyPlain, AAD_CUSTOM_ENTITIES) }.getOrNull() ?: return
-        context.regentsDataStore.edit {
-            it[KEY_CUSTOM_ENTITIES_ENC] = sealed
-            it.remove(KEY_CUSTOM_ENTITIES)
+    private suspend fun decodeCustomEntities(sealedBlob: String?, legacyPlain: String?): List<String> {
+        if (sealedBlob != null) {
+            cachedEntities.get()?.let { (cipher, decoded) ->
+                if (cipher == sealedBlob) return decoded
+            }
+            val plain = secureVaultStore.decryptBlob(sealedBlob, AAD_CUSTOM_ENTITIES)
+            val parsed = parseEntitiesList(plain)
+            cachedEntities.set(sealedBlob to parsed)
+            return parsed
+        }
+        cachedEntities.set(null)
+        return parseEntitiesList(legacyPlain)
+    }
+
+    private suspend fun decodePairedCloak(sealedBlob: String?, legacyJson: String?): CloakPairedDevice? {
+        if (sealedBlob != null) {
+            cachedPairedCloak.get()?.let { (cipher, decoded) ->
+                if (cipher == sealedBlob) return decoded
+            }
+            val plain = secureVaultStore.decryptBlob(sealedBlob, AAD_PAIRED_CLOAK)
+            val parsed = plain?.let { runCatching { json.decodeFromString<CloakPairedDevice>(it) }.getOrNull() }
+            cachedPairedCloak.set(sealedBlob to parsed)
+            return parsed
+        }
+        cachedPairedCloak.set(null)
+        return legacyJson?.let { runCatching { json.decodeFromString<CloakPairedDevice>(it) }.getOrNull() }
+    }
+
+    private fun parseEntitiesList(raw: String?): List<String> =
+        raw?.split('\n')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
+    /**
+     * Explicit startup migration for any legacy plaintext preferences (`KEY_CUSTOM_ENTITIES`,
+     * `KEY_PAIRED_CLOAK_JSON`) into Tink AES-256-GCM sealed storage. Never invoked inside reads.
+     */
+    suspend fun migrateLegacySecretsIfNeeded() {
+        val current = runCatching { context.regentsDataStore.data.first() }.getOrNull() ?: return
+        val legacyEntities = current[KEY_CUSTOM_ENTITIES]?.takeIf { current[KEY_CUSTOM_ENTITIES_ENC] == null }
+        val legacyCloak = current[KEY_PAIRED_CLOAK_JSON]?.takeIf { current[KEY_PAIRED_CLOAK_ENC] == null }
+        if (legacyEntities == null && legacyCloak == null) return
+
+        val sealedEntities = legacyEntities?.let {
+            runCatching { secureVaultStore.encryptBlob(it, AAD_CUSTOM_ENTITIES) }.getOrNull()
+        }
+        val sealedCloak = legacyCloak?.let {
+            runCatching { secureVaultStore.encryptBlob(it, AAD_PAIRED_CLOAK) }.getOrNull()
+        }
+        if (sealedEntities == null && sealedCloak == null) return
+
+        context.regentsDataStore.edit { prefs ->
+            if (sealedEntities != null && prefs[KEY_CUSTOM_ENTITIES_ENC] == null) {
+                prefs[KEY_CUSTOM_ENTITIES_ENC] = sealedEntities
+                prefs.remove(KEY_CUSTOM_ENTITIES)
+            }
+            if (sealedCloak != null && prefs[KEY_PAIRED_CLOAK_ENC] == null) {
+                prefs[KEY_PAIRED_CLOAK_ENC] = sealedCloak
+                prefs.remove(KEY_PAIRED_CLOAK_JSON)
+            }
         }
     }
 
-    private suspend fun migrateLegacyPairedCloak(legacyJson: String) {
-        val sealed = runCatching { secureVaultStore.encryptBlob(legacyJson, AAD_PAIRED_CLOAK) }.getOrNull() ?: return
-        context.regentsDataStore.edit {
-            it[KEY_PAIRED_CLOAK_ENC] = sealed
-            it.remove(KEY_PAIRED_CLOAK_JSON)
-        }
+    fun clearDecryptionCache() {
+        cachedEntities.set(null)
+        cachedPairedCloak.set(null)
     }
 
     suspend fun setPrivacyState(state: RegentUniversalPrivacyState) {

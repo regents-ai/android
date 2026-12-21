@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.model.AllowedConnectionsPolicy
 import com.regentslabs.mobile.core.security.SecretTripwire
 import kotlinx.coroutines.Dispatchers

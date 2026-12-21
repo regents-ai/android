@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.BaseUSDC
 import com.regentslabs.mobile.core.model.EvmAddress

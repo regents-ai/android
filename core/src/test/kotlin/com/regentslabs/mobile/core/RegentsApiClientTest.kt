@@ -9,7 +9,7 @@ import com.regentslabs.mobile.core.model.InferenceParameters
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.RegentsApiClient
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceAuth
 import com.regentslabs.mobile.core.network.VenicePrivateClient
 import com.regentslabs.mobile.core.network.VeniceWalletSigner

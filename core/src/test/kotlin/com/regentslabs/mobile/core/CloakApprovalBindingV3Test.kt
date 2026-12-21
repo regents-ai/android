@@ -13,7 +13,7 @@ import com.regentslabs.mobile.core.model.CloakRemoteCommandDeliveryState
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsApiException
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonObject

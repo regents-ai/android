@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.model.AgentKind
 import com.regentslabs.mobile.core.model.AgentRecord
 import com.regentslabs.mobile.core.model.AgentsListResponse

@@ -1,6 +1,5 @@
 package com.regentslabs.mobile.core.model
 
-import com.regentslabs.mobile.core.network.RegentsJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString

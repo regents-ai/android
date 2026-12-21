@@ -7,7 +7,7 @@ import com.regentslabs.mobile.core.model.BaseChain
 import com.regentslabs.mobile.core.model.EvmAddress
 import com.regentslabs.mobile.core.model.RegentsAccountSummary
 import com.regentslabs.mobile.core.model.RegentsLinkedWallet
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.network.VeniceWalletSigner
 import com.regentslabs.mobile.data.security.SecureVaultStore
 import io.privy.auth.AuthState

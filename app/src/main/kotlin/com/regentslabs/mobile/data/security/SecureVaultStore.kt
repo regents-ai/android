@@ -285,16 +285,28 @@ class SecureVaultStore(private val context: Context) {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(CLOAK_APPROVAL_EC_ALIAS, null) as? java.security.PrivateKey)?.let { return it }
 
-        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
+        fun buildSpec(strongBox: Boolean): KeyGenParameterSpec = KeyGenParameterSpec.Builder(
             CLOAK_APPROVAL_EC_ALIAS,
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
+            .apply {
+                if (strongBox) setIsStrongBoxBacked(true)
+            }
             .build()
-        kpg.initialize(spec)
-        kpg.generateKeyPair().private
+
+        val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE)
+        try {
+            kpg.initialize(buildSpec(strongBox = true))
+            kpg.generateKeyPair().private
+        } catch (_: android.security.keystore.StrongBoxUnavailableException) {
+            kpg.initialize(buildSpec(strongBox = false))
+            kpg.generateKeyPair().private
+        } catch (_: java.security.ProviderException) {
+            kpg.initialize(buildSpec(strongBox = false))
+            kpg.generateKeyPair().private
+        }
     }.getOrNull()
 
     private fun guardianFile(): File = File(context.noBackupFilesDir, GUARDIAN_FILE_NAME)

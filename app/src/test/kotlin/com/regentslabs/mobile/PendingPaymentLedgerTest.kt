@@ -98,4 +98,18 @@ class PendingPaymentLedgerTest {
         assertEquals(emptyMap<String, String>(), ledger.pending(alice))
         assertEquals(mapOf("0xbob" to "req_1"), ledger.pending(bob))
     }
+
+    @Test
+    fun `ledger enforces explicit maxEntries cap by evicting oldest entries`() {
+        val ledger = PendingPaymentLedger(maxEntries = 3)
+        ledger.record("0x1", "req_1", alice)
+        ledger.record("0x2", "req_2", alice)
+        ledger.record("0x3", "req_3", alice)
+        ledger.record("0x4", "req_4", alice)
+
+        assertEquals(3, ledger.size())
+        assertNull(ledger.newestTxHash("req_1", alice))
+        assertEquals("0x2", ledger.newestTxHash("req_2", alice))
+        assertEquals("0x4", ledger.newestTxHash("req_4", alice))
+    }
 }

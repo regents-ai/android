@@ -10,16 +10,25 @@ import com.regentslabs.mobile.core.network.RegentsApiException
  * given while that account is signed in settles it. A record leaves only when the server took that payment
  * or refused it for good.
  */
-class PendingPaymentLedger {
+class PendingPaymentLedger(
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+) {
     private data class Payment(val requestId: String, val payer: String)
 
-    // Transaction hash → payment, in broadcast order. The payer is kept in canonical (lower-case) form.
+    // Transaction hash → payment, in broadcast order. Bounded to prevent unbounded RAM growth.
     private val paymentByTxHash = LinkedHashMap<String, Payment>()
 
     @Synchronized
     fun record(txHash: String, requestId: String, payer: EvmAddress) {
         paymentByTxHash[txHash] = Payment(requestId, payer.canonical)
+        while (paymentByTxHash.size > maxEntries) {
+            val oldestKey = paymentByTxHash.entries.firstOrNull()?.key ?: break
+            paymentByTxHash.remove(oldestKey)
+        }
     }
+
+    @Synchronized
+    fun size(): Int = paymentByTxHash.size
 
     /** [payer]'s payments the server has not taken yet, as transaction hash → payment request id. */
     @Synchronized
@@ -46,6 +55,7 @@ class PendingPaymentLedger {
     }
 
     private companion object {
+        const val DEFAULT_MAX_ENTRIES = 256
         // The server will never count the payment: it paid another request, does not pay this one, or the request is gone.
         val FINAL_REFUSALS = setOf("PaymentAlreadyUsed", "PaymentDoesNotMatch", "PaymentRequestNotFound")
     }

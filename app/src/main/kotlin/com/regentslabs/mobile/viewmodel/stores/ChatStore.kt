@@ -29,7 +29,7 @@ import com.regentslabs.mobile.core.network.ChatCompletionChunk
 import com.regentslabs.mobile.core.network.OpenAiChatMessage
 import com.regentslabs.mobile.core.network.OpenAiToolCall
 import com.regentslabs.mobile.core.network.OpenAiToolDefinition
-import com.regentslabs.mobile.core.qr.LanHostValidator
+import com.regentslabs.mobile.core.security.LanHostValidator
 import com.regentslabs.mobile.core.security.PrivacyShieldPolicy
 import com.regentslabs.mobile.core.security.RedactionMap
 import com.regentslabs.mobile.data.hardware.ModelFileException
@@ -81,24 +81,28 @@ private data class PendingCloudTurn(
 class ChatStore(
     private val host: RegentsStoreHost,
 ) {
-    private val threadRedactionMaps = ConcurrentHashMap<String, RedactionMap>()
-    private val deletedThreadIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val modelDownloadCoordinator = LocalModelDownloadCoordinator(host)
+    // Bounded LRU map of per-thread Privacy Shield PII aliases so plaintext PII never grows
+    // unboundedly in RAM and is purged explicitly on thread deletion or sign-out.
+    private val redactionMapLock = Any()
+    private val threadRedactionMaps = object : LinkedHashMap<String, RedactionMap>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RedactionMap>?): Boolean =
+            size > MAX_THREAD_REDACTION_MAPS
+    }
+    private val deletedThreadIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
     private val threadRevisionCounter = AtomicLong(0L)
     private val latestThreadRevision = ConcurrentHashMap<String, Long>()
     private val lastPersistedByThread = ConcurrentHashMap<String, Pair<Long, String>>()
     private val threadPersistMutex = Mutex()
     private val outboxDrainInFlight = AtomicBoolean(false)
-    private val deletingModelIds = mutableSetOf<String>()
-    private val modelActionGeneration = mutableMapOf<String, Long>()
     private var streamingJob: Job? = null
-    private var modelDownloadJob: Job? = null
-    private var wifiOnly = false
     private var pendingReviewedCloudTurn: PendingCloudTurn? = null
     private var pendingTripwireQueuedPrompt: QueuedOfflinePrompt? = null
 
     fun markThreadMutated(threadId: String): Long {
         val next = threadRevisionCounter.incrementAndGet()
         latestThreadRevision[threadId] = next
+        pruneRevisionTrackingIfNeeded()
         return next
     }
 
@@ -114,8 +118,35 @@ class ChatStore(
         return persisted.first != latest || persisted.second != encryptedPayload
     }
 
-    private fun redactionMapFor(threadId: String): RedactionMap =
-        threadRedactionMaps.computeIfAbsent(threadId) { RedactionMap() }
+    private fun redactionMapFor(threadId: String): RedactionMap = synchronized(redactionMapLock) {
+        threadRedactionMaps.getOrPut(threadId) { RedactionMap() }
+    }
+
+    private fun pruneRevisionTrackingIfNeeded() {
+        if (latestThreadRevision.size <= MAX_TRACKED_THREAD_REVISIONS) return
+        val activeIds = host.state.threads.map { it.id }.toSet()
+        val staleKeys = latestThreadRevision.entries
+            .asSequence()
+            .filter { it.key !in activeIds }
+            .sortedBy { it.value }
+            .take(latestThreadRevision.size - MAX_TRACKED_THREAD_REVISIONS)
+            .map { it.key }
+            .toList()
+        staleKeys.forEach { key ->
+            latestThreadRevision.remove(key)
+            lastPersistedByThread.remove(key)
+        }
+    }
+
+    private fun recordDeletedThreadId(threadId: String) {
+        synchronized(deletedThreadIds) {
+            deletedThreadIds.add(threadId)
+            while (deletedThreadIds.size > MAX_DELETED_THREAD_IDS) {
+                val oldest = deletedThreadIds.iterator().next()
+                deletedThreadIds.remove(oldest)
+            }
+        }
+    }
 
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
@@ -136,8 +167,28 @@ class ChatStore(
         streamingJob = null
         activeStreamingThreadId = null
         _streamingOverlay.value = null
-        pendingModel?.let { cancelLocalModelDownload(it.modelId) }
+        modelDownloadCoordinator.cancelPendingForShutdown()
         host.updateState { it.copy(isStreamingChat = false) }
+    }
+
+    /**
+     * Purges transient PII redaction maps, pending unsubmitted prompts, and active streams
+     * on sign-out or account switch so raw PII from a previous session never lingers in RAM.
+     */
+    fun clearSensitiveMemoryOnSignOut() {
+        cancelActiveJobs()
+        synchronized(redactionMapLock) {
+            threadRedactionMaps.clear()
+        }
+        pendingReviewedCloudTurn = null
+        pendingTripwireQueuedPrompt = null
+        host.updateState {
+            it.copy(
+                redactionSnapshot = emptyList(),
+                pendingTripwireHits = null,
+                activeModal = if (it.activeModal is ActiveModalSheet.PreSendCloudReview) null else it.activeModal,
+            )
+        }
     }
 
     fun updateComposerText(text: String) {
@@ -427,10 +478,12 @@ class ChatStore(
     }
 
     fun deleteThread(threadId: String) {
-        deletedThreadIds.add(threadId)
+        recordDeletedThreadId(threadId)
         latestThreadRevision.remove(threadId)
         lastPersistedByThread.remove(threadId)
-        threadRedactionMaps.remove(threadId)
+        synchronized(redactionMapLock) {
+            threadRedactionMaps.remove(threadId)
+        }
         if (activeStreamingThreadId == threadId) {
             streamingJob?.cancel()
             streamingJob = null
@@ -1320,281 +1373,22 @@ class ChatStore(
         }
     }
 
-    private val pendingModel: ModelDownloadState?
-        get() = host.state.localModelStates.firstOrNull { it.downloading || it.waitingForWifi }
+    fun modelConnectionChanged() = modelDownloadCoordinator.modelConnectionChanged()
 
-    private fun showModel(next: ModelDownloadState) {
-        host.updateState { state ->
-            state.copy(localModelStates = state.localModelStates.map { if (it.modelId == next.modelId) next else it })
-        }
-    }
-
-    fun modelConnectionChanged() {
-        val model = pendingModel ?: return
-        if (model.verifying || model.fromFile) return
-        val ready = host.state.networkStatus.readyForModelDownload
-        when {
-            host.state.preferences.privacyState.cloakLocalOnly -> cancelLocalModelDownload(model.modelId)
-            model.downloading && wifiOnly && !ready && modelDownloadJob?.isActive == true -> {
-                showModel(model.copy(waitingForWifi = true, statusLabel = "Pausing…"))
-                stopModelTransfer()
-            }
-            model.waitingForWifi && ready && modelDownloadJob == null -> downloadLocalModel(model.modelId)
-        }
-    }
-
-    private fun nextModelActionGeneration(modelId: String): Long {
-        val next = (modelActionGeneration[modelId] ?: 0L) + 1L
-        modelActionGeneration[modelId] = next
-        return next
-    }
-
-    private enum class LocalModelTransferMode {
-        DOWNLOAD,
-        CHECK,
-        IMPORT,
-    }
-
-    fun waitForWifiModelDownload(modelId: String) {
-        if (modelDownloadJob != null || pendingModel != null || modelId in deletingModelIds ||
-            host.state.preferences.privacyState.cloakLocalOnly
-        ) return
-        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && !it.hasUsableFile } ?: return
-        nextModelActionGeneration(modelId)
-        showModel(model.copy(waitingForWifi = true, fromFile = false, transferFailure = null, statusLabel = "Waiting for Wi-Fi"))
-        modelConnectionChanged()
-    }
+    fun waitForWifiModelDownload(modelId: String) = modelDownloadCoordinator.waitForWifiModelDownload(modelId)
 
     fun downloadLocalModel(
         modelId: String,
         networkPolicy: DownloadNetworkPolicy = DownloadNetworkPolicy.WIFI_ONLY,
-    ) {
-        if (modelId in deletingModelIds) return
-        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
-        if (model.hasUsableFile || host.state.preferences.privacyState.cloakLocalOnly) return
-        runModelTransfer(model, LocalModelTransferMode.DOWNLOAD, networkPolicy)
-    }
+    ) = modelDownloadCoordinator.downloadLocalModel(modelId, networkPolicy)
 
-    fun checkLocalModel(modelId: String) {
-        if (modelId in deletingModelIds) return
-        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId && it.installed } ?: return
-        runModelTransfer(model, LocalModelTransferMode.CHECK, DownloadNetworkPolicy.WIFI_ONLY)
-    }
+    fun checkLocalModel(modelId: String) = modelDownloadCoordinator.checkLocalModel(modelId)
 
-    fun importLocalModel(modelId: String, uri: Uri) {
-        val model = host.state.localModelStates.firstOrNull { it.modelId == modelId }
-        if (model == null || pendingModel != null || modelId in deletingModelIds) {
-            host.postSnackbar("Reopen Models and choose the file again.")
-            return
-        }
-        runModelTransfer(model, LocalModelTransferMode.IMPORT, DownloadNetworkPolicy.WIFI_ONLY, uri)
-    }
+    fun importLocalModel(modelId: String, uri: Uri) = modelDownloadCoordinator.importLocalModel(modelId, uri)
 
-    private fun runModelTransfer(
-        model: ModelDownloadState,
-        mode: LocalModelTransferMode,
-        policy: DownloadNetworkPolicy,
-        uri: Uri? = null,
-    ) {
-        val modelId = model.modelId
-        if (modelDownloadJob != null || pendingModel?.let { it.modelId != modelId } == true || modelId in deletingModelIds) return
-        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
-        val engine = host.container.onDeviceInferenceEngine
-        wifiOnly = policy == DownloadNetworkPolicy.WIFI_ONLY
-        if (mode == LocalModelTransferMode.DOWNLOAD && wifiOnly && !host.state.networkStatus.readyForModelDownload) {
-            waitForWifiModelDownload(modelId)
-            return
-        }
-        val replacingCorrupted = mode == LocalModelTransferMode.DOWNLOAD && model.installed && model.installedFailure != null
-        nextModelActionGeneration(modelId)
-        showModel(model.copy(
-            installed = if (replacingCorrupted) false else model.installed,
-            installedFailure = if (replacingCorrupted) null else model.installedFailure,
-            installedBytes = if (replacingCorrupted) 0L else model.installedBytes,
-            downloading = true,
-            waitingForWifi = false,
-            transferFailure = null,
-            fromFile = mode == LocalModelTransferMode.IMPORT,
-            verifying = mode == LocalModelTransferMode.CHECK,
-            progress = if (mode == LocalModelTransferMode.IMPORT || replacingCorrupted) 0f else model.progress,
-            statusLabel = when {
-                mode == LocalModelTransferMode.IMPORT -> "Opening file…"
-                mode == LocalModelTransferMode.CHECK -> "Verifying SHA-256…"
-                replacingCorrupted -> "Clearing corrupted weights…"
-                else -> "Connecting…"
-            },
-        ))
-        // Keep ownership through cancellation so a late callback cannot reset another transfer.
-        val job = host.scope.launch(start = CoroutineStart.LAZY) {
-            val promotedModel = AtomicReference<ModelDownloadState?>(null)
-            try {
-                when (mode) {
-                    LocalModelTransferMode.CHECK -> {
-                        showModel(engine.checkInstalledModel(descriptor))
-                    }
-                    LocalModelTransferMode.IMPORT -> {
-                        val importUri = requireNotNull(uri)
-                        val installed = engine.importModel(
-                            descriptor = descriptor,
-                            uri = importUri,
-                            onProgress = { progress ->
-                                ensureActive()
-                                showModel(progress)
-                                host.container.notificationCoordinator.updateModelDownloadProgress(
-                                    title = "Importing ${descriptor.displayName}",
-                                    progressPercent = (progress.progress * 100).toInt(),
-                                    statusText = progress.statusLabel,
-                                )
-                            },
-                            onPromoted = promotedModel::set,
-                        )
-                        showModel(installed)
-                    }
-                    LocalModelTransferMode.DOWNLOAD -> {
-                        if (replacingCorrupted) {
-                            val preDelete = withContext(Dispatchers.IO) {
-                                engine.deleteInstalledModel(modelId)
-                            }
-                            if (!preDelete.primaryWeightsRemoved) {
-                                throw ModelFileException(
-                                    preDelete.failureMessage ?: "Could not remove corrupted model before re-downloading."
-                                )
-                            }
-                            ensureActive()
-                        }
-                        engine.downloadModel(
-                            descriptor = descriptor,
-                            networkPolicy = policy,
-                            onPromoted = promotedModel::set,
-                        ).collect { progress ->
-                            ensureActive()
-                            showModel(progress)
-                            host.container.notificationCoordinator.updateModelDownloadProgress(
-                                title = "Downloading ${descriptor.displayName}",
-                                progressPercent = (progress.progress * 100).toInt(),
-                                statusText = progress.statusLabel,
-                            )
-                        }
-                    }
-                }
-                host.postSnackbar("Verified ${descriptor.displayName}")
-            } catch (e: Exception) {
-                val promoted = promotedModel.get()
-                // A cancelled HTTP call may surface as an IOException.
-                val cancelled = !isActive || e is CancellationException
-                val next = if (promoted != null) {
-                    // File swap & SHA-256 verification already succeeded on disk; never resurrect stale state.
-                    promoted
-                } else {
-                    val saved = withContext(NonCancellable + Dispatchers.IO) { engine.inspectState(descriptor) }
-                    val wait = if (cancelled) pendingModel?.waitingForWifi == true else e is WaitingForWifiException
-                    when {
-                        wait && !saved.hasUsableFile -> saved.copy(waitingForWifi = true, statusLabel = "Waiting for Wi-Fi")
-                        cancelled && mode == LocalModelTransferMode.IMPORT -> model
-                        cancelled -> saved
-                        mode == LocalModelTransferMode.IMPORT -> {
-                            val reason = (e as? ModelFileException)?.message ?: "Could not read or save the file. Check access and storage."
-                            val previous = saved.failure ?: "Existing model kept."
-                            saved.copy(fromFile = true, transferFailure = if (saved.installed) "$reason $previous" else reason)
-                        }
-                        saved.installedFailure != null -> saved.copy(
-                            transferFailure = combineModelFailure(e.message, saved.installedFailure),
-                        )
-                        saved.failure != null -> saved
-                        mode == LocalModelTransferMode.CHECK &&
-                            e.message?.startsWith(OnDeviceInferenceEngine.CHECKSUM_MISMATCH) == true -> {
-                            // Keep mismatch failure in memory even when disk marker write fails so
-                            // sendChatPrompt keeps drafts local instead of running a corrupted file.
-                            saved.copy(
-                                installedFailure = OnDeviceInferenceEngine.CHECKSUM_MISMATCH,
-                                transferFailure = e.message,
-                            )
-                        }
-                        else -> saved.copy(transferFailure = e.message ?: "Model operation failed.")
-                    }
-                }
-                showModel(next)
-                if (promoted != null) {
-                    host.postSnackbar("Verified ${descriptor.displayName}")
-                }
-                if (e is CancellationException) throw e
-            } finally {
-                host.container.notificationCoordinator.clearModelDownloadProgress()
-                modelDownloadJob = null
-                if (!isActive) modelConnectionChanged()
-            }
-        }
-        modelDownloadJob = job
-        job.start()
-    }
+    fun cancelLocalModelDownload(modelId: String) = modelDownloadCoordinator.cancelLocalModelDownload(modelId)
 
-    private fun stopModelTransfer() {
-        modelDownloadJob?.cancel()
-        host.container.onDeviceInferenceEngine.cancelActiveDownload()
-    }
-
-    fun cancelLocalModelDownload(modelId: String) {
-        val current = pendingModel?.takeIf { it.modelId == modelId } ?: return
-        if (current.downloading) {
-            showModel(current.copy(waitingForWifi = false, statusLabel = "Stopping…"))
-            stopModelTransfer()
-        } else {
-            val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
-            val gen = nextModelActionGeneration(modelId)
-            showModel(current.copy(waitingForWifi = false, statusLabel = "Cancelling…"))
-            host.scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    host.container.onDeviceInferenceEngine.inspectState(descriptor)
-                }
-                if (modelActionGeneration[modelId] == gen && pendingModel?.modelId != modelId) {
-                    showModel(saved)
-                }
-            }
-        }
-    }
-
-    fun deleteLocalModel(modelId: String) {
-        if (pendingModel?.modelId == modelId || modelId in deletingModelIds) return
-        val descriptor = DefaultModels.curatedModels.firstOrNull { it.id == modelId } ?: return
-        val current = host.state.localModelStates.firstOrNull { it.modelId == modelId } ?: return
-        val gen = nextModelActionGeneration(modelId)
-        deletingModelIds += modelId
-        showModel(current.copy(downloading = false, waitingForWifi = false, transferFailure = null, statusLabel = "Removing…"))
-        host.scope.launch {
-            var deleteResult: OnDeviceInferenceEngine.DeleteModelResult? = null
-            var inspectedState: OnDeviceInferenceEngine.ModelDownloadState? = null
-            var failure: Throwable? = null
-            try {
-                val (result, inspected) = withContext(Dispatchers.IO) {
-                    val engine = host.container.onDeviceInferenceEngine
-                    val del = engine.deleteInstalledModel(modelId)
-                    del to engine.inspectState(descriptor)
-                }
-                deleteResult = result
-                inspectedState = inspected
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                failure = e
-                inspectedState = withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { host.container.onDeviceInferenceEngine.inspectState(descriptor) }.getOrNull()
-                }
-            } finally {
-                deletingModelIds -= modelId
-            }
-            if (modelActionGeneration[modelId] == gen) {
-                val (next, snackbar) = resolveDeleteModelOutcome(
-                    descriptorName = descriptor.displayName,
-                    current = current,
-                    result = deleteResult,
-                    inspected = inspectedState,
-                    error = failure,
-                )
-                showModel(next)
-                host.postSnackbar(snackbar)
-            }
-        }
-    }
+    fun deleteLocalModel(modelId: String) = modelDownloadCoordinator.deleteLocalModel(modelId)
 
     fun clearExitDiagnostics() {
         host.scope.launch { host.container.database.exitDiagnosticDao().clearAll() }
@@ -1602,16 +1396,12 @@ class ChatStore(
 
     companion object {
         private const val STREAM_UI_FLUSH_INTERVAL_MS = 50L
+        private const val MAX_THREAD_REDACTION_MAPS = 64
+        private const val MAX_DELETED_THREAD_IDS = 256
+        private const val MAX_TRACKED_THREAD_REVISIONS = 256
 
-        internal fun combineModelFailure(reason: String?, installedFailure: String?): String {
-            val cleanReason = reason?.trim()?.takeIf { it.isNotEmpty() } ?: "Model operation failed."
-            val cleanInstalled = installedFailure?.trim()?.takeIf { it.isNotEmpty() } ?: return cleanReason
-            return if (cleanReason == cleanInstalled || cleanReason.contains(cleanInstalled)) {
-                cleanReason
-            } else {
-                "$cleanReason ($cleanInstalled)"
-            }
-        }
+        internal fun combineModelFailure(reason: String?, installedFailure: String?): String =
+            LocalModelDownloadCoordinator.combineModelFailure(reason, installedFailure)
 
         internal fun resolveDeleteModelOutcome(
             descriptorName: String,
@@ -1619,38 +1409,14 @@ class ChatStore(
             result: OnDeviceInferenceEngine.DeleteModelResult?,
             inspected: OnDeviceInferenceEngine.ModelDownloadState?,
             error: Throwable?,
-        ): Pair<OnDeviceInferenceEngine.ModelDownloadState, String> {
-            val base = inspected ?: current.copy(
-                downloading = false,
-                waitingForWifi = false,
-                statusLabel = if (current.installed) "Installed" else "Not installed",
+        ): Pair<OnDeviceInferenceEngine.ModelDownloadState, String> =
+            LocalModelDownloadCoordinator.resolveDeleteModelOutcome(
+                descriptorName = descriptorName,
+                current = current,
+                result = result,
+                inspected = inspected,
+                error = error,
             )
-            if (error != null) {
-                val reason = error.message?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "Could not remove $descriptorName. Check storage and try again."
-                val combined = combineModelFailure(reason, base.installedFailure)
-                return base.copy(downloading = false, waitingForWifi = false, transferFailure = combined) to
-                    "Could not remove $descriptorName: $reason"
-            }
-            val del = result
-            val filesStillPresent = (del != null && !del.deleted) || base.installed || base.hasResidualFiles
-            if (filesStillPresent) {
-                val reason = del?.failureMessage?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: if (base.installed) {
-                        "Local model file is still on disk. Close any active reply and try again."
-                    } else {
-                        "Partial download file is still on disk. Tap 'Clear partial download' to retry."
-                    }
-                val combined = combineModelFailure(reason, base.installedFailure)
-                return base.copy(downloading = false, waitingForWifi = false, transferFailure = combined) to reason
-            }
-            val snackbar = if (del?.deferredEngineClose == true) {
-                "Removed $descriptorName; active reply will release memory when finished."
-            } else {
-                "Removed $descriptorName"
-            }
-            return base.copy(downloading = false, waitingForWifi = false, transferFailure = null) to snackbar
-        }
 
         internal fun redactCloudToolOutput(
             rawOutput: String,

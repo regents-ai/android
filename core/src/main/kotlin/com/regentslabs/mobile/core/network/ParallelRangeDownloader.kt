@@ -1,5 +1,6 @@
 package com.regentslabs.mobile.core.network
 
+import com.regentslabs.mobile.core.model.RegentsJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

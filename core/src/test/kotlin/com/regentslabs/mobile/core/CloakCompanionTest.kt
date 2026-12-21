@@ -15,7 +15,7 @@ import com.regentslabs.mobile.core.model.CloakVaultGuardianEnvelope
 import com.regentslabs.mobile.core.network.CloakCompanionClient
 import com.regentslabs.mobile.core.network.CloakSignatureException
 import com.regentslabs.mobile.core.network.RegentsHttpFactory
-import com.regentslabs.mobile.core.network.RegentsJson
+import com.regentslabs.mobile.core.model.RegentsJson
 import com.regentslabs.mobile.core.qr.RegentUniversalQR
 import java.security.KeyPairGenerator
 import java.security.Signature
